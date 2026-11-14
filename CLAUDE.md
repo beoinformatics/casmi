@@ -77,6 +77,12 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
   `build_db._filter_gz`. DuckDB 2.0 relations have no `.fetchone()`; use
   `con.execute(...).fetchone()`.
 
+## Decisions
+
+- Strategic decisions and their reasoning are logged in `meta/decisions.md`, newest first.
+  Read it before proposing a change of direction, and add an entry for every non-trivial
+  decision.
+
 ## Submissions
 
 - Every Kaggle submission gets its own page in `meta/submissions/`. Copy `_template.md` to
