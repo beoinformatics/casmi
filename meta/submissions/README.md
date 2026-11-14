@@ -1,0 +1,9 @@
+# Submissions
+
+Each Kaggle submission gets one page, `NNN-short-name.md`, created from `_template.md`. Add the
+page *before* submitting, and fill in the leaderboard result once it's scored. Use the
+validation numbers for decisions; the public LB is a small, noisy subset of the test set.
+
+| # | Date | Page | Val blend (np_holdout) | Public LB | Rank | Status |
+|---|---|---|---:|---:|---:|---|
+| 001 | 2026-11-14 | [001-baseline](001-baseline.md) | 0.530 | – | – | pending |

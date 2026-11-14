@@ -77,6 +77,14 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
   `build_db._filter_gz`. DuckDB 2.0 relations have no `.fetchone()`; use
   `con.execute(...).fetchone()`.
 
+## Submissions
+
+- Every Kaggle submission gets its own page in `meta/submissions/`. Copy `_template.md` to
+  `NNN-name.md` before submitting, fill in the LB score and rank afterwards, and update the
+  index table in `meta/submissions/README.md`.
+- Ask the user before uploading datasets or submitting. Each submission uses 1 of 5 per day.
+- Kaggle team name: **mzpeak** (solo).
+
 ## Facts established in Phase 0 (details in EXPERIMENTS.md)
 
 - **InChIKey14:** the metric strips stereo *before* tautomer canonicalisation. Train's
