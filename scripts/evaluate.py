@@ -110,7 +110,43 @@ class MassPopularity:
         return win.sort_values("n", ascending=False, kind="stable").smiles.head(25).tolist()
 
 
-PREDICTORS = {"mass_popularity": MassPopularity}
+class LibraryCosine:
+    """Phase 3 (a): spectral library search by structure mass window + greedy cosine;
+    remaining slots filled by MassPopularity."""
+
+    def __init__(self, ppm: float = 10.0, tol: float = 0.01, library: str = "artifacts/library"):
+        from casmi.candidates.library import SpectralLibrary
+
+        self.ppm, self.tol = ppm, tol
+        self.lib = SpectralLibrary(library)
+        self.fallback = MassPopularity(ppm)
+
+    def prepare(self, ctx: Context) -> None:
+        self.lib.set_mask(ctx.library)
+        self.fallback.prepare(ctx)
+        self.smiles_of = dict(zip(ctx.candidates.ik14, ctx.candidates.smiles, strict=True))
+
+    def predict(self, q: Query) -> list[str]:
+        m = float(
+            np.median(
+                [chem.neutral_mass(mz, a) for mz, a in zip(q.precursor_mz, q.adducts, strict=True)]
+            )
+        )
+        spectra = [self.lib.spectrum(r) for r in q.rows]
+        modes = self.lib.mode[q.rows]
+        scores = self.lib.score_structures(spectra, modes, m, ppm=self.ppm, tol=self.tol)
+        out = [self.smiles_of[k] for k in scores.index if k in self.smiles_of]
+        seen = set(out)
+        for s in self.fallback.predict(q):
+            if len(out) >= 25:
+                break
+            if s not in seen:
+                out.append(s)
+                seen.add(s)
+        return out[:25]
+
+
+PREDICTORS = {"mass_popularity": MassPopularity, "library_cosine": LibraryCosine}
 
 
 # ---------------------------------------------------------------- evaluation

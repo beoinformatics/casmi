@@ -35,6 +35,9 @@ python scripts/check_adducts.py --n 10000   # Phase 0 exit (a)
 python scripts/build_ik14.py                 # metric IK14 for all train SMILES -> artifacts/ (~15 min)
 python scripts/make_splits.py                # validation splits -> artifacts/splits/ (~2 min)
 python scripts/evaluate.py --predictor mass_popularity   # MRR@25 per split x class (~8 min)
+python scripts/build_library.py              # preprocessed peak index -> artifacts/library/ (~8 min)
+python scripts/build_db.py                   # candidate DB -> artifacts/db/candidates.parquet (~6 min)
+python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candidate counts, lookup time
 ```
 
 - Kaggle auth: `~/.kaggle/access_token` (the raw token, nothing else). Data lives in `data/raw/`
@@ -61,6 +64,18 @@ python scripts/evaluate.py --predictor mass_popularity   # MRR@25 per split x cl
   `predict(query) -> list[str]`.
 - Load peaks for specific rows with `io.read_rows()`. Spectrum preprocessing is
   `io.PreprocessConfig`; log `cfg.hash()` with every experiment.
+
+## Candidate DB (Phase 2)
+
+- Contents: 2.84M structures, built from PubChem compounds with ≥ 1 literature reference
+  (2.59M CIDs) ∪ COCONUT ∪ train, deduplicated by *standard* IK14.
+- Use `casmi.candidates.db.CandidateDB(...).query(mass, ppm=10)`. Use ±10 ppm, not ±5.
+- The user decided not to index all of PubChem, and a larger tier is deferred. Deferred items
+  are in `meta/BACKLOG.md`, so check it before proposing related work.
+- Raw downloads are in `data/external/{pubchem,coconut}`. Don't join the multi-GB PubChem gz
+  files in DuckDB: it runs out of memory. Stream-filter them with pyarrow, as in
+  `build_db._filter_gz`. DuckDB 2.0 relations have no `.fetchone()`; use
+  `con.execute(...).fetchone()`.
 
 ## Facts established in Phase 0 (details in EXPERIMENTS.md)
 

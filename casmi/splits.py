@@ -32,6 +32,7 @@ import gzip
 import os
 import pickle
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -84,12 +85,21 @@ def _np_scorer():
     return lambda smi: npscorer.scoreMol(Chem.MolFromSmiles(smi), model)
 
 
-def load_rows(train_path: str, ik14_path: str) -> pd.DataFrame:
-    """Scalar train columns plus metric ik14 and mass, one row per spectrum (file order)."""
+def load_rows(train_path: str, ik14_path: str, cache: str | None = None) -> pd.DataFrame:
+    """Scalar train columns plus metric ik14 and mass, one row per spectrum (file order).
+
+    The joined table is cached next to ik14_path (rows_cache.parquet) and rebuilt whenever
+    either input is newer than the cache.
+    """
+    cache_p = Path(cache) if cache else Path(ik14_path).with_name("rows_cache.parquet")
+    newest = max(Path(train_path).stat().st_mtime, Path(ik14_path).stat().st_mtime)
+    if cache_p.exists() and cache_p.stat().st_mtime > newest:
+        return pd.read_parquet(cache_p)
     rows = pq.read_table(train_path, columns=ROW_COLS).to_pandas()
     ik = pd.read_parquet(ik14_path)
     rows = rows.merge(ik, on="normalized_smiles", how="left", validate="many_to_one")
     assert rows.ik14.notna().all()
+    rows.to_parquet(cache_p, index=False)
     return rows
 
 

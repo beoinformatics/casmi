@@ -75,3 +75,47 @@ prediction. A full run takes about 8.5 min, mostly loading (220 s) and metric ca
 ≥ 0.001, drop peaks > precursor + 2 Da, keep the top 150, sqrt, then max-normalise. These are
 untuned defaults. On test spectra this leaves a median of 52 peaks (p5 13, none empty) and takes
 0.04 ms per spectrum.
+
+---
+
+## 2026-11-14 · Phase 2 · candidate DB
+
+**Sources:**
+- PubChem (Extras, 13 Nov 2026), restricted to the **2.59M CIDs with ≥ 1 literature
+  reference** (`CID-PMID.gz`).
+- COCONUT CSV, Nov 2026 (CC0).
+- All train structures.
+
+**Filters:** mass 140–1,200 Da; elements C H N O P S F Cl Br I with ≥ 1 C; no formula charge;
+no multi-component SMILES; no isotope layer. Deduplicated by *standard* InChIKey14.
+
+**Result:** `artifacts/db/candidates.parquet` holds **2,840,311 structures (90 MB)**, sorted
+by mass. PubChem contributes 2.27M, COCONUT 451k (341k of them not in the PubChem subset), and
+train 276k (232k train-only). The build takes about 6 min and peaks at 2.4 GB RAM. Full
+PubChem (114M in the mass range) would have needed a 3-way join that ran out of memory twice,
+and the user decided not to index all of it.
+
+**Exit check, `scripts/check_db.py`.** Recall of the true IK14 in the window; it's trivially
+high because train structures are in the DB.
+
+| split | ±5 ppm | ±10 ppm | median / p95 candidates at ±10 ppm |
+|---|---:|---:|---:|
+| np_tune | 0.976 | 1.000 | 203 / 707 |
+| np_holdout | 0.976 | 1.000 | 197 / 647 |
+| e180_holdout | 1.000 | 1.000 | 404 / 925 |
+| nplib_holdout | 0.859 | 0.897 | 66 / 620 |
+
+Lookup takes 0.2 ms median and 0.5 ms p95. **Use ±10 ppm:** ±5 misses 2.4% of np queries. The
+nplib misses are mostly bad-label queries (see BACKLOG).
+
+**Realistic class-2 coverage, external sources only (PubChem subset ∪ COCONUT, excluding
+train):** np_tune 96.2%, np_holdout 94.8%, nplib 52.7%, e180 2.4%. A larger PubChem tier
+(≥ 2 synonyms) is in the backlog.
+
+**Phase 3 (a): spectral library search (`library_cosine`)**, a quick check on np_tune only.
+- Index: all 2.54M train spectra preprocessed with `PreprocessConfig` `7cd4feccc2`, 112M
+  peaks, 0.9 GB.
+- Method: structure-mass window ±10 ppm, greedy cosine with tol 0.01 Da, same ionisation mode
+  only, mean over query spectra of the per-structure max.
+- Result on np_tune: **c1 0.927** (vs 0.827 for mass_popularity), c2 0.131 (unchanged, as
+  expected). Speed is 156 ms per query (c1) and 76 ms (c2).
