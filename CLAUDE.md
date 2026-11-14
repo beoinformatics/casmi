@@ -103,8 +103,11 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
     this when you set candidate mass windows.
 - Adduct offsets are derived in `chem.parse_adduct` by parsing the adduct name. Any bracketed
   adduct in train works this way, including `[2M+Na]+` and `[M+2H]2+`.
-- The local `test.parquet` (1,213 spectra, m/z 245–460, 7 adducts) is narrower than the hidden
-  test that AGENTS.md describes. Don't tune priors to it.
+- **The local `test.parquet` is a stand-in.** All 1,213 spectra are exact copies of `enveda-180`
+  train spectra, and Kaggle swaps in the hidden test at scoring. Use it only to check format and
+  runtime; local "accuracy" on it is meaningless, because every molecule gets a cosine-1.0 hit.
+- First LB score: **0.175**, against a validation np_holdout blend of 0.530. The validation
+  splits are optimistic for the hidden test (see meta/submissions/001-baseline.md).
 - The Kaggle image has no RDKit. Attach the public dataset `metric/rdkit-2026-3-3-wheel` and
   install it offline with `pip install --no-deps --no-index --find-links=...`.
 - Compute: a budget of about $100, with paid GPUs via RunPod. Avoid token-heavy autonomous agent

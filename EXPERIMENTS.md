@@ -162,3 +162,8 @@ and the IDs match the sample submission. Guesses per molecule: min 5, median 25.
 **Packaging (`scripts/package_kaggle.py`):** a 1.03 GB private dataset (library 0.9 GB, DB
 90 MB, code) plus the notebook `kaggle/inference.ipynb`. RDKit is installed offline from
 `metric/rdkit-2026-3-3-wheel`. Not uploaded yet.
+
+**First submission (001), 2026-11-14: public LB 0.175**, about rank 4,274 of 5,272. The
+Kaggle run took 109 s. The local `test.parquet` turned out to be a copy of `enveda-180` train
+spectra (100% exact twins), so local test runs can't measure accuracy. The gap between LB 0.175
+and the np_holdout blend of 0.530 shows the validation is optimistic.

@@ -175,7 +175,45 @@ class Baseline:
         return out
 
 
+class Learned(Baseline):
+    """Phase 4: baseline library hits, then DB-window candidates ranked by the contrastive model."""
+
+    def __init__(
+        self,
+        model: str = "artifacts/models/tiny",
+        fp: str = "artifacts/db/fp_morgan2_2048.npy",
+        train: str = "data/raw/train.parquet",
+        **cfg,
+    ):
+        super().__init__()
+        from casmi.candidates.learned import (
+            LearnedConfig,
+            LearnedRanker,
+            ce_instrument_columns,
+            load_model,
+        )
+
+        net, _ = load_model(model)
+        self.learned = LearnedRanker(
+            self.ranker, np.load(fp, mmap_mode="r"), net, LearnedConfig(**cfg)
+        )
+        self.ce, self.inst = ce_instrument_columns(train)
+
+    def predict(self, q: Query) -> list[str]:
+        spectra = [self.lib.spectrum(r) for r in q.rows]
+        out, _ = self.learned.rank(
+            q.precursor_mz,
+            q.adducts,
+            spectra,
+            self.lib.mode[q.rows],
+            self.ce[q.rows],
+            self.inst[q.rows],
+        )
+        return out
+
+
 PREDICTORS = {
+    "learned": Learned,
     "mass_popularity": MassPopularity,
     "library_cosine": LibraryCosine,
     "baseline": Baseline,
