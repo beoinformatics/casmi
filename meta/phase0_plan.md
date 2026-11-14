@@ -164,7 +164,7 @@ assumptions to verify:
 
 ## 8. Deliverables checklist
 
-- [~] Rules accepted (team: still open), Kaggle token in place (user)
+- [x] Rules accepted (solo, no team; deadlines confirmed), Kaggle token in place (user)
 - [x] Repo: git, `.gitignore`, `pyproject.toml`, skeleton, `EXPERIMENTS.md`
 - [ ] Env decision (A/B) made; `meta/kaggle_image_freeze.txt`; RDKit availability on Kaggle noted
 - [x] Data in `data/raw/`; `meta/data_schema.md`

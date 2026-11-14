@@ -18,6 +18,9 @@ notes about the repository's current state and how the pieces of the plan connec
   `kaggle competitions download -c enveda-CASMI26-molecule-id-mass-spectra -p data/`). If anything
   on the site conflicts with AGENTS.md, the site wins. Flag the conflict to the user.
 
+- Deadlines confirmed by the user (2026-11-14): entry/merger **7 Dec 2026**, final submission
+  **14 Dec 2026**. Solo entry (no team).
+
 ## Commands
 
 Work directly in the devcontainer's Python. Don't create a venv.
