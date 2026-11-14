@@ -7,3 +7,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | # | Date | Page | Val blend (np_holdout) | Public LB | Rank | Status |
 |---|---|---|---:|---:|---:|---|
 | 001 | 2026-11-14 | [001-baseline](001-baseline.md) | 0.530 | 0.175 | ~4274 / 5272 | scored |
+| 002 | 2026-11-14 | [002-full-pubchem](002-full-pubchem.md) | 0.529 | – | – | pending |

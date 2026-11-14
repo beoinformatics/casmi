@@ -167,3 +167,29 @@ and the IDs match the sample submission. Guesses per molecule: min 5, median 25.
 Kaggle run took 109 s. The local `test.parquet` turned out to be a copy of `enveda-180` train
 spectra (100% exact twins), so local test runs can't measure accuracy. The gap between LB 0.175
 and the np_holdout blend of 0.530 shows the validation is optimistic.
+
+---
+
+## 2026-11-14 · Phase 3b · full-PubChem candidate DB (after LB 0.175)
+
+`scripts/build_db_full.py` builds `artifacts/db_full/candidates.parquet`: **90,241,210
+structures, 2.84 GB**. That's PubChem 90.2M ∪ COCONUT 451k ∪ train 274k; 586 duplicate IK14s
+at mass-bin edges are harmless.
+- **Method:** stream-filter to parquet, join by CID range, then dedup per mass bin (40 bins). A
+  single-pass DuckDB dedup ran out of memory.
+- **Build:** about 6 min for the dedup stage, plus about 10 min for stream and join.
+- **Lookup:** 3 ms median.
+- **External coverage** (PubChem ∪ COCONUT): np_holdout 97.8%, nplib 80.2%, e180 96.1%.
+  The literature-only DB gave 94.8% / 52.7% / 2.4%.
+- **Candidates per query at ±10 ppm:** median 5,227 (np_holdout), 1,477 (nplib), 10,546
+  (e180).
+
+Validation with the baseline ranker (c1 / c2):
+
+| split | lexi | doc |
+|---|---|---|
+| np_holdout | 0.865 / 0.714 | 0.867 / 0.711 |
+| nplib | 0.720 / 0.183 | 0.712 / 0.176 |
+
+Validation c2 can't show coverage gains, because the truth is always in the DB via train; it
+only shows the dilution of about 1 point. The hidden-test effect is measured by submission 002.
