@@ -38,3 +38,35 @@ No model yet, so there are no validation scores.
 **Environment:** RDKit 2026.03.3 · pandas 3.1.1 · numpy 2.5.4 · pyarrow 26.0.1 · Python 3.12.
 The Kaggle image doesn't ship RDKit. The official metric installs it from the public dataset
 `metric/rdkit-2026-3-3-wheel`, and our inference notebook can attach the same dataset.
+
+---
+
+## 2026-11-14 · Phase 1 · validation splits + harness (trivial predictor)
+
+Splits (config hash `ba17375dc8`, seed 0, keyed by metric IK14 from `artifacts/train_ik14.parquet`):
+np_tune 125 / np_holdout 125 (`enveda-np-examples`), e180_holdout 1,000 (random `enveda-180`,
+instrument match), nplib_holdout 1,000 (NP-score ≥ 0.45 from mona/riken/msdial/spectraverse/
+gnps/massbank, no timsTOF spectra; chemistry match). Leakage checks pass. 45,822 junk rows are
+excluded from library and training.
+
+**Finding:** `enveda-180` is drug-like or synthetic. Its median NP-score is −1.49, against +1.42
+for np-examples, and only 0.1% of its structures pass the np-examples p25 threshold. The largest
+timsTOF source is therefore chemically off-distribution for the test set, so don't blindly
+upweight it in Phase 4.
+
+Predictor `mass_popularity`: candidates are train structures within ±10 ppm of the median
+neutral mass, ranked by the number of library spectra. This is a trivial baseline, and the
+candidate DB is a stand-in (train structures) until Phase 2.
+
+| split | n | c1 (n with refs) | c2 | c3 | blend |
+|---|---:|---:|---:|---:|---:|
+| np_tune | 125 | 0.827 (125) | 0.131 | 0.000 | 0.320 |
+| np_holdout | 125 | 0.851 (125) | 0.181 | 0.000 | 0.344 |
+| e180_holdout | 1000 | 0.023 (453) | 0.016 | 0.000 | 0.013 |
+| nplib_holdout | 1000 | 0.492 (346) | 0.219 | 0.000 | 0.237 |
+
+The c3 score of 0 is expected, because the predictor can't generate structures. **Caveat:** the
+np-examples structures are heavily measured, with about 220 reference spectra each, so a
+popularity prior alone reaches 0.85 on np c1. The np c1 number overstates what we'd get on real
+class-1 test molecules, so judge class 1 on nplib or e180 too. Timing: 0.4–3 ms per query for
+prediction. A full run takes about 8.5 min, mostly loading (220 s) and metric canonicalisation.
