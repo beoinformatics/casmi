@@ -196,3 +196,56 @@ only shows the dilution of about 1 point. The hidden-test effect is measured by 
 
 **Submission 002 (full DB, otherwise as 001): public LB 0.181** (001: 0.175), which is within
 noise. More candidates alone don't help with a popularity prior.
+
+---
+
+## 2026-11-14 · Phase 3c/4 · analog ranker speed-up, hard validation, first GPU model
+
+Split hash ba17375dc8, preprocessing 7cd4feccc2. Hard conditions (approved 2026-11-14):
+c1s = class 1 with ≤ 2 reference spectra, c2h = class 2 scored on doc-poor structures only
+(in PubChem/COCONUT, n_pmid 0). `scripts/evaluate.py` now has `--workers` (forked after
+`prepare()`, so the loaded artifacts are shared) and a progress line every 250 queries.
+
+**Analog index** (`casmi/candidates/analog.py`): the fragment / neutral-loss matrices are now
+CSC (an inverted index), so a query only reads the bins of its own peaks. nplib queries went from
+5.9 s to **0.42 s** (0.56 s with the fallback windows). `CombinedConfig.fallback_ppm = (50, 500)`
+fills the 25 slots when the ±10 ppm window is short (previously 0–8 guesses for a third of nplib
+queries). Unchanged np_tune scores: c1 0.923, c2 0.744 (baseline 0.913 / 0.698).
+
+**Baseline under the hard conditions** (`artifacts/eval/baseline_hard.json`, 5 workers,
+85–99 ms/query):
+
+| split | c1 | c1s | c2 | c2h (n) | c3 | blend_hard |
+|---|---|---|---|---|---|---|
+| np_tune | 0.913 | 0.777 | 0.698 | – (0) | 0.005 | 0.391 |
+| nplib | 0.714 | 0.464 | 0.195 | 0.098 (458) | 0.003 | 0.188 |
+| e180 | 0.134 | 0.086 | 0.001 | 0.000 (937) | 0.000 | 0.029 |
+
+Sparse references cost 14–25 points on c1; doc-poor structures halve nplib c2. The combined
+(analog) ranker could not be run on the 1,000-query splits here: the container has about 6 GB of
+usable RAM (the Docker VM is shared), and the run was OOM-killed twice.
+
+**First GPU model** (`artifacts/models/gpu1`, `scripts/runpod_train.py`, RTX 3090 community pod
+at $0.22/h): EncoderConfig defaults (d_model 256, 4 layers; 6.7M params), batch 256, 16 hard
+negatives from the ±10 ppm DB window, lr 3e-4 cosine over 40k steps, fp16 autocast. Training
+inputs are the sampler's bit-packed fingerprints unpacked on the GPU; 8 forked batch workers
+(`casmi.models.data.BatchStream`), 23.8 ms/step. The run was cut at **25,000 steps** by an
+orchestration bug (ssh hang; fixed), checkpoint salvaged. Holdout top-1 vs 16 hard negatives 0.86;
+train loss 0.32 vs holdout 0.66 at the end, so mild overfitting is starting.
+
+`learned` predictor (library hits ≥ 0.7 first, then the DB window by model cosine):
+
+| split | cond | baseline | learned pw=0 | learned pw=0.2 | learned pw=0.5 |
+|---|---|---|---|---|---|
+| np_tune | c1 | 0.913 | 0.772 | | |
+| np_tune | c2 | 0.698 | 0.327 | **0.749** | **0.751** |
+| nplib | c1s | 0.464 | **0.514** | | |
+| nplib | c2 | 0.195 | **0.484** | | |
+| nplib | c2h | 0.098 | **0.524** | | |
+
+The model alone loses to the popularity prior on well-documented np_tune compounds, but it is
+2.5× the baseline on nplib c2 and 5× on doc-poor nplib c2h, the regime closest to the hidden test.
+Adding 0.2 × prior recovers np_tune. DB ranking costs 34–60 ms/query on CPU. No leakage: the
+training index uses only split-0 rows (`scripts/build_train_data.py`).
+
+Cost so far on RunPod: about $0.20 (probe + 2 aborted attempts + the 33-min run).

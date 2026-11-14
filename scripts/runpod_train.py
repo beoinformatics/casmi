@@ -1,0 +1,267 @@
+"""Unattended GPU training on RunPod: create pod -> upload -> train -> download -> terminate.
+
+    python scripts/runpod_train.py --probe                 # create, ssh, nvidia-smi, terminate
+    python scripts/runpod_train.py --steps 30000 --out artifacts/models/gpu1
+
+Safety: the pod is terminated in a ``finally`` block and on SIGTERM/SIGINT, and the whole run
+(including upload) is capped by --max-hours. Nothing persists on RunPod afterwards: the pod has
+no volume, so the uploaded training inputs die with it.
+
+Needs RUNPOD_API_KEY in .env and an SSH key pair (--key; created if missing).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import runpod
+from dotenv import load_dotenv
+
+GPUS = [
+    "NVIDIA GeForce RTX 4090",
+    "NVIDIA GeForce RTX 3090",
+    "NVIDIA RTX A5000",
+    "NVIDIA A40",
+    "NVIDIA RTX A6000",
+]
+IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
+UPLOAD = [  # relative to the repo root; competition-derived -> never on a persistent volume
+    "artifacts/library/peaks.npz",
+    "artifacts/library/meta.parquet",
+    "artifacts/library/structures.parquet",
+    "artifacts/library/config.json",
+    "artifacts/db/fp_morgan2_2048.npy",
+    "artifacts/train/index.npz",
+    "artifacts/train/info.json",
+]
+REMOTE = "/workspace/casmi"
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+class Pod:
+    def __init__(self, key: Path, max_hours: float):
+        self.key, self.deadline = key, time.time() + max_hours * 3600
+        self.id, self.ip, self.port = None, None, None
+
+    # ---- lifecycle
+    def create(self, gpus: list[str], cloud: str, image: str, disk_gb: int) -> None:
+        pub = (self.key.with_suffix(".pub")).read_text().strip()
+        for g in gpus:
+            try:
+                pod = runpod.create_pod(
+                    name="casmi-train",
+                    image_name=image,
+                    gpu_type_id=g,
+                    cloud_type=cloud,
+                    ports="22/tcp",
+                    container_disk_in_gb=disk_gb,
+                    min_vcpu_count=8,
+                    min_memory_in_gb=30,
+                    env={"PUBLIC_KEY": pub, "JUPYTER_DISABLE_AUTH": "false"},
+                )
+            except Exception as e:  # out of stock etc.
+                log(f"{g}: {str(e)[:200]}")
+                continue
+            self.id = pod["id"]
+            log(f"created pod {self.id} on {g} ({pod.get('cost', '?')} $/h)")
+            return
+        raise RuntimeError("no GPU available from the list")
+
+    def terminate(self) -> None:
+        if not self.id:
+            return
+        for _ in range(5):
+            try:
+                runpod.terminate_pod(self.id)
+                log(f"terminated pod {self.id}")
+                self.id = None
+                return
+            except Exception as e:
+                log(f"terminate failed, retrying: {str(e)[:200]}")
+                time.sleep(10)
+        log(f"!!! could not terminate pod {self.id}; stop it in the RunPod console")
+
+    def check_deadline(self) -> None:
+        if time.time() > self.deadline:
+            raise TimeoutError("max-hours reached")
+
+    def wait_ssh(self, timeout_s: int = 900) -> None:
+        t0, shown = time.time(), False
+        while time.time() - t0 < timeout_s:
+            self.check_deadline()
+            pod = runpod.get_pod(self.id) or {}
+            if not shown:
+                log("pod fields: " + ", ".join(sorted(pod)))
+                shown = True
+            direct = (pod.get("ssh") or {}).get("direct") or {}
+            if direct.get("host") and direct.get("port"):
+                self.ip, self.port = direct["host"], int(direct["port"])
+                if self.ssh("echo ok", check=False).returncode == 0:
+                    log(f"ssh ready at {self.ip}:{self.port}")
+                    return
+            time.sleep(15)
+        raise TimeoutError("pod never became reachable over ssh")
+
+    # ---- remote ops
+    def _ssh_opts(self) -> list[str]:
+        return [
+            "-i",
+            str(self.key),
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "ConnectTimeout=20",
+            "-o",
+            "ServerAliveInterval=30",
+        ]
+
+    def ssh(self, cmd: str, check: bool = True, capture: bool = True):
+        return subprocess.run(
+            ["ssh", *self._ssh_opts(), "-p", str(self.port), f"root@{self.ip}", cmd],
+            check=check,
+            capture_output=capture,
+            text=True,
+            timeout=600,
+        )
+
+    def rsync(self, src: list[str], dst: str, up: bool = True, extra: list[str] = ()) -> None:
+        self.check_deadline()
+        sh = "ssh " + " ".join(self._ssh_opts()) + f" -p {self.port}"
+        host = f"root@{self.ip}:"
+        args = ["rsync", "-az", "--partial", "--info=progress2", "-e", sh, *extra]
+        args += [*src, host + dst] if up else [host + src[0], dst]
+        subprocess.run(args, check=True, timeout=int(max(60, self.deadline - time.time())))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--probe", action="store_true", help="create, ssh, nvidia-smi, terminate")
+    ap.add_argument("--gpus", default=",".join(GPUS))
+    ap.add_argument("--cloud", default="COMMUNITY", choices=["COMMUNITY", "SECURE", "ALL"])
+    ap.add_argument("--image", default=IMAGE)
+    ap.add_argument("--disk-gb", type=int, default=40)
+    ap.add_argument("--max-hours", type=float, default=3.0, help="hard cap for the whole run")
+    ap.add_argument("--train-minutes", type=float, default=0, help="passed as --max-minutes")
+    ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--batch", type=int, default=256)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--out", default="artifacts/models/gpu1")
+    ap.add_argument("--key", default=os.environ.get("CASMI_RUNPOD_KEY", "artifacts/runpod_key"))
+    args = ap.parse_args()
+
+    load_dotenv(".env")
+    runpod.api_key = os.environ["RUNPOD_API_KEY"]
+    key = Path(args.key)
+    if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key), "-C", "casmi-runpod"],
+            check=True,
+        )
+    pod = Pod(key, args.max_hours)
+
+    def on_signal(signum, frame):
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    t0 = time.time()
+    try:
+        pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
+        pod.wait_ssh()
+        r = pod.ssh(
+            "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; nproc; "
+            "free -g | head -2; df -h /workspace | tail -1"
+        )
+        log("remote: " + " | ".join(r.stdout.split("\n")))
+        if args.probe:
+            return
+        pod.ssh(  # the image ships without rsync
+            "command -v rsync >/dev/null || "
+            "(apt-get update -qq && apt-get install -y -qq rsync) >/dev/null 2>&1"
+        )
+
+        # code: tracked + untracked, minus data/artifacts/secrets
+        files = subprocess.check_output(
+            ["git", "ls-files", "-co", "--exclude-standard"], text=True
+        ).split()
+        files = [f for f in files if not f.startswith(("data/", "artifacts/", "kaggle/", "meta/"))]
+        pod.ssh(f"mkdir -p {REMOTE}/artifacts/{{library,db,train}}")
+        pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
+        log("code uploaded")
+        pod.rsync(UPLOAD, f"{REMOTE}/", extra=["--relative"])
+        log(f"data uploaded ({time.time() - t0:.0f}s so far)")
+
+        r = pod.ssh(
+            f"cd {REMOTE} && pip install -q -e . python-dotenv 2>&1 | tail -3 && "
+            "python -c 'import rdkit, torch; "
+            "print(rdkit.__version__, torch.__version__, torch.cuda.is_available())'"
+        )
+        log("remote env: " + r.stdout.strip().replace("\n", " | "))
+
+        train_minutes = args.train_minutes or max(10, (pod.deadline - time.time()) / 60 - 20)
+        cmd = (
+            # (cmd &) in a subshell: nothing keeps the ssh session's fds open, so ssh returns
+            f"cd {REMOTE} && (setsid nohup python scripts/train_contrastive.py "
+            f"--steps {args.steps} --workers {args.workers} --batch {args.batch} "
+            f"--eval-every {args.eval_every} --max-minutes {train_minutes:.0f} "
+            f"--out {args.out} > train.log 2>&1 < /dev/null &) && echo started"
+        )
+        pod.ssh(cmd)
+        log(f"training started (cap {train_minutes:.0f} min)")
+
+        seen = 0
+        while True:
+            time.sleep(60)
+            pod.check_deadline()
+            r = pod.ssh(
+                f"cd {REMOTE} && grep -v Warning train.log; "
+                "pgrep -f train_contrastive >/dev/null && echo RUNNING"
+            )
+            lines = r.stdout.rstrip("\n").split("\n")
+            running = lines and lines[-1] == "RUNNING"
+            body = lines[:-1] if running else lines
+            for ln in body[seen:]:
+                log("  " + ln[:300])
+            seen = len(body)
+            if not running:
+                break
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
+        pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
+        log(f"downloaded to {args.out} ({time.time() - t0:.0f}s total)")
+    except BaseException as e:
+        log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
+        if pod.ip and not args.probe:
+            try:  # salvage whatever checkpoint exists
+                Path(args.out).mkdir(parents=True, exist_ok=True)
+                pod.ssh("pkill -f train_contrastive; sleep 2", check=False)
+                pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
+                pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
+                log("salvaged partial output")
+            except Exception as e2:
+                log(f"salvage failed: {str(e2)[:200]}")
+        if not isinstance(e, Exception):
+            raise
+        sys.exit(1)
+    finally:
+        pod.terminate()
+
+
+if __name__ == "__main__":
+    main()

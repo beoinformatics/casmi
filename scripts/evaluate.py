@@ -2,6 +2,7 @@
 
     python scripts/evaluate.py --predictor mass_popularity
     python scripts/evaluate.py --predictor mass_popularity --splits np_tune --conditions c2
+    python scripts/evaluate.py --predictor combined --workers 6   # fork after prepare()
 
 Simulated classes (see casmi/splits.py):
   c1  library = train + reference spectra of validation structures; candidate DB complete
@@ -27,6 +28,14 @@ import pandas as pd
 from casmi import chem, metric, splits
 
 CONDITIONS = ("c1", "c2", "c3")
+# Harder conditions (approved 2026-11-14), closer to the hidden test:
+#   c1s  class 1 with sparse references: <= 2 reference spectra per validation structure
+#   c2h  class 2 scored only on doc-poor structures (in PubChem/COCONUT, n_pmid == 0)
+HARD_CONDITIONS = ("c1s", "c2h", "c3")
+ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h")
+CONTEXT_OF = {"c2h": "c2"}  # c2h reuses c2 predictions; only the scored subset differs
+SPARSE_REFS = 2
+PROGRESS_EVERY = 250
 
 
 @dataclass
@@ -38,6 +47,7 @@ class Query:
     rows: np.ndarray  # row indices into train.parquet (spectra of this query)
     precursor_mz: np.ndarray
     adducts: list[str]
+    doc_poor: bool = False  # in PubChem/COCONUT but no literature (for c2h)
 
 
 @dataclass
@@ -77,6 +87,12 @@ def build_context(condition, rows, assign) -> Context:
     lib = (~is_val) & ~junk
     if condition == "c1":
         lib |= is_val & ~assign.is_query.to_numpy() & ~junk
+    if condition == "c1s":
+        ref = np.flatnonzero(is_val & ~assign.is_query.to_numpy() & ~junk)
+        rng = np.random.default_rng(0)
+        ref = ref[rng.permutation(len(ref))]
+        keep = pd.Series(ref).groupby(rows.ik14.to_numpy()[ref]).head(SPARSE_REFS).to_numpy()
+        lib[keep] = True
     cand = rows.drop_duplicates("ik14")[["ik14", "normalized_smiles", "mass"]]
     cand = cand.rename(columns={"normalized_smiles": "smiles"})
     if condition == "c3":
@@ -212,7 +228,31 @@ class Learned(Baseline):
         return out
 
 
+class Combined(Baseline):
+    """Ranker v2: library hits, then DB-window candidates by analog vote + prior."""
+
+    def __init__(
+        self, analog: str = "artifacts/analog", db: str = "artifacts/db/candidates.parquet", **cfg
+    ):
+        super().__init__(db=db)
+        from casmi.candidates.analog import AnalogIndex
+        from casmi.candidates.combined import CombinedConfig, CombinedRanker
+
+        self.aidx = AnalogIndex(analog)
+        self.comb = CombinedRanker(self.ranker, self.aidx, CombinedConfig(**cfg))
+
+    def prepare(self, ctx: Context) -> None:
+        super().prepare(ctx)
+        self.aidx.set_mask(ctx.library)
+
+    def predict(self, q: Query) -> list[str]:
+        spectra = [self.lib.spectrum(r) for r in q.rows]
+        out, _ = self.comb.rank(q.precursor_mz, q.adducts, spectra, self.lib.mode[q.rows])
+        return out
+
+
 PREDICTORS = {
+    "combined": Combined,
     "learned": Learned,
     "mass_popularity": MassPopularity,
     "library_cosine": LibraryCosine,
@@ -223,18 +263,53 @@ PREDICTORS = {
 # ---------------------------------------------------------------- evaluation
 
 
-def evaluate(predictor, queries, rows, assign, conditions) -> dict:
-    results = {}
+_PRED = None  # the prepared predictor, inherited by forked workers
+
+
+def _predict_one(q: Query) -> tuple[str, str]:
+    g = _PRED.predict(q)
+    return q.qid, ";".join(g) if g else "C"  # metric requires >= 1 guess
+
+
+def run_predictions(predictor, queries, workers: int = 1) -> dict:
+    """qid -> guesses. With workers > 1 the loop is forked *after* prepare(), so the loaded
+    library, DB and index are shared copy-on-write instead of being reloaded per worker."""
+    global _PRED
+    _PRED = predictor
+    if workers <= 1:
+        it = map(_predict_one, queries)
+    else:
+        import multiprocessing as mp
+
+        pool = mp.get_context("fork").Pool(workers)
+        it = pool.imap_unordered(_predict_one, queries, chunksize=8)
+    out, t0, n = {}, time.time(), len(queries)
+    for i, (qid, g) in enumerate(it, 1):
+        out[qid] = g
+        if i % PROGRESS_EVERY == 0 and i < n:
+            el = time.time() - t0
+            print(f"  {i}/{n} queries, {el:.0f}s, ETA {el / i * (n - i):.0f}s", flush=True)
+    if workers > 1:
+        pool.close()
+        pool.join()
+    return out
+
+
+def evaluate(predictor, queries, rows, assign, conditions, workers: int = 1) -> dict:
+    results, cache = {}, {}
     for cond in conditions:
-        ctx = build_context(cond, rows, assign)
+        cc = CONTEXT_OF.get(cond, cond)
+        ctx = build_context(cc, rows, assign)
         t0 = time.time()
-        predictor.prepare(ctx)
-        t_prep = time.time() - t0
-        preds, t0 = {}, time.time()
-        for q in queries:
-            g = predictor.predict(q)
-            preds[q.qid] = ";".join(g) if g else "C"  # metric requires >= 1 guess
-        t_pred = (time.time() - t0) / max(len(queries), 1)
+        if cc in cache:
+            preds, t_prep, t_pred = cache[cc]
+        else:
+            predictor.prepare(ctx)
+            t_prep = time.time() - t0
+            t0 = time.time()
+            preds = run_predictions(predictor, queries, workers)
+            t_pred = (time.time() - t0) / max(len(queries), 1)
+            cache[cc] = (preds, t_prep, t_pred)
         sol = pd.DataFrame(
             {"molecule_id": [q.qid for q in queries], "smiles": [q.smiles for q in queries]}
         )
@@ -243,9 +318,8 @@ def evaluate(predictor, queries, rows, assign, conditions) -> dict:
         # c1 is only meaningful where the structure actually has reference spectra
         has_ref = set(rows.ik14[ctx.library & (assign.split.to_numpy() != 0)])
         for q in queries:
-            results.setdefault(q.split, {}).setdefault(cond, []).append(
-                (rr[q.qid], q.ik14 in has_ref)
-            )
+            flag = q.doc_poor if cond == "c2h" else q.ik14 in has_ref
+            results.setdefault(q.split, {}).setdefault(cond, []).append((rr[q.qid], flag))
         results.setdefault("_timing", {})[cond] = {"prepare_s": t_prep, "s_per_query": t_pred}
         by_split = {}
         for q in queries:
@@ -259,6 +333,31 @@ def evaluate(predictor, queries, rows, assign, conditions) -> dict:
     return results
 
 
+def doc_flags(split_dir: Path, db_path: str) -> dict:
+    """metric ik14 -> doc_poor (in PubChem/COCONUT via any standard IK14, and no literature).
+    Cached in <split_dir>/val_doc.parquet."""
+    cache = split_dir / "val_doc.parquet"
+    if cache.exists():
+        d = pd.read_parquet(cache)
+        return dict(zip(d.ik14, d.doc_poor, strict=True))
+    import pyarrow.parquet as pq
+
+    st = pd.read_parquet("artifacts/library/structures.parquet")
+    val = set(pd.read_parquet(split_dir / "structures.parquet").ik14)
+    st = st[st.ik14.isin(val)]
+    t = pq.read_table(
+        db_path,
+        columns=["ik14", "in_pubchem", "in_coconut", "n_pmid"],
+        filters=[("ik14", "in", st.std_ik14.unique().tolist())],
+    ).to_pandas()
+    t["ext"] = t.in_pubchem | t.in_coconut
+    m = st.merge(t, left_on="std_ik14", right_on="ik14", how="left", suffixes=("", "_db"))
+    g = m.groupby("ik14").agg(ext=("ext", "max"), n_pmid=("n_pmid", "max")).reset_index()
+    g["doc_poor"] = g.ext.fillna(False).astype(bool) & (g.n_pmid.fillna(0) == 0)
+    g[["ik14", "doc_poor"]].to_parquet(cache, index=False)
+    return dict(zip(g.ik14, g.doc_poor, strict=True))
+
+
 def summarise(results) -> pd.DataFrame:
     recs = []
     for split, by_cond in results.items():
@@ -269,12 +368,14 @@ def summarise(results) -> pd.DataFrame:
             rr = np.array([v[0] for v in vals])
             ref = np.array([v[1] for v in vals])
             rec["n"] = len(rr)
-            if cond == "c1":
-                rec["c1"] = rr[ref].mean() if ref.any() else np.nan
-                rec["c1_n"] = int(ref.sum())
+            if cond in ("c1", "c1s", "c2h"):  # scored on the flagged subset only
+                rec[cond] = rr[ref].mean() if ref.any() else np.nan
+                rec[f"{cond}_n"] = int(ref.sum())
             else:
                 rec[cond] = rr.mean()
         rec["blend"] = np.nanmean([rec.get(c, np.nan) for c in CONDITIONS])
+        if any(c in by_cond for c in ("c1s", "c2h")):
+            rec["blend_hard"] = np.nanmean([rec.get(c, np.nan) for c in HARD_CONDITIONS])
         recs.append(rec)
     order = {s: i for i, s in enumerate(splits.VAL_SPLITS)}
     return pd.DataFrame(recs).sort_values("split", key=lambda s: s.map(order))
@@ -293,6 +394,12 @@ def main() -> None:
         "--cfg", default="", help='predictor kwargs as JSON, e.g. {"hit_threshold": 0.6}'
     )
     ap.add_argument("--tag", default="", help="suffix for the output file name")
+    ap.add_argument("--workers", type=int, default=1, help="forked prediction workers")
+    ap.add_argument(
+        "--doc-db",
+        default="artifacts/db_full/candidates.parquet",
+        help="DB used to define doc-poor structures for c2h",
+    )
     args = ap.parse_args()
 
     t0 = time.time()
@@ -302,10 +409,15 @@ def main() -> None:
     struct = pd.read_parquet(sd / "structures.parquet")
     info = json.loads((sd / "info.json").read_text())
     queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
+    doc = doc_flags(sd, args.doc_db)
+    for q in queries:
+        q.doc_poor = bool(doc.get(q.ik14, False))
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     kw = json.loads(args.cfg) if args.cfg else {}
-    res = evaluate(PREDICTORS[args.predictor](**kw), queries, rows, assign, args.conditions)
+    res = evaluate(
+        PREDICTORS[args.predictor](**kw), queries, rows, assign, args.conditions, args.workers
+    )
     table = summarise(res)
     pd.set_option("display.width", 200)
     print(table.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
@@ -319,6 +431,7 @@ def main() -> None:
         "split_config_hash": info["config_hash"],
         "table": table.to_dict(orient="records"),
         "timing": res["_timing"],
+        "workers": args.workers,
     }
     payload["cfg"] = kw
     (out / f"{args.predictor}{args.tag}.json").write_text(

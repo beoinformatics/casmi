@@ -5,6 +5,30 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-14 · First GPU model: the learned ranker becomes the main DB-ranking signal
+
+**Evidence**
+- A 25k-step contrastive model (6.7M params, 16 hard isomer negatives, RTX 3090, 10 min of
+  GPU) ranks the ±10 ppm DB window at nplib c2 **0.484** vs 0.195 for the popularity prior, and
+  **0.524 vs 0.098** on doc-poor structures (c2h). On well-documented np_tune compounds the
+  model alone loses (c2 0.327 vs 0.698); model + 0.2 × prior gives 0.749, on par with the analog
+  ranker (0.744).
+- The analog (spectral-neighbour) ranker is now fast enough (0.5 s/query) but adds only about
+  4 points over the prior on np_tune and could not yet be measured on the hard splits.
+
+**Decision**
+- Phase 4 continues as the main line: the DB window is ranked by model score plus a small prior
+  term; the analog vote becomes a fusion feature (Phase 5), not the primary ranker.
+- Training runs unattended on RunPod via `scripts/runpod_train.py` (pod terminated in `finally`,
+  3 h hard cap, no persistent volume). Next run completes the 40k-step schedule.
+- The container has only about 6 GB of usable RAM; evaluations run one at a time.
+
+**What would change it**
+- The model failing to beat baseline + prior on np_holdout, or the LB not moving when the
+  learned ranker is submitted (submission 003).
+
+---
+
 ## 2026-11-14 · After submissions 001 (0.175) and 002 (0.181): add spectral evidence for DB candidates
 
 **Evidence**

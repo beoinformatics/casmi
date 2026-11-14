@@ -118,6 +118,46 @@ class ContrastiveSampler:
         out = self._spectrum_batch(k)
         pos = self.struct[k]
         neg = self._hard_negatives(pos)
-        out["pos_fp"] = F.unpack(self.fp[pos])
-        out["neg_fp"] = F.unpack(self.fp[neg.ravel()]).reshape(len(pos), cfg.n_hard, -1)
+        # fingerprints stay bit-packed (uint8) here; unpack on the training device
+        out["pos_fp"] = np.ascontiguousarray(self.fp[pos])
+        out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(len(pos), cfg.n_hard, -1)
         return out
+
+
+# ------------------------------------------------------------- parallel batches
+
+_WORKER_SAMPLER: ContrastiveSampler | None = None
+
+
+def _worker_init(seed: int, counter) -> None:
+    with counter.get_lock():
+        wid = counter.value
+        counter.value += 1
+    _WORKER_SAMPLER.rng = np.random.default_rng([seed, wid + 1])
+
+
+def _worker_batch(holdout: bool = False) -> dict:
+    return _WORKER_SAMPLER.batch(holdout=holdout)
+
+
+class BatchStream:
+    """Batches from forked worker processes (the sampler is inherited copy-on-write, so the
+    library is loaded once). Each worker has its own RNG stream; the order is nondeterministic."""
+
+    def __init__(self, sampler: ContrastiveSampler, workers: int, seed: int = 0, depth: int = 0):
+        import multiprocessing as mp
+        from collections import deque
+
+        global _WORKER_SAMPLER
+        _WORKER_SAMPLER = sampler
+        ctx = mp.get_context("fork")
+        self.pool = ctx.Pool(workers, initializer=_worker_init, initargs=(seed, ctx.Value("i", 0)))
+        self.q = deque(self.pool.apply_async(_worker_batch) for _ in range(depth or 3 * workers))
+
+    def next(self) -> dict:
+        b = self.q.popleft().get()
+        self.q.append(self.pool.apply_async(_worker_batch))
+        return b
+
+    def close(self) -> None:
+        self.pool.terminate()

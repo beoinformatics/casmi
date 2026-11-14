@@ -50,6 +50,8 @@ class SpectralLibrary:
         self.start = self.meta.start.to_numpy()
         self.n = self.meta.n.to_numpy()
         self.mode = self.meta.ionization_mode.to_numpy()
+        self.ik14_arr = self.meta.ik14.to_numpy(dtype=object)
+        self.mass_arr = self.meta.mass.to_numpy()
         self.set_mask(np.ones(len(self.meta), bool))
 
     def spectrum(self, row: int):
@@ -59,9 +61,9 @@ class SpectralLibrary:
     def set_mask(self, mask: np.ndarray) -> None:
         """Restrict the searchable library to rows where mask is True (e.g. per condition)."""
         rows = np.flatnonzero(mask & (self.n > 0))
-        order = np.argsort(self.meta.mass.to_numpy()[rows], kind="stable")
+        order = np.argsort(self.mass_arr[rows], kind="stable")
         self.rows = rows[order]
-        self.rows_mass = self.meta.mass.to_numpy()[self.rows]
+        self.rows_mass = self.mass_arr[self.rows]
 
     def window_rows(self, mass: float, ppm: float) -> np.ndarray:
         lo, hi = np.searchsorted(self.rows_mass, [mass * (1 - ppm * 1e-6), mass * (1 + ppm * 1e-6)])
@@ -83,7 +85,7 @@ class SpectralLibrary:
         if len(rows) == 0:
             return pd.Series(dtype=float)
         rng = np.random.default_rng(seed)
-        ik = self.meta.ik14.to_numpy()[rows]
+        ik = self.ik14_arr[rows]
         out = {}
         for k in np.unique(ik):
             r = rows[ik == k]

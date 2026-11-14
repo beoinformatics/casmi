@@ -20,12 +20,24 @@ import numpy as np
 import torch
 
 from casmi.candidates.library import SpectralLibrary
-from casmi.models.data import ContrastiveSampler, SamplerConfig
+from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
+
+_BITS = None
+
+
+def unpack_bits(x: torch.Tensor, n_bits: int = 2048) -> torch.Tensor:
+    """(..., n_bits/8) uint8 -> (..., n_bits) float32; same bit order as np.unpackbits."""
+    global _BITS
+    if _BITS is None or _BITS.device != x.device:
+        _BITS = torch.tensor([128, 64, 32, 16, 8, 4, 2, 1], dtype=torch.uint8, device=x.device)
+    return ((x.unsqueeze(-1) & _BITS) > 0).flatten(-2)[..., :n_bits].float()
 
 
 def to_torch(b: dict, device) -> dict:
-    return {k: torch.from_numpy(np.asarray(v)).to(device, non_blocking=True) for k, v in b.items()}
+    out = {k: torch.from_numpy(np.asarray(v)).to(device, non_blocking=True) for k, v in b.items()}
+    out["pos_fp"], out["neg_fp"] = unpack_bits(out["pos_fp"]), unpack_bits(out["neg_fp"])
+    return out
 
 
 def forward(model, b):
@@ -69,6 +81,8 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--tiny", action="store_true", help="small model for CPU smoke tests")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=0, help="forked batch workers (0 = inline)")
+    ap.add_argument("--max-minutes", type=float, default=0, help="stop and save after this")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -120,10 +134,11 @@ def main() -> None:
     (out / "config.json").write_text(json.dumps(config, indent=2))
     log = (out / "log.jsonl").open("w")
 
+    stream = BatchStream(sampler, args.workers, args.seed) if args.workers else None
     model.train()
     t1, run_loss = time.time(), []
     for step in range(1, args.steps + 1):
-        b = to_torch(sampler.batch(), device)
+        b = to_torch(stream.next() if stream else sampler.batch(), device)
         with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
             s, pos, neg = forward(model, b)
             loss = info_nce(s, pos, neg, model.scale())
@@ -135,7 +150,8 @@ def main() -> None:
         scaler.update()
         sched.step()
         run_loss.append(loss.item())
-        if step % args.eval_every == 0 or step == args.steps:
+        timed_out = args.max_minutes and time.time() - t1 > args.max_minutes * 60
+        if step % args.eval_every == 0 or step == args.steps or timed_out:
             rec = {
                 "step": step,
                 "loss": float(np.mean(run_loss)),
@@ -149,6 +165,11 @@ def main() -> None:
             log.write(json.dumps(rec) + "\n")
             log.flush()
             torch.save(model.state_dict(), out / "model.pt")
+        if timed_out:
+            print(f"max-minutes reached at step {step}", flush=True)
+            break
+    if stream:
+        stream.close()
     print(f"done in {time.time() - t0:.0f}s -> {out}")
 
 
