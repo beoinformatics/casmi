@@ -119,3 +119,46 @@ train):** np_tune 96.2%, np_holdout 94.8%, nplib 52.7%, e180 2.4%. A larger PubC
   only, mean over query spectra of the per-structure max.
 - Result on np_tune: **c1 0.927** (vs 0.827 for mass_popularity), c2 0.131 (unchanged, as
   expected). Speed is 156 ms per query (c1) and 76 ms (c2).
+
+---
+
+## 2026-11-14 · Phase 3 · baseline ranker + pipeline
+
+**Ranker** (`casmi/candidates/baseline.py`, `BaselineConfig`: ppm 10, tol 0.01, hit_threshold
+0.7, preprocessing `7cd4feccc2`):
+1. Library structures with score ≥ 0.7. The score is the mean over query spectra of the best
+   same-mode greedy cosine.
+2. DB window candidates ranked by `in_coconut`, then `n_pmid`, then `n_cids`.
+3. Metric-IK14 duplicates removed.
+
+The threshold was tuned on np_tune only (c1/c2 blend):
+
+| thr | 0.3 | 0.5 | 0.6 | **0.7** | 0.8 | 0.9 |
+|---|---:|---:|---:|---:|---:|---:|
+| c1 | 0.931 | 0.927 | 0.927 | 0.913 | 0.876 | 0.809 |
+| c2 | 0.410 | 0.591 | 0.679 | 0.698 | 0.747 | 0.777 |
+
+0.6–0.8 are within noise. 0.7 was chosen to protect c1.
+
+**Validation (`evaluate.py --predictor baseline`):**
+
+| split | c1 (n) | c2 | c3 | blend | mass_popularity blend |
+|---|---:|---:|---:|---:|---:|
+| np_tune | 0.913 (125) | 0.698 | 0.005 | 0.538 | 0.320 |
+| **np_holdout** | **0.865** (125) | **0.719** | 0.005 | **0.530** | 0.344 |
+| e180_holdout | 0.134 (453) | 0.001 | 0.000 | 0.045 | 0.013 |
+| nplib_holdout | 0.714 (346) | 0.195 | 0.003 | 0.304 | 0.237 |
+
+- Timing: 282 / 98 / 93 ms per query (c1 / c2 / c3).
+- c3 is ≈ 0 by construction: there's no generation step yet.
+- The nplib c2 score is *lower* than mass_popularity (0.219). The COCONUT/literature prior
+  fits np-examples (well-known NPs) but not the nplib structures. The prior also flatters np
+  c2, so treat that number as optimistic.
+
+**Pipeline (`python -m casmi.pipeline`) on the local test.parquet:** 400 molecules in 61 s
+(0.15 s per molecule), 69 s in total including a 7 s artifact load. The output format is valid
+and the IDs match the sample submission. Guesses per molecule: min 5, median 25.
+
+**Packaging (`scripts/package_kaggle.py`):** a 1.03 GB private dataset (library 0.9 GB, DB
+90 MB, code) plus the notebook `kaggle/inference.ipynb`. RDKit is installed offline from
+`metric/rdkit-2026-3-3-wheel`. Not uploaded yet.

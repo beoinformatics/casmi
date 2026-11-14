@@ -82,7 +82,7 @@ def build_context(condition, rows, assign) -> Context:
     if condition == "c3":
         cand = cand[~cand.ik14.isin(set(rows.ik14[is_val]))]
     cand = cand.sort_values("mass", kind="stable").reset_index(drop=True)
-    return Context(condition, rows, lib, cand)
+    return Context(condition, rows, lib, cand, extra={"val_ik14": set(rows.ik14[is_val])})
 
 
 # ---------------------------------------------------------------- trivial predictors
@@ -146,7 +146,40 @@ class LibraryCosine:
         return out[:25]
 
 
-PREDICTORS = {"mass_popularity": MassPopularity, "library_cosine": LibraryCosine}
+class Baseline:
+    """Phase 3 baseline (casmi.candidates.baseline) on the real candidate DB. In c3 the
+    validation structures (all their standard IK14s) are removed from the DB."""
+
+    def __init__(
+        self, db: str = "artifacts/db/candidates.parquet", library: str = "artifacts/library", **cfg
+    ):
+        from casmi.candidates.baseline import BaselineConfig, BaselineRanker
+        from casmi.candidates.db import CandidateDB
+        from casmi.candidates.library import SpectralLibrary
+
+        self.lib = SpectralLibrary(library)
+        st = pd.read_parquet(Path(library) / "structures.parquet")
+        self.ranker = BaselineRanker(self.lib, CandidateDB(db), st, BaselineConfig(**cfg))
+
+    def prepare(self, ctx: Context) -> None:
+        self.lib.set_mask(ctx.library)
+        ex = set()
+        if ctx.condition == "c3":
+            for k in ctx.extra["val_ik14"]:
+                ex.update(self.ranker.std_of.get(k, []))
+        self.ranker.exclude_std = ex
+
+    def predict(self, q: Query) -> list[str]:
+        spectra = [self.lib.spectrum(r) for r in q.rows]
+        out, _ = self.ranker.rank(q.precursor_mz, q.adducts, spectra, self.lib.mode[q.rows])
+        return out
+
+
+PREDICTORS = {
+    "mass_popularity": MassPopularity,
+    "library_cosine": LibraryCosine,
+    "baseline": Baseline,
+}
 
 
 # ---------------------------------------------------------------- evaluation
@@ -209,6 +242,10 @@ def main() -> None:
     ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--out", default="artifacts/eval")
+    ap.add_argument(
+        "--cfg", default="", help='predictor kwargs as JSON, e.g. {"hit_threshold": 0.6}'
+    )
+    ap.add_argument("--tag", default="", help="suffix for the output file name")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -220,7 +257,8 @@ def main() -> None:
     queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
-    res = evaluate(PREDICTORS[args.predictor](), queries, rows, assign, args.conditions)
+    kw = json.loads(args.cfg) if args.cfg else {}
+    res = evaluate(PREDICTORS[args.predictor](**kw), queries, rows, assign, args.conditions)
     table = summarise(res)
     pd.set_option("display.width", 200)
     print(table.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
@@ -235,7 +273,10 @@ def main() -> None:
         "table": table.to_dict(orient="records"),
         "timing": res["_timing"],
     }
-    (out / f"{args.predictor}.json").write_text(json.dumps(payload, indent=2, default=float))
+    payload["cfg"] = kw
+    (out / f"{args.predictor}{args.tag}.json").write_text(
+        json.dumps(payload, indent=2, default=float)
+    )
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ DEFAULT_COLS = [
     "formula",
     "mass",
     "n_cids",
+    "n_pmid",
     "in_pubchem",
     "in_coconut",
     "in_train",

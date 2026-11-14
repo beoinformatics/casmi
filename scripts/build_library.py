@@ -1,6 +1,6 @@
 """Preprocess every train spectrum into a flat peak index (CSR layout) for library search.
 
-    python scripts/build_library.py   # -> artifacts/library/{peaks.npz,meta.parquet,config.json}
+    python scripts/build_library.py   # -> artifacts/library/{peaks.npz,meta,structures,config}
 
 meta.parquet: one row per train row (file order) with ik14 (metric), mass (structure), adduct,
 ionization_mode, precursor_mz, start, n (offsets into the peak arrays).
@@ -48,6 +48,10 @@ def main() -> None:
     meta = rows[["ik14", "mass", "adduct", "ionization_mode", "precursor_mz", "ingest_lib"]].copy()
     meta["start"], meta["n"] = start, counts
     meta.to_parquet(out / "meta.parquet", index=False)
+    st = rows[["ik14", "normalized_smiles"]].copy()
+    st["std_ik14"] = pq.read_table(args.train, columns=["inchikey14"]).column(0).to_numpy()
+    st = st.drop_duplicates(["ik14", "std_ik14"]).rename(columns={"normalized_smiles": "smiles"})
+    st.to_parquet(out / "structures.parquet", index=False)
     (out / "config.json").write_text(
         json.dumps({"preprocess": cfg.to_dict(), "hash": cfg.hash()}, indent=2)
     )
