@@ -1,0 +1,16 @@
+# secrets
+.env
+.kaggle/
+kaggle.json
+access_token
+
+# competition data & built artifacts (CC BY-NC 4.0, never commit)
+data/
+artifacts/
+
+# python
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/

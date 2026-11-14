@@ -1,0 +1,79 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+@AGENTS.md
+
+`AGENTS.md` (imported above) is the source of truth for this project: the problem, hard constraints,
+target layout, phase plan, and working rules. Read it before you start any task. This file only adds
+notes about the repository's current state and how the pieces of the plan connect.
+
+## Competition
+
+- Homepage: https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/overview
+  (tabs: `/data`, `/rules`, `/leaderboard`; the timeline is on the overview page).
+- The page is rendered client-side, so WebFetch returns only the title. For authoritative details
+  (deadlines, rules, the data file list), ask the user to paste the text, or use the Kaggle CLI
+  (`kaggle competitions files enveda-CASMI26-molecule-id-mass-spectra`,
+  `kaggle competitions download -c enveda-CASMI26-molecule-id-mass-spectra -p data/`). If anything
+  on the site conflicts with AGENTS.md, the site wins. Flag the conflict to the user.
+
+## Commands
+
+Work directly in the devcontainer's Python. Don't create a venv.
+
+```bash
+pip install -e '.[dev]'                     # once; rdkit pinned to 2026.3.3
+pytest                                      # all tests (data-dependent ones skip if data/ is missing)
+pytest tests/test_metric.py::test_missing_molecule_scores_zero   # a single test
+pytest -m "not data"                        # skip tests that need data/raw or the official metric
+ruff check . && ruff format .
+python scripts/check_adducts.py --n 10000   # Phase 0 exit (a)
+```
+
+- Kaggle auth: `~/.kaggle/access_token` (the raw token, nothing else). Data lives in `data/raw/`
+  (`train.parquet` 3 GB / 2.54M spectra, `test.parquet`, `sample_submission.csv`). The schema is
+  in `meta/data_schema.md`. Read `train.parquet` with only the columns you need
+  (`pq.read_table(..., columns=[...])`), because the peak lists are large and the container has
+  about 11 GB of RAM.
+- The official metric is `metric/casmi-mean-reciprocal-rank`. Pull it with
+  `kaggle kernels pull metric/casmi-mean-reciprocal-rank -p data/external/official_metric`; it
+  isn't vendored. `tests/test_metric_parity.py` runs it against `casmi/metric.py`.
+
+## Facts established in Phase 0 (details in EXPERIMENTS.md)
+
+- **InChIKey14:** the metric strips stereo *before* tautomer canonicalisation. Train's
+  `inchikey14` column disagrees with this for about 1% of structures, so always recompute it with
+  `chem.inchikey14()`. Never use the column for matching or splitting.
+- **Metric rules:**
+  - An unparsable guess still uses up its rank slot.
+  - More than 25 guesses or a duplicate `molecule_id` is an error.
+  - A solution may list several accepted SMILES, separated by commas.
+- **Train `precursor_error_ppm`:**
+  - It ignores the electron mass, which adds about +1.5 ppm.
+  - It is signed and electron-correct only for `enveda-np-examples`.
+  - It is wrong for `[M+CH2O2-H]-`.
+  - Rows with |ppm| above roughly 100 (about 2%) are bad labels.
+  - The physically correct error for timsTOF data has a median of about +1.9 ppm. Account for
+    this when you set candidate mass windows.
+- Adduct offsets are derived in `chem.parse_adduct` by parsing the adduct name. Any bracketed
+  adduct in train works this way, including `[2M+Na]+` and `[M+2H]2+`.
+- The local `test.parquet` (1,213 spectra, m/z 245–460, 7 adducts) is narrower than the hidden
+  test that AGENTS.md describes. Don't tune priors to it.
+- The Kaggle image has no RDKit. Attach the public dataset `metric/rdkit-2026-3-3-wheel` and
+  install it offline with `pip install --no-deps --no-index --find-links=...`.
+- Compute: a budget of about $100, with paid GPUs via RunPod. Avoid token-heavy autonomous agent
+  loops, and never send competition data to third-party LLM APIs.
+
+## How the planned pieces connect
+
+- `casmi/chem.py` is the base layer. It holds the adduct → neutral-mass function, formula utils, and
+  `inchikey14()`. The metric, the splits, the candidate DB and the pipeline all depend on
+  `inchikey14()` for identity, so this function must match the official metric's canonicalisation
+  exactly (RDKit 2026.03.3, stereo stripped, then tautomer canonicalisation).
+- `casmi/metric.py` and `casmi/splits.py` together make up the validation harness.
+  `scripts/evaluate.py` combines them and reports MRR@25 per simulated class (1/2/3) and a blended
+  score. Every later phase is judged by this report, and the result goes into `EXPERIMENTS.md`.
+- `casmi/pipeline.py` is the only entry point the Kaggle notebook calls. The notebook stays thin
+  and has no internet, so everything the pipeline loads (candidate DB, weights, wheels) must come
+  from paths that `scripts/package_kaggle.py` can bundle as a Kaggle Dataset.

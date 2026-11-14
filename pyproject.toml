@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "casmi"
+version = "0.0.1"
+description = "Enveda CASMI 2026 – molecule identification from MS/MS spectra"
+license = "MIT"
+requires-python = ">=3.11"
+# rdkit is pinned exactly: the official metric uses RDKit 2026.03.3.
+# TODO(phase 0): pin numpy / pandas / pyarrow to the Kaggle image versions
+# (see meta/kaggle_image_freeze.txt once captured).
+dependencies = [
+    "rdkit==2026.3.3",
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "pyarrow>=15",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "kaggle>=1.7"]
+
+[tool.setuptools.packages.find]
+include = ["casmi*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["data: needs competition data in data/raw (skipped if absent)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
