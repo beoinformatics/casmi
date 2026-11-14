@@ -193,3 +193,6 @@ Validation with the baseline ranker (c1 / c2):
 
 Validation c2 can't show coverage gains, because the truth is always in the DB via train; it
 only shows the dilution of about 1 point. The hidden-test effect is measured by submission 002.
+
+**Submission 002 (full DB, otherwise as 001): public LB 0.181** (001: 0.175), which is within
+noise. More candidates alone don't help with a popularity prior.
