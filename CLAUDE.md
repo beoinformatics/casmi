@@ -32,6 +32,9 @@ pytest tests/test_metric.py::test_missing_molecule_scores_zero   # a single test
 pytest -m "not data"                        # skip tests that need data/raw or the official metric
 ruff check . && ruff format .
 python scripts/check_adducts.py --n 10000   # Phase 0 exit (a)
+python scripts/build_ik14.py                 # metric IK14 for all train SMILES -> artifacts/ (~15 min)
+python scripts/make_splits.py                # validation splits -> artifacts/splits/ (~2 min)
+python scripts/evaluate.py --predictor mass_popularity   # MRR@25 per split x class (~8 min)
 ```
 
 - Kaggle auth: `~/.kaggle/access_token` (the raw token, nothing else). Data lives in `data/raw/`
@@ -42,6 +45,22 @@ python scripts/check_adducts.py --n 10000   # Phase 0 exit (a)
 - The official metric is `metric/casmi-mean-reciprocal-rank`. Pull it with
   `kaggle kernels pull metric/casmi-mean-reciprocal-rank -p data/external/official_metric`; it
   isn't vendored. `tests/test_metric_parity.py` runs it against `casmi/metric.py`.
+
+## Validation (Phase 1)
+
+- Splits live in `casmi/splits.py`, approved 2026-11-14. **Ask before changing them.**
+  - `np_tune` / `np_holdout`: 125 + 125 `enveda-np-examples` structures.
+  - `e180_holdout`: 1,000 random `enveda-180` structures (instrument match).
+  - `nplib_holdout`: 1,000 natural-product-like structures from non-timsTOF libraries
+    (chemistry match).
+- `np_holdout` is the headline score. Tune on `np_tune` only.
+- Class 1 on the np splits is inflated: those compounds have about 220 reference spectra each.
+- `enveda-180` is drug-like rather than natural-product-like (median NP-score −1.5), so it's
+  chemically off-distribution for the test set.
+- New predictors go in `scripts/evaluate.py` `PREDICTORS`. Each implements `prepare(ctx)` and
+  `predict(query) -> list[str]`.
+- Load peaks for specific rows with `io.read_rows()`. Spectrum preprocessing is
+  `io.PreprocessConfig`; log `cfg.hash()` with every experiment.
 
 ## Facts established in Phase 0 (details in EXPERIMENTS.md)
 

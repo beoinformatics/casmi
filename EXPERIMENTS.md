@@ -70,3 +70,8 @@ np-examples structures are heavily measured, with about 220 reference spectra ea
 popularity prior alone reaches 0.85 on np c1. The np c1 number overstates what we'd get on real
 class-1 test molecules, so judge class 1 on nplib or e180 too. Timing: 0.4–3 ms per query for
 prediction. A full run takes about 8.5 min, mostly loading (220 s) and metric canonicalisation.
+
+**Preprocessing (`casmi/io.py`, `PreprocessConfig()` hash `7cd4feccc2`):** relative intensity
+≥ 0.001, drop peaks > precursor + 2 Da, keep the top 150, sqrt, then max-normalise. These are
+untuned defaults. On test spectra this leaves a median of 52 peaks (p5 13, none empty) and takes
+0.04 ms per spectrum.
