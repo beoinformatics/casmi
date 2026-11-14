@@ -51,6 +51,7 @@ def run(
     out_path: str,
     cfg: BaselineConfig | None = None,
     limit: int | None = None,
+    db_path: str | None = None,
 ) -> pd.DataFrame:
     cfg = cfg or BaselineConfig()
     t0 = time.time()
@@ -60,7 +61,8 @@ def run(
     pcfg = io.PreprocessConfig(
         **json.loads((art / "library/config.json").read_text())["preprocess"]
     )
-    db = CandidateDB(str(art / "db/candidates.parquet"))
+    db = CandidateDB(db_path or str(art / "db/candidates.parquet"))
+    print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/db'})", flush=True)
     st = pd.read_parquet(art / "library/structures.parquet")
     ranker = BaselineRanker(lib, db, st, cfg)
     print(f"loaded artifacts in {time.time() - t0:.0f}s", flush=True)
@@ -98,8 +100,11 @@ def main() -> None:
     ap.add_argument("--artifacts", default="artifacts")
     ap.add_argument("--out", default="submission.csv")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--db", default=None, help="candidate DB parquet (default: <artifacts>/db)")
+    ap.add_argument("--cfg", default="", help="BaselineConfig overrides as JSON")
     args = ap.parse_args()
-    run(args.test, args.artifacts, args.out, limit=args.limit)
+    cfg = BaselineConfig(**json.loads(args.cfg)) if args.cfg else None
+    run(args.test, args.artifacts, args.out, cfg=cfg, limit=args.limit, db_path=args.db)
 
 
 if __name__ == "__main__":

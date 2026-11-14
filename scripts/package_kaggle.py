@@ -39,14 +39,23 @@ import rdkit
 print("rdkit", rdkit.__version__)
 assert rdkit.__version__ == "2026.03.3"
 
-# 2. our code + artifacts from the private dataset
+# 2. artifacts (library), code (newest code dataset wins), optional full candidate DB
 root = os.path.dirname(find("/kaggle/input/**/casmi_dataset.json"))
-sys.path.insert(0, os.path.join(root, "code"))
+code = glob.glob("/kaggle/input/**/casmi_code.json", recursive=True)
+code_dir = os.path.join(os.path.dirname(code[0]), "code") if code else os.path.join(root, "code")
+sys.path.insert(0, code_dir)
+dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
+db_path = os.path.join(os.path.dirname(dbf[0]), "db", "candidates.parquet") if dbf else None
+print("code:", code_dir, "| db:", db_path or "artifacts default")
+import json
 from casmi import pipeline
+from casmi.candidates.baseline import BaselineConfig
+CFG = json.loads('__CFG__')
 
 # 3. run
 test = find("/kaggle/input/**/test.parquet")
-sub = pipeline.run(test, root, "/kaggle/working/submission.csv")
+sub = pipeline.run(test, root, "/kaggle/working/submission.csv",
+                   cfg=BaselineConfig(**CFG), db_path=db_path)
 print(sub.head())
 print(f"total {time.time() - t0:.0f}s")
 """
@@ -69,23 +78,28 @@ def main() -> None:
     ap.add_argument("--kernel", default="casmi26-inference")
     ap.add_argument("--artifacts", default="artifacts")
     ap.add_argument("--out", default="build")
+    ap.add_argument("--db-full", default="", help="path to a full candidate DB parquet")
+    ap.add_argument("--cfg", default="{}", help="BaselineConfig overrides (JSON) for the notebook")
+    ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
     art, out = Path(args.artifacts), Path(args.out)
 
     ds = out / "kaggle_dataset"
-    if ds.exists():
+    if ds.exists() and not args.skip_artifacts:
         shutil.rmtree(ds)
-    for f in [
+    art_files = [
         "library/peaks.npz",
         "library/meta.parquet",
         "library/structures.parquet",
         "library/config.json",
         "db/candidates.parquet",
-    ]:
+    ]
+    for f in [] if args.skip_artifacts else art_files:
         link_or_copy(art / f, ds / f)
-    for f in (root / "casmi").rglob("*.py"):
-        link_or_copy(f, ds / "code" / f.relative_to(root))
+    if not args.skip_artifacts:
+        for f in (root / "casmi").rglob("*.py"):
+            link_or_copy(f, ds / "code" / f.relative_to(root))
     (ds / "casmi_dataset.json").write_text(json.dumps({"marker": "casmi26 artifacts"}))
     (ds / "dataset-metadata.json").write_text(
         json.dumps(
@@ -99,6 +113,43 @@ def main() -> None:
         )
     )
 
+    # small code-only dataset (fast to version)
+    cd = out / "kaggle_code"
+    if cd.exists():
+        shutil.rmtree(cd)
+    for f in (root / "casmi").rglob("*.py"):
+        link_or_copy(f, cd / "code" / f.relative_to(root))
+    (cd / "casmi_code.json").write_text(json.dumps({"marker": "casmi26 code"}))
+    (cd / "dataset-metadata.json").write_text(
+        json.dumps(
+            {
+                "title": "casmi26-code",
+                "id": f"{args.user}/casmi26-code",
+                "licenses": [{"name": "other"}],
+                "isPrivate": True,
+            },
+            indent=2,
+        )
+    )
+    # full candidate DB dataset (optional)
+    sources = [f"{args.user}/{args.dataset}", f"{args.user}/casmi26-code", RDKIT_WHEEL_DS]
+    if args.db_full:
+        dd = out / "kaggle_db_full"
+        link_or_copy(Path(args.db_full), dd / "db" / "candidates.parquet")
+        (dd / "casmi_db_full.json").write_text(json.dumps({"marker": "casmi26 db full"}))
+        (dd / "dataset-metadata.json").write_text(
+            json.dumps(
+                {
+                    "title": "casmi26-db-full",
+                    "id": f"{args.user}/casmi26-db-full",
+                    "licenses": [{"name": "other"}],
+                    "isPrivate": True,
+                },
+                indent=2,
+            )
+        )
+        sources.append(f"{args.user}/casmi26-db-full")
+
     kn = out / "kaggle_kernel"
     kn.mkdir(parents=True, exist_ok=True)
     nb = {
@@ -108,7 +159,9 @@ def main() -> None:
                 "metadata": {},
                 "execution_count": None,
                 "outputs": [],
-                "source": NOTEBOOK_CODE.strip().splitlines(keepends=True),
+                "source": NOTEBOOK_CODE.replace("__CFG__", args.cfg)
+                .strip()
+                .splitlines(keepends=True),
             }
         ],
         "metadata": {
@@ -129,7 +182,7 @@ def main() -> None:
                 "is_private": True,
                 "enable_gpu": False,
                 "enable_internet": False,
-                "dataset_sources": [f"{args.user}/{args.dataset}", RDKIT_WHEEL_DS],
+                "dataset_sources": sources,
                 "competition_sources": [COMP],
                 "kernel_sources": [],
                 "model_sources": [],

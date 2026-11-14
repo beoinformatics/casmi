@@ -247,6 +247,15 @@ def evaluate(predictor, queries, rows, assign, conditions) -> dict:
                 (rr[q.qid], q.ik14 in has_ref)
             )
         results.setdefault("_timing", {})[cond] = {"prepare_s": t_prep, "s_per_query": t_pred}
+        by_split = {}
+        for q in queries:
+            by_split.setdefault(q.split, []).append(rr[q.qid])
+        print(
+            f"[{cond} done] "
+            + "  ".join(f"{k}={np.mean(v):.4f}" for k, v in by_split.items())
+            + f"  ({t_pred * 1e3:.0f} ms/query)",
+            flush=True,
+        )
     return results
 
 

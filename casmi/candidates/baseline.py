@@ -29,6 +29,12 @@ class BaselineConfig:
     hit_threshold: float = 0.7  # tuned on np_tune (c1/c2 blend), 2026-11-14
     max_per_struct: int = 64
     n_out: int = 25
+    # DB prior. "lexi": sort by (in_coconut, n_pmid, n_cids), as in submission 001.
+    # "doc": w_coconut*in_coconut + log1p(n_pmid) + w_syn*log1p(n_syn) + w_cids*log1p(n_cids)
+    prior: str = "lexi"
+    w_coconut: float = 2.0
+    w_syn: float = 1.0
+    w_cids: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -38,6 +44,21 @@ def query_mass(precursor_mz, adducts) -> float:
     return float(
         np.median([chem.neutral_mass(mz, a) for mz, a in zip(precursor_mz, adducts, strict=True)])
     )
+
+
+def order_by_prior(win: pd.DataFrame, cfg: BaselineConfig) -> pd.DataFrame:
+    if cfg.prior == "lexi":
+        return win.sort_values(["in_coconut", "n_pmid", "n_cids"], ascending=False, kind="stable")
+    if cfg.prior == "doc":
+        n_syn = win["n_syn"].to_numpy(float) if "n_syn" in win else 0.0
+        score = (
+            cfg.w_coconut * win.in_coconut.to_numpy(float)
+            + np.log1p(win.n_pmid.to_numpy(float))
+            + cfg.w_syn * np.log1p(n_syn)
+            + cfg.w_cids * np.log1p(win.n_cids.to_numpy(float))
+        )
+        return win.assign(_prior=score).sort_values("_prior", ascending=False, kind="stable")
+    raise ValueError(f"unknown prior {cfg.prior!r}")
 
 
 class BaselineRanker:
@@ -79,9 +100,7 @@ class BaselineRanker:
             win = self.db.query(m, ppm=cfg.ppm)
             if len(win):
                 win = win[~win.ik14.isin(used_std | self.exclude_std)]
-                win = win.sort_values(
-                    ["in_coconut", "n_pmid", "n_cids"], ascending=False, kind="stable"
-                )
+                win = order_by_prior(win, cfg)
                 for smi in win.smiles:
                     if len(out) >= cfg.n_out:
                         break
