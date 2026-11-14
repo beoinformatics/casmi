@@ -1,0 +1,94 @@
+"""Mass-window lookup over the mass-sorted candidate DB (scripts/build_db.py).
+
+Only the `mass` column is held in memory (8 bytes/row). Other columns are read on demand from
+the parquet row groups that overlap the window.
+
+    db = CandidateDB("artifacts/db/candidates.parquet")
+    df = db.query(345.1234, ppm=5)                   # symmetric window
+    df = db.query(345.1234, lo_ppm=-3, hi_ppm=7)     # asymmetric: [m(1-3e-6), m(1+7e-6)]
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+DEFAULT_COLS = [
+    "ik14",
+    "smiles",
+    "formula",
+    "mass",
+    "n_cids",
+    "in_pubchem",
+    "in_coconut",
+    "in_train",
+    "coconut_np",
+]
+
+
+class CandidateDB:
+    def __init__(self, path: str, columns: list[str] | None = None):
+        self.path = path
+        self.pf = pq.ParquetFile(path)
+        self.columns = columns or [c for c in DEFAULT_COLS if c in self.pf.schema_arrow.names]
+        self.mass = self.pf.read(columns=["mass"]).column(0).to_numpy()
+        if np.any(np.diff(self.mass) < 0):
+            raise ValueError(f"{path} is not sorted by mass")
+        sizes = [self.pf.metadata.row_group(i).num_rows for i in range(self.pf.num_row_groups)]
+        self.rg_start = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        self._cache: dict[int, pa.Table] = {}
+
+    def __len__(self) -> int:
+        return len(self.mass)
+
+    def window(
+        self,
+        mass: float,
+        ppm: float | None = None,
+        lo_ppm: float | None = None,
+        hi_ppm: float | None = None,
+    ) -> tuple[int, int]:
+        lo_ppm = -ppm if lo_ppm is None else lo_ppm
+        hi_ppm = ppm if hi_ppm is None else hi_ppm
+        lo, hi = np.searchsorted(
+            self.mass, [mass * (1 + lo_ppm * 1e-6), mass * (1 + hi_ppm * 1e-6)], side="left"
+        )
+        return int(lo), int(hi)
+
+    def _group(self, g: int) -> pa.Table:
+        t = self._cache.get(g)
+        if t is None:
+            if len(self._cache) > 64:
+                self._cache.clear()
+            t = self.pf.read_row_group(g, columns=self.columns)
+            self._cache[g] = t
+        return t
+
+    def rows(self, lo: int, hi: int) -> pd.DataFrame:
+        if hi <= lo:
+            return pd.DataFrame(columns=self.columns)
+        g0 = int(np.searchsorted(self.rg_start, lo, side="right") - 1)
+        g1 = int(np.searchsorted(self.rg_start, hi - 1, side="right") - 1)
+        parts = []
+        for g in range(g0, g1 + 1):
+            a = max(lo, self.rg_start[g]) - self.rg_start[g]
+            b = min(hi, self.rg_start[g + 1]) - self.rg_start[g]
+            parts.append(self._group(g).slice(a, b - a))
+        df = pa.concat_tables(parts).to_pandas()
+        df.index = pd.RangeIndex(lo, hi)
+        return df
+
+    def query(
+        self,
+        mass: float,
+        ppm: float | None = 5.0,
+        lo_ppm: float | None = None,
+        hi_ppm: float | None = None,
+    ) -> pd.DataFrame:
+        return self.rows(*self.window(mass, ppm, lo_ppm, hi_ppm))
+
+    def count(self, mass: float, ppm: float | None = 5.0, lo_ppm=None, hi_ppm=None) -> int:
+        lo, hi = self.window(mass, ppm, lo_ppm, hi_ppm)
+        return hi - lo
