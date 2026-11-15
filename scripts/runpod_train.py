@@ -45,6 +45,10 @@ POLL_FAILURES = 10  # consecutive failed 60 s polls tolerated (network blips) be
 SALVAGE_SECONDS = 900  # keep retrying the final download this long before terminating
 
 
+class NoDirectSSH(RuntimeError):
+    """The pod runs but its host exposes no public TCP port; use another pod."""
+
+
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
@@ -96,20 +100,23 @@ class Pod:
         if time.time() > self.deadline:
             raise TimeoutError("max-hours reached")
 
-    def wait_ssh(self, timeout_s: int = 900) -> None:
-        t0, shown = time.time(), False
+    def wait_ssh(self, timeout_s: int = 900, no_port_s: int = 150) -> None:
+        """Raises NoDirectSSH when the pod is running but its host exposes no public TCP port
+        (some community hosts): the caller then tries another pod instead of waiting 15 min."""
+        t0, up_since = time.time(), None
         while time.time() - t0 < timeout_s:
             self.check_deadline()
             pod = runpod.get_pod(self.id) or {}
-            if not shown:
-                log("pod fields: " + ", ".join(sorted(pod)))
-                shown = True
             direct = (pod.get("ssh") or {}).get("direct") or {}
             if direct.get("host") and direct.get("port"):
                 self.ip, self.port = direct["host"], int(direct["port"])
                 if self.ssh("echo ok", check=False).returncode == 0:
                     log(f"ssh ready at {self.ip}:{self.port}")
                     return
+            elif pod.get("runtime"):  # container is up, yet no public 22/tcp mapping
+                up_since = up_since or time.time()
+                if time.time() - up_since > no_port_s:
+                    raise NoDirectSSH(f"pod {self.id} running without a public ssh port")
             time.sleep(15)
         raise TimeoutError("pod never became reachable over ssh")
 
@@ -189,8 +196,16 @@ def main() -> None:
 
     t0 = time.time()
     try:
-        pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
-        pod.wait_ssh()
+        for attempt in range(3):  # some community hosts expose no public port: try another
+            pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
+            try:
+                pod.wait_ssh()
+                break
+            except NoDirectSSH as e:
+                log(f"{e}; terminating and trying another pod ({attempt + 1}/3)")
+                pod.terminate()
+        else:
+            raise RuntimeError("no pod with a public ssh port after 3 attempts")
         r = pod.ssh(
             "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; nproc; "
             "free -g | head -2; df -h /workspace | tail -1"
