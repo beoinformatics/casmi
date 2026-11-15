@@ -36,6 +36,7 @@ class LearnedConfig:
     w_np: float = 0.0
     w_sid: float = 0.0
     w_syn: float = 0.0
+    agg: str = "mean"  # per-spectrum similarity combination, see aggregate()
     max_peaks: int = 64
     n_out: int = 25
     # rerank of the top-K DB candidates (by score) with the forward model and the fragmenter:
@@ -60,6 +61,44 @@ def _ce_float(v) -> float:
     a = np.asarray(v, dtype=float).ravel()
     a = a[np.isfinite(a)]
     return float(a.mean()) if len(a) else -1.0
+
+
+def aggregate(sim: np.ndarray, spectra, agg: str) -> np.ndarray:
+    """Combine per-spectrum candidate similarities ``sim`` (S, C) into one score per candidate.
+
+    mean      plain average (003–005)
+    max       the most confident spectrum decides
+    npeaks    average weighted by each spectrum's peak count (information content)
+    entropy   average weighted by each spectrum's intensity entropy (bits)
+    lse       soft maximum: log-mean-exp with temperature 0.05, rewards agreement and confidence
+    rrf       reciprocal-rank fusion over candidates, sum 1 / (60 + rank), scale-free
+    """
+    if sim.shape[0] == 1 or agg == "mean":
+        return sim.mean(0)
+    if agg == "max":
+        return sim.max(0)
+    if agg in ("npeaks", "entropy"):
+        w = []
+        for _mz, it in spectra:
+            it = np.asarray(it, float)
+            if agg == "npeaks":
+                w.append(float(len(it)))
+            else:
+                p = it / it.sum() if it.sum() > 0 else np.ones(max(1, len(it))) / max(1, len(it))
+                w.append(float(-(p * np.log2(p + 1e-12)).sum()))
+        w = np.asarray(w) + 1e-6
+        return (sim * (w / w.sum())[:, None]).sum(0)
+    if agg == "lse":
+        t = 0.05
+        z = sim / t
+        zmax = z.max(0)
+        return t * (zmax + np.log(np.exp(z - zmax).mean(0)))
+    if agg == "rrf":
+        ranks = (-sim).argsort(1).argsort(1)  # 0 = best per spectrum
+        f = (1.0 / (60.0 + ranks)).sum(0)
+        m = sim.mean(0)  # put the fused score on the similarity scale so the prior term still fits
+        return (f - f.mean()) / (f.std() + 1e-9) * (m.std() + 1e-9) + m.mean()
+    raise ValueError(f"unknown agg {agg!r}")
 
 
 def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
@@ -189,7 +228,7 @@ class LearnedRanker:
                 s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 mol = self.model.mol(bits.to(self.device))
-                sim = (s @ mol.T).mean(0).cpu().numpy()
+                sim = aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 for smi in win.sort_values("score", ascending=False, kind="stable").smiles:

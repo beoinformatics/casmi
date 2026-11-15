@@ -62,6 +62,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
     rerank_top_k = cfg.pop("rerank_top_k", 30)
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
     rerank_adducts = tuple(cfg.pop("rerank_adducts", ()))
+    # documentation-prior weights and the per-spectrum aggregation rule (LearnedConfig fields)
+    lkeys = ("w_coconut", "w_pmid", "w_spectral", "w_np", "w_sid", "w_syn", "agg")
+    lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
@@ -84,6 +87,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
         rerank_top_k=rerank_top_k,
         rerank_max_heavy=rerank_max_heavy,
         rerank_adducts=rerank_adducts,
+        **lextra,
     )
     print(f"learned ranker: {model} ({mcfg.get('n_params', '?')} params), {lcfg}", flush=True)
     fwd = frag = None
