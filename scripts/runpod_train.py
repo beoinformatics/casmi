@@ -169,7 +169,8 @@ class Pod:
         self.check_deadline()
         sh = "ssh " + " ".join(self._ssh_opts()) + f" -p {self.port}"
         host = f"root@{self.ip}:"
-        args = ["rsync", "-az", "--partial", "--info=progress2", "-e", sh, *extra]
+        # no owner/group: network volumes refuse chown and rsync would exit 23 after transferring
+        args = ["rsync", "-rlptz", "--partial", "--info=progress2", "-e", sh, *extra]
         args += [*src, host + dst] if up else [host + src[0], dst]
         subprocess.run(args, check=True, timeout=int(max(60, self.deadline - time.time())))
 
