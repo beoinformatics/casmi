@@ -497,3 +497,12 @@ max and reciprocal-rank fusion). np_tune / nplib_holdout: mean **0.774 / 0.513**
 weighted 0.773 / 0.518 — within noise, not shipped. The max variant died (laptop RAM) and the
 rest were cut; the remaining question is joint reasoning over a molecule's CE series, not the
 combination rule.
+
+**First-stage recall (2026-11-15, `artifacts/eval/learned_recall200.json`; gpu3 + prior 0.1 +
+spectral flag, no rerank, output 200 deep, c2):** recall of the true structure at rank k.
+np_tune (125): R@1 0.63, R@3 0.90, R@5 0.98, R@30 0.99, R@50 1.00. nplib_holdout (300): R@1 0.37,
+R@3 0.60, R@5 0.70, R@10 0.82, R@30 0.88, R@200 0.91 (the truth is in the ±10 ppm window for 90 %,
+so 0.91 is the ceiling). Reading: the contrastive stage has almost no false negatives at the
+rerank depth of 30 (≈ 98 % of the in-window truths); the loss is the ordering within the top 10
+(nplib R@1 0.37 vs R@10 0.82) — exactly the forward model's job — plus the 10 % of nplib
+structures outside the window (DB coverage / mass), which no ranker can recover.
