@@ -190,9 +190,7 @@ def main() -> None:
     ap.add_argument("--max-spectra", type=int, default=0)
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument(
-        "--ce", default="", help="per-row collision energies: .npy array or train.parquet"
-    )
+    ap.add_argument("--ce", default="", help="per-row collision energies: .npy or train.parquet")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
