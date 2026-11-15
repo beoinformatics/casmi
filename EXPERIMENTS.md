@@ -471,3 +471,10 @@ distribution; nplib spectra mostly have no CE, which is why only that split look
 question therefore rests on the holdout cosine alone (0.767 with CE vs 0.722 without); a fair
 ranking comparison needs the scorer run with CE withheld. Lesson for the pipeline: the forward
 model must see CE exactly as in training (eV / 100, −1 when unknown).
+
+**Submission 005 (2026-11-15, notebook v7): public LB 0.243**, new best (003 0.239, 004 0.223).
+gpu3 + prior 0.1 + forward-model rerank (cleavage GNN v3 0.15, static fragmenter 0.1) of the top
+30, gated to ≤ 30 heavy atoms and [M±H] spectra. 2.4 s/molecule on Kaggle CPU (983 s total).
+Validation predicted +0.01 / +0.03 (np_tune / nplib c2, 100 queries each); the LB moved +0.004
+over 003 (gpu1) — same direction, smaller, consistent with the hidden test's class mix and larger
+molecules. The forward-model line is confirmed as a live lever; next is widening its regime.

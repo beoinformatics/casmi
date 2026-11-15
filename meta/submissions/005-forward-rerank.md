@@ -1,7 +1,7 @@
 # 005 · gpu3 + forward-model (cleavage GNN v3) rerank of the top 30
 
 - **Date:** 2026-11-15
-- **Status:** submitted 2026-11-15 20:12 CET (ref 58397963), awaiting score
+- **Status:** scored
 - **Git commit:** `f67e0c4` (branch `phase-3-baseline`)
 - **Kaggle datasets:**
   - `bindewald/casmi26-artifacts` v4 (DB, library, cid_meta; 5 MB models folder superseded)
@@ -53,11 +53,19 @@ MRR 0.433 / 0.321 (np_tune / nplib), static share 0.390 / 0.311, combined 0.493 
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** –
+- **Public LB:** **0.243** (003: 0.239, 004: 0.223) — new best, +0.004 over 003
+- **Rank:** ~4032 / 5337 (LB median 0.434, top 0.549)
 - **Notebook runtime:** 983 s total; 400 molecules in 952 s (2.38 s/molecule, CPU; 004: 0.8 s/molecule)
 - **Submission message:** "005 gpu3 + forward-model rerank (cleavage GNN v3, <=30 heavy), prior 0.1"
 
 ## Notes
 
--
+- First leaderboard gain from the spectral/model side since 003: the gated forward-model rerank
+  moved the LB in the direction validation predicted (+0.01 np_tune, +0.03 nplib c2), but by less
+  (+0.004 over 003, which used gpu1; gpu3 alone was +0.006 nplib c2). The hidden test's class mix
+  (class-1 hits and class-3 misses are untouched by a top-30 rerank) and its larger molecules
+  (gate ≤ 30 heavy atoms ≈ 430 Da) dilute the effect.
+- Scoring on Kaggle took ~20 min (10 min for 004).
+- Next levers in order: the documentation prior extension (depositor flags, substance/synonym
+  counts; np_holdout decision), external libraries, then widening the GNN regime (≤ 40 heavy
+  atoms, all adducts) and the fusion layer.
