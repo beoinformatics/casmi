@@ -1,0 +1,206 @@
+"""Structure-level peak explanation: an in-silico fragmenter in the spirit of MetFrag.
+
+The candidate's heavy-atom graph is fragmented by bond cleavages: every bridge (acyclic) bond
+splits a fragment in two; ring bonds are cleaved in pairs within the same ring so that rings
+open. Fragments up to ``max_depth`` cleavage steps are enumerated (a ring opening counts as one
+step). Each fragment's neutral formula mass, allowing a hydrogen rearrangement of
+``h_shift`` (−2..+2 H, as MetFrag), plus the adduct's ion shifts (protonation / deprotonation,
+radical, adduct cation) is matched to the spectrum's peaks within tolerance.
+
+Scores (per spectrum, then averaged over a molecule's spectra):
+  share      explained share of preprocessed intensity
+  share_w    the same, each peak weighted by 1 / (1 + cleavage depth of its simplest fragment)
+  n_frac     fraction of peaks explained
+
+Unlike the formula-level scorer (casmi/formula.py) this distinguishes isomers: two structures
+with the same formula explain different peaks.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from rdkit import Chem
+
+from casmi import chem
+from casmi.formula import M_H, _ion_shifts
+
+
+@dataclass(frozen=True)
+class FragmentConfig:
+    max_depth: int = 2
+    h_shift: int = 2  # allow -h..+h hydrogens relative to the fragment's own H count
+    ppm: float = 15.0
+    min_da: float = 0.003
+    precursor_gap: float = 0.5
+    max_fragments: int = 6000  # safety cap for large polycyclic molecules
+    max_heavy_atoms: int = 80  # skip (score nan) above this
+
+
+@dataclass(frozen=True)
+class Fragments:
+    masses: np.ndarray  # (K,) neutral monoisotopic mass of each fragment (own H count)
+    depth: np.ndarray  # (K,) number of cleavage steps
+    n_heavy: int
+
+
+def _components(nodes: frozenset[int], adj: dict[int, set[int]], removed: set[tuple[int, int]]):
+    """Connected components of the induced subgraph on ``nodes`` without the ``removed`` bonds."""
+    seen: set[int] = set()
+    comps = []
+    for s in nodes:
+        if s in seen:
+            continue
+        comp = {s}
+        dq = deque([s])
+        seen.add(s)
+        while dq:
+            u = dq.popleft()
+            for v in adj[u]:
+                if v in nodes and v not in seen and (min(u, v), max(u, v)) not in removed:
+                    seen.add(v)
+                    comp.add(v)
+                    dq.append(v)
+        comps.append(frozenset(comp))
+    return comps
+
+
+def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
+    n = mol.GetNumAtoms()
+    if n == 0 or n > cfg.max_heavy_atoms:
+        return None
+    adj: dict[int, set[int]] = {i: set() for i in range(n)}
+    bonds = []
+    for b in mol.GetBonds():
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        adj[u].add(v)
+        adj[v].add(u)
+        bonds.append((min(u, v), max(u, v)))
+    ring_bonds = set()
+    rings = [frozenset(r) for r in mol.GetRingInfo().BondRings()]
+    bond_index = {b: i for i, b in enumerate(bonds)}
+    for r in rings:
+        ring_bonds.update(bonds[i] for i in r)
+    ring_of_bond: dict[tuple[int, int], list[frozenset[int]]] = {}
+    for r in rings:
+        for i in r:
+            ring_of_bond.setdefault(bonds[i], []).append(r)
+
+    atom_mass = np.array(
+        [chem.element_mass(a.GetSymbol()) + a.GetTotalNumHs() * M_H for a in mol.GetAtoms()]
+    )
+    whole = frozenset(range(n))
+    depth_of: dict[frozenset[int], int] = {whole: 0}
+    frontier = [whole]
+    for d in range(1, cfg.max_depth + 1):
+        new: list[frozenset[int]] = []
+        for frag in frontier:
+            inner = [b for b in bonds if b[0] in frag and b[1] in frag]
+            acyclic = [b for b in inner if b not in ring_bonds]
+            cyclic = [b for b in inner if b in ring_bonds]
+            splits = []
+            for b in acyclic:
+                comps = _components(frag, adj, {b})
+                if len(comps) == 2:
+                    splits.append(comps)
+                else:  # bond became a bridge only after ring opening: still a 1-bond cleavage
+                    splits.append(comps if len(comps) > 1 else [])
+            # ring opening: two bonds of the same ring, both still inside this fragment
+            done_pairs = set()
+            for b1 in cyclic:
+                for ring in ring_of_bond[b1]:
+                    for i2 in ring:
+                        b2 = bonds[i2]
+                        if b2 <= b1 or b2[0] not in frag or b2[1] not in frag:
+                            continue
+                        if (b1, b2) in done_pairs:
+                            continue
+                        done_pairs.add((b1, b2))
+                        comps = _components(frag, adj, {b1, b2})
+                        if len(comps) > 1:
+                            splits.append(comps)
+            for comps in splits:
+                for c in comps:
+                    if len(c) >= 1 and c not in depth_of:
+                        depth_of[c] = d
+                        new.append(c)
+                        if len(depth_of) > cfg.max_fragments:
+                            break
+                if len(depth_of) > cfg.max_fragments:
+                    break
+            if len(depth_of) > cfg.max_fragments:
+                break
+        frontier = new
+        if not frontier or len(depth_of) > cfg.max_fragments:
+            break
+    _ = bond_index
+    frags = list(depth_of)
+    masses = np.array([atom_mass[list(f)].sum() for f in frags])
+    depth = np.array([depth_of[f] for f in frags], dtype=np.int64)
+    return Fragments(masses, depth, n)
+
+
+class FragmentScorer:
+    def __init__(self, cfg: FragmentConfig = FragmentConfig()):
+        self.cfg = cfg
+        self._frag = lru_cache(maxsize=50_000)(self._fragments_uncached)
+
+    def _fragments_uncached(self, smiles: str) -> Fragments | None:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            return None
+        return enumerate_fragments(mol, self.cfg)
+
+    def explain(self, smiles: str, mz, precursor_mz: float, adduct: str) -> np.ndarray:
+        """Per peak: cleavage depth of the simplest fragment explaining it, or -1."""
+        mz = np.asarray(mz, dtype=np.float64)
+        best = np.full(len(mz), -1, dtype=np.int64)
+        fr = self._frag(smiles)
+        if fr is None or len(mz) == 0:
+            return best
+        tol = np.maximum(mz * self.cfg.ppm * 1e-6, self.cfg.min_da)
+        hs = np.arange(-self.cfg.h_shift, self.cfg.h_shift + 1) * M_H
+        cand = (fr.masses[:, None] + hs[None, :]).ravel()  # (K*H,)
+        cand_depth = np.repeat(fr.depth, len(hs))
+        order = np.argsort(cand)
+        cand, cand_depth = cand[order], cand_depth[order]
+        for shift in _ion_shifts(adduct):
+            r = mz - shift  # neutral fragment mass per peak
+            lo = np.searchsorted(cand, r - tol, side="left")
+            hi = np.searchsorted(cand, r + tol, side="right")
+            for i in np.flatnonzero(hi > lo):
+                d = int(cand_depth[lo[i] : hi[i]].min())
+                if best[i] < 0 or d < best[i]:
+                    best[i] = d
+        return best
+
+    def score_spectrum(self, smiles: str, mz, intensity, precursor_mz: float, adduct: str):
+        mz = np.asarray(mz, dtype=np.float64)
+        it = np.asarray(intensity, dtype=np.float64)
+        keep = mz < precursor_mz - self.cfg.precursor_gap
+        mz, it = mz[keep], it[keep]
+        if len(mz) == 0 or it.sum() <= 0:
+            return {"share": np.nan, "share_w": np.nan, "n_frac": np.nan}
+        d = self.explain(smiles, mz, precursor_mz, adduct)
+        ok = d >= 0
+        w = np.where(ok, 1.0 / (1.0 + np.maximum(d, 0)), 0.0)
+        return {
+            "share": float(it[ok].sum() / it.sum()),
+            "share_w": float((it * w).sum() / it.sum()),
+            "n_frac": float(ok.mean()),
+        }
+
+    def score(self, smiles: str, spectra, precursor_mz, adducts) -> dict[str, float]:
+        """Mean over a molecule's spectra (nan if no usable peaks)."""
+        vals = [
+            self.score_spectrum(smiles, mz, it, p, a)
+            for (mz, it), p, a in zip(spectra, precursor_mz, adducts, strict=True)
+        ]
+        out = {}
+        for k in ("share", "share_w", "n_frac"):
+            v = [x[k] for x in vals if not np.isnan(x[k])]
+            out[k] = float(np.mean(v)) if v else np.nan
+        return out
