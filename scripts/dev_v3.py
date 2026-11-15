@@ -13,6 +13,7 @@ Steps (everything under --out):
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import time
@@ -69,6 +70,15 @@ def main() -> None:
     ap.add_argument("--assign-workers", type=int, default=16)
     ap.add_argument("--check-shards", type=int, default=12)
     ap.add_argument("--decoys", type=int, default=30)
+    ap.add_argument(
+        "--calib",
+        action="store_true",
+        help="also run scripts/evaluate.py (learned ranker) with/without the forward rerank on"
+        " np_tune c2 and nplib_holdout c2 (needs db, fp, gpu3, rows/ce caches on the pod)",
+    )
+    ap.add_argument(
+        "--calib-fwd-model", default="", help="forward model for --calib (default: first variant)"
+    )
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -159,6 +169,53 @@ def main() -> None:
         )
         print(f"==== {name}", flush=True)
         print((out / f"rank_check_{name}.log").read_text()[-2500:], flush=True)
+    if args.calib:
+        fwd_model = args.calib_fwd_model or str(out / args.variants[0])
+        base = {"model": "artifacts/models/gpu3", "prior_weight": 0.1}
+        gate = {
+            "fwd_model": fwd_model,
+            "rerank_max_heavy": args.max_heavy,
+            "rerank_adducts": ["[M+H]+", "[M-H]-"],
+        }
+        configs = {
+            "base": base,
+            "fwd15": {**base, **gate, "fwd_weight": 0.15, "frag_weight": 0.1},
+            "fwd30": {**base, **gate, "fwd_weight": 0.3, "frag_weight": 0.2},
+            "frag_only": {**base, **gate, "fwd_weight": 0.0, "frag_weight": 0.2},
+        }
+        jobs = []
+        for name, cfg in configs.items():
+            jobs.append(
+                (
+                    [
+                        py,
+                        "scripts/evaluate.py",
+                        "--predictor",
+                        "learned",
+                        "--cfg",
+                        json.dumps(cfg),
+                        "--splits",
+                        "np_tune",
+                        "nplib_holdout",
+                        "--conditions",
+                        "c2",
+                        "--workers",
+                        "1",
+                        "--tag",
+                        f"_calib_{name}",
+                    ],
+                    out / f"calib_{name}.log",
+                )
+            )
+        run_parallel(jobs)
+        for name in configs:
+            txt = (out / f"calib_{name}.log").read_text()
+            lines = [
+                ln for ln in txt.split("\n") if ln.startswith(("[c2 done]", "   np_tune", "nplib"))
+            ]
+            print(f"==== calib {name}: " + " | ".join(ln.strip() for ln in lines[-3:]), flush=True)
+        for f in Path("artifacts/eval").glob("learned_calib_*.json"):
+            (out / f.name).write_bytes(f.read_bytes())
     print("done in dev_v3", flush=True)
 
 
