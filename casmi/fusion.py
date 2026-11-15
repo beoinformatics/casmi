@@ -171,10 +171,13 @@ class FusionFeaturizer:
         fsc = self.formula.score_formulas(
             win.formula.dropna().unique().tolist(), spectra[:kf], precursor_mz[:kf], adducts[:kf]
         )
-        f_share = win.formula.map(fsc).to_numpy(float)
-        feat["formula_share"] = f_share
-        fr = _rank_desc(np.nan_to_num(f_share, nan=-1.0)).astype(float)
-        feat["formula_rank"] = fr
+        feat["formula_share"] = win.formula.map(fsc).to_numpy(float)
+        # rank among the window's distinct formulas (1 = best explained)
+        fnames = list(fsc)
+        frank = _rank_desc(np.nan_to_num(np.array([fsc[f] for f in fnames]), nan=-1.0))
+        feat["formula_rank"] = win.formula.map(
+            dict(zip(fnames, frank.astype(float), strict=True))
+        ).to_numpy()
 
         # ---- structure-level fragmentation for the top-K by model score and library hits
         kq = cfg.frag_max_spectra
