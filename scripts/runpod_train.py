@@ -175,6 +175,7 @@ class Pod:
 
 
 def main() -> None:
+    load_dotenv(".env")
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", action="store_true", help="create, ssh, nvidia-smi, terminate")
     ap.add_argument("--gpus", default=",".join(GPUS))
@@ -213,7 +214,11 @@ def main() -> None:
         default=os.environ.get("CASMI_RUNPOD_VOLUME", ""),
         help="network volume id mounted at /workspace (persistent uploads; rsync then only syncs)",
     )
-    ap.add_argument("--data-center", default="", help="data center id (required with a volume)")
+    ap.add_argument(
+        "--data-center",
+        default=os.environ.get("CASMI_RUNPOD_DC", ""),
+        help="data center id (required with a volume; env CASMI_RUNPOD_DC)",
+    )
     ap.add_argument(
         "--upload",
         nargs="*",
