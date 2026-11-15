@@ -7,6 +7,8 @@ For every (condition, query) the library mask and DB exclusions are set exactly 
 scripts/evaluate.py, FusionFeaturizer.candidates() is called, and each candidate row gets
 label = 1 if its standard IK14 belongs to the answer structure. Queries whose answer is not among
 the candidates are kept (they only add negatives; use --drop-unanswerable to skip them).
+Rows are saved every 100 queries into ``<out>.parts/`` and concatenated at the end, so a killed
+run keeps what it had.
 """
 
 from __future__ import annotations
@@ -61,7 +63,20 @@ def main() -> None:
     fz = FusionFeaturizer(pred.learned, FusionConfig(frag_top_k=args.frag_top_k))
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
-    parts = []
+    out = Path(args.out)
+    parts_dir = out.with_suffix(".parts")
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    parts, n_part = [], 0
+
+    def flush():
+        nonlocal parts, n_part
+        if parts:
+            pd.concat(parts, ignore_index=True).to_parquet(
+                parts_dir / f"part-{n_part:04d}.parquet", index=False
+            )
+            n_part += 1
+            parts = []
+
     for cond in args.conditions:
         ctx = build_context(cond, rows, assign)
         pred.prepare(ctx)
@@ -88,6 +103,7 @@ def main() -> None:
             )
             parts.append(cand.drop(columns=["smiles"]))
             if i % PROGRESS_EVERY == 0:
+                flush()
                 el = time.time() - t1
                 print(
                     f"  {cond} {i}/{len(queries)} ({el / i:.2f} s/query, answer in window"
@@ -96,9 +112,10 @@ def main() -> None:
                 )
         print(f"[{cond}] answer in window for {n_pos}/{len(queries)} queries", flush=True)
 
-    df = pd.concat(parts, ignore_index=True)
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(args.out, index=False)
+    flush()
+    df = pd.read_parquet(parts_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(out, index=False)
     print(
         f"{len(df)} rows, {df.label.sum()} positives, {df.groupby(['condition', 'qid']).ngroups}"
         f" groups -> {args.out} ({time.time() - t0:.0f}s)"
