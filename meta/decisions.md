@@ -29,7 +29,9 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 **What would change it**
 - 004 scoring clearly below 003 (test compounds are documented → prior weight back to ≥ 0.1,
-  but documentation depth still becomes a feature).
+  but documentation depth still becomes a feature). **Happened the same day: 004 = 0.223.**
+  Amendment: the model term is judged on nplib_holdout, the prior term on np_holdout (which
+  predicted the LB direction for both 003 and 004); the documentation prior work goes ahead.
 - The documentation prior failing to move nplib c2h by ≥ 0.02.
 
 ---

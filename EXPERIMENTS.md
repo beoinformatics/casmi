@@ -344,3 +344,11 @@ blend **0.489** (pw 0.1: 0.534). The prior weight splits the validation sets: np
 0.1 / 0.2 / 0.5), nplib wants 0.05. Submission 004 (gpu3, pw 0.05) is deliberately the nplib end
 of that trade-off, as a regime test against 003 (pw 0.1). Whatever the LB says, the fix is a
 fusion feature conditioned on documentation depth rather than one global weight.
+
+**Submission 004 (2026-11-15):** gpu3, prior_weight 0.05, literature DB → **public LB 0.223**
+(003: 0.239). The regime test came out on the np_holdout side: the hidden test rewards the
+documentation prior (np_holdout predicted −0.045 blend for this change, nplib predicted +0.016; the
+LB moved −0.016). The test's class-2 compounds are documented structures. Prior weight returns to
+≥ 0.1; documentation depth becomes a richer prior (PubChem depositor flags, n_sid, n_syn via
+`scripts/build_cid_meta.py`, attached to the DB as `cid_meta.parquet`). See
+meta/submissions/004-gpu3-pw005.md.
