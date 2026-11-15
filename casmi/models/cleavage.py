@@ -132,4 +132,36 @@ class CleavageModel(nn.Module):
         return torch.log_softmax(logits, dim=1)
 
 
-__all__ = ["CleavageConfig", "CleavageModel", "N_BOND_FEAT", "N_COND", "bond_table", "mol_graph"]
+__all__ = [
+    "CleavageConfig",
+    "CleavageModel",
+    "N_BOND_FEAT",
+    "N_COND",
+    "bond_table",
+    "event_masses",
+    "mol_graph",
+]
+
+
+def event_masses(smiles: str) -> np.ndarray | None:
+    """Neutral monoisotopic mass of every event's charged fragment, aligned with the model's
+    event vector: [intact, bond_0 side_u, bond_0 side_v, ...]. Ring bonds get nan (no event)."""
+    from casmi import chem
+    from casmi.formula import M_H
+
+    mol = Chem.MolFromSmiles(smiles)
+    bt = bond_table(smiles)
+    if mol is None or bt is None:
+        return None
+    atom_mass = np.array(
+        [chem.element_mass(a.GetSymbol()) + a.GetTotalNumHs() * M_H for a in mol.GetAtoms()]
+    )
+    bonds, _, sides = bt
+    out = np.full(1 + 2 * len(bonds), np.nan)
+    out[0] = atom_mass.sum()
+    for k, s in enumerate(sides):
+        if s is None:
+            continue
+        mu = atom_mass[s].sum()
+        out[1 + 2 * k], out[2 + 2 * k] = mu, out[0] - mu
+    return out
