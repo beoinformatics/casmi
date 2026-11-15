@@ -72,11 +72,12 @@ Phases 0–3 are done (first LB score 14 Nov, learned ranker submitted 15 Nov, a
 Public LB 0.239 vs a median of 0.433 and a top of 0.549. **Milestone: reach the LB median by
 30 Nov.** What the first four submissions changed about the plan below:
 
-- **Decision split is `nplib_holdout`, not `np_holdout`.** The LB has followed nplib twice
-  (003 was flat on np_holdout and +0.058 on the LB). np_holdout stays as the instrument-match
-  sanity check; report both, and report doc-poor subsets (`c2h`) separately. The two splits
-  disagree on how much to trust the popularity prior (np wants ≥ 0.2, nplib 0.05), so a single
-  global prior weight is wrong by construction: documentation depth has to become a feature.
+- **Two splits, two jobs.** The *model* term is judged on `nplib_holdout` (003: flat on
+  np_holdout, +0.3 nplib c2, +0.058 LB). The *prior* term is judged on `np_holdout` (004:
+  prior weight 0.1 → 0.05 was +0.016 on nplib, −0.045 on np_holdout, **−0.016 on the LB**). The
+  hidden test's class-2 compounds are documented structures, so the documentation prior stays
+  at weight ≥ 0.1 and gets richer (depositor flags, substance and synonym counts), and no change
+  ships unless it holds on both splits. Report `c2h` (doc-poor) subsets separately.
 - **Instrument match and chemistry match pull apart.** Every timsTOF training spectrum is
   `enveda-180` (drug-like); all `enveda-np-examples` structures sit in the validation splits.
   "Upweight timsTOF" therefore means "upweight drug-like chemistry". Fine-tuning on `np_tune`
