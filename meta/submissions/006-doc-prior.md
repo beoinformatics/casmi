@@ -1,7 +1,7 @@
 # 006 · 005 + spectral-library depositor flag in the documentation prior
 
 - **Date:** 2026-11-15
-- **Status:** submitted 2026-11-15 22:39 CET (ref 58402205), awaiting score
+- **Status:** scored
 - **Git commit:** `f8ffa3c` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `bindewald/casmi26-artifacts` v4 (DB, library, `db/cid_meta.parquet`),
   `bindewald/casmi26-models` v2, `bindewald/casmi26-code` v5
@@ -40,8 +40,8 @@ evaluation); the rerank's own effect is +0.01 / +0.03 (pod calibration, 005 page
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** –
+- **Public LB:** **0.240** (005: 0.243 remains best; 003: 0.239)
+- **Rank:** unchanged (~4032 / 5337, by 005)
 - **Notebook runtime:** 933 s total; 400 molecules in 904 s (2.26 s/molecule)
 - **Submission message:** "006 = 005 + spectral-library depositor flag (w 1.0) in the prior, peak-count weighted aggregation"
 
