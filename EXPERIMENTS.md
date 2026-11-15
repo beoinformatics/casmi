@@ -296,3 +296,24 @@ Planned gpu3: `--n-hard 64 --lr 2e-4 --wd 0.05 --dropout 0.2 --peak-dropout 0.1`
 **public LB 0.239** (002: 0.181). Notebook 178 s, 0.39 s/molecule. Validation had this config flat on
 np_holdout (blend 0.534 vs 0.530) but 2.5× the baseline on nplib c2 (0.49 vs 0.20): the LB followed
 nplib. See meta/submissions/003-learned-ranker.md.
+
+**Formula-level constraints (2026-11-15, `casmi/formula.py`, `scripts/formula_check.py`):** exact
+sub-formula decomposition per fragment peak (heteroatom enumeration + closed-form C/H solve;
+protonated/radical/adduct-cation ion types; 15 or 10 ppm with a 2–3 mDa floor), score = explained
+share of intensity, mean over ≤8 spectra. Sim-class-2 view, ±10 ppm DB window, distinct formulas
+ranked by the score (`artifacts/eval/formula_check.json`):
+
+| | np_tune (125) | nplib (300) |
+|---|---:|---:|
+| distinct formulas / window (median) | 7 | 6 |
+| window share already carrying the true formula | 57 % | 51 % |
+| true formula top-1 (raw 10 ppm) | 23 % | 36 % |
+| MRR over formulas: raw 10 ppm / random | 0.40 / 0.23 | 0.52 / 0.31 |
+| decoy-normalised (−0.4 Da shifted spectrum) | 0.40 | 0.52 |
+
+Verdict: a real but weak signal. Candidates in a 10 ppm window are near-isobaric, so their formulas
+differ by small swaps (CH4↔O, N2↔CO, …) and almost every fragment stays explainable under all of
+them; the true formula explains 85 % of intensity vs 90 % for the best wrong one, and decoy
+normalisation does not change the ranking. Not usable as a hard filter (would drop the truth in
+two thirds of windows). Keep as a cheap fusion feature (2.5 ms/formula) and for class-3 formula
+scoring; MS1 isotope patterns, which SIRIUS relies on, are not in the data.
