@@ -49,13 +49,11 @@ db_path = os.path.join(os.path.dirname(dbf[0]), "db", "candidates.parquet") if d
 print("code:", code_dir, "| db:", db_path or "artifacts default")
 import json
 from casmi import pipeline
-from casmi.candidates.baseline import BaselineConfig
-CFG = json.loads('__CFG__')
+CFG = json.loads('__CFG__')   # {"ranker": "learned", "model": "models/gpu1", "prior_weight": 0.2}
 
 # 3. run
 test = find("/kaggle/input/**/test.parquet")
-sub = pipeline.run(test, root, "/kaggle/working/submission.csv",
-                   cfg=BaselineConfig(**CFG), db_path=db_path)
+sub = pipeline.run(test, root, "/kaggle/working/submission.csv", cfg=CFG, db_path=db_path)
 print(sub.head())
 print(f"total {time.time() - t0:.0f}s")
 """
@@ -79,7 +77,7 @@ def main() -> None:
     ap.add_argument("--artifacts", default="artifacts")
     ap.add_argument("--out", default="build")
     ap.add_argument("--db-full", default="", help="path to a full candidate DB parquet")
-    ap.add_argument("--cfg", default="{}", help="BaselineConfig overrides (JSON) for the notebook")
+    ap.add_argument("--cfg", default="{}", help="pipeline cfg dict (JSON) baked into the notebook")
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -94,6 +92,9 @@ def main() -> None:
         "library/structures.parquet",
         "library/config.json",
         "db/candidates.parquet",
+        "db/fp_morgan2_2048.npy",
+        "models/gpu1/model.pt",
+        "models/gpu1/config.json",
     ]
     for f in [] if args.skip_artifacts else art_files:
         link_or_copy(art / f, ds / f)

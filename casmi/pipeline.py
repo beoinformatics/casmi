@@ -5,6 +5,11 @@
 Artifacts layout (what scripts/package_kaggle.py bundles):
     <artifacts>/library/{peaks.npz, meta.parquet, structures.parquet, config.json}
     <artifacts>/db/candidates.parquet
+    <artifacts>/db/fp_morgan2_2048.npy          (learned ranker; aligned with db/candidates)
+    <artifacts>/models/<name>/{model.pt, config.json}
+
+``cfg`` is a dict: ``{"ranker": "baseline" | "learned", "model": "models/gpu1",
+"prior_weight": 0.2, ...}``; the remaining keys configure BaselineConfig (ppm, hit_threshold, ...).
 
 The library is every train spectrum except bad labels (physical |ppm| > 100 for its labelled
 structure). Spectra are preprocessed with the config stored in library/config.json, so test and
@@ -16,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -45,15 +51,44 @@ def library_junk(meta: pd.DataFrame, junk_ppm: float = 100.0) -> np.ndarray:
     return junk
 
 
+def build_ranker(art: Path, lib, db, st, cfg: dict):
+    """cfg keys ranker/model/prior_weight pick the ranker; the rest is BaselineConfig."""
+    cfg = dict(cfg)
+    kind = cfg.pop("ranker", "baseline")
+    model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
+    bcfg = BaselineConfig(**cfg)
+    base = BaselineRanker(lib, db, st, bcfg)
+    if kind == "baseline":
+        return base
+    if kind != "learned":
+        raise ValueError(f"unknown ranker {kind!r}")
+    from casmi.candidates.learned import LearnedConfig, LearnedRanker, load_model
+
+    fp = np.load(art / "db/fp_morgan2_2048.npy", mmap_mode="r")
+    if len(fp) != len(db):
+        raise ValueError(f"fingerprints ({len(fp):,}) don't match the DB ({len(db):,})")
+    net, mcfg = load_model(str(art / model))
+    lcfg = LearnedConfig(
+        ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold, prior_weight=prior_weight
+    )
+    print(f"learned ranker: {model} ({mcfg.get('n_params', '?')} params), {lcfg}", flush=True)
+    return LearnedRanker(base, fp, net, lcfg)
+
+
 def run(
     test_path: str,
     artifacts: str,
     out_path: str,
-    cfg: BaselineConfig | None = None,
+    cfg: BaselineConfig | dict | None = None,
     limit: int | None = None,
     db_path: str | None = None,
 ) -> pd.DataFrame:
-    cfg = cfg or BaselineConfig()
+    if isinstance(cfg, BaselineConfig):
+        cfg = cfg.to_dict()
+    cfg = dict(cfg or {})
+    if cfg.get("ranker", "baseline") == "learned" and db_path:
+        print("learned ranker: fingerprints are aligned with the default DB; ignoring --db")
+        db_path = None
     t0 = time.time()
     art = Path(artifacts)
     lib = SpectralLibrary(str(art / "library"))
@@ -64,7 +99,9 @@ def run(
     db = CandidateDB(db_path or str(art / "db/candidates.parquet"))
     print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/db'})", flush=True)
     st = pd.read_parquet(art / "library/structures.parquet")
-    ranker = BaselineRanker(lib, db, st, cfg)
+    ranker = build_ranker(art, lib, db, st, cfg)
+    learned = ranker.__class__.__name__ == "LearnedRanker"
+    base_cfg = ranker.cfg
     print(f"loaded artifacts in {time.time() - t0:.0f}s", flush=True)
 
     test = io.load_test(test_path)
@@ -75,14 +112,17 @@ def run(
     for mid, g in groups:
         spectra = io.preprocess_frame(g, pcfg)
         modes = g.ionization_mode.to_numpy()
+        extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
         out = []
         for ppm in FALLBACK_PPM:  # widen the window only if nothing was found
-            ranker.cfg = BaselineConfig(**{**cfg.to_dict(), "ppm": ppm})
-            out, _ = ranker.rank(g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes)
+            ranker.cfg = replace(base_cfg, ppm=ppm)
+            out, _ = ranker.rank(
+                g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
+            )
             if out:
                 break
         rows.append((mid, ";".join(out) if out else "C"))
-    ranker.cfg = cfg
+    ranker.cfg = base_cfg
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
     dt = time.time() - t1
@@ -101,9 +141,11 @@ def main() -> None:
     ap.add_argument("--out", default="submission.csv")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--db", default=None, help="candidate DB parquet (default: <artifacts>/db)")
-    ap.add_argument("--cfg", default="", help="BaselineConfig overrides as JSON")
+    ap.add_argument(
+        "--cfg", default="", help='JSON, e.g. {"ranker": "learned", "prior_weight": 0.2}'
+    )
     args = ap.parse_args()
-    cfg = BaselineConfig(**json.loads(args.cfg)) if args.cfg else None
+    cfg = json.loads(args.cfg) if args.cfg else None
     run(args.test, args.artifacts, args.out, cfg=cfg, limit=args.limit, db_path=args.db)
 
 

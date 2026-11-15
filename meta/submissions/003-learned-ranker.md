@@ -1,0 +1,53 @@
+# 003 · Learned contrastive ranker (gpu1) for DB candidates
+
+- **Date:** 2026-11-15
+- **Status:** pending
+- **Git commit:** `<fill>` (branch `phase-3-baseline`)
+- **Kaggle datasets:**
+  - `bindewald/casmi26-artifacts` v2 (library + literature DB + `db/fp_morgan2_2048.npy` +
+    `models/gpu1`)
+  - `bindewald/casmi26-code` v2 (code)
+  - `casmi26-db-full` **not attached** (fingerprints are aligned with the 2.84M literature DB)
+- **Kaggle notebook:** `bindewald/casmi26-inference` v4
+- **Config:** `{"ranker": "learned", "model": "models/gpu1", "prior_weight": 0.1}` →
+  `LearnedConfig(ppm=10, tol=0.01, hit_threshold=0.7, prior_weight=0.1)`, DB
+  `artifacts/db/candidates.parquet` (2.84M), preprocessing `7cd4feccc2`, split `ba17375dc8`
+
+## What changed vs 002
+
+- **DB candidates are ranked by the contrastive model** instead of the popularity prior:
+  `score = mean over query spectra of cos(spec_emb, mol_emb) + 0.1 × (in_coconut + log1p(n_pmid)/5)`.
+  Library hits (cosine ≥ 0.7) still come first, as in 001/002.
+- **Model:** `artifacts/models/gpu1` — spectrum transformer (d_model 256, 4 layers) + Morgan-2048
+  MLP, InfoNCE with 16 hard isomer negatives from the ±10 ppm DB window, 25k steps × 256 on an
+  RTX 3090 (10 min; the run was cut at 25k of 40k, see EXPERIMENTS.md). 6.7M params, fp32 on CPU
+  at inference.
+- **Back to the 2.84M literature DB** (002's 90M DB gave +0.006, within noise, and the
+  fingerprint array is built for the literature DB).
+- **Hypothesis:** the LB gap (0.18 vs val 0.53) is mostly class 2 with doc-poor structures, where
+  a popularity prior is blind; the model is 5× the baseline there on nplib (c2h 0.524 vs 0.098).
+
+## Validation (MRR@25)
+
+prior_weight 0.1 unless marked; baseline 002-equivalent in parentheses.
+
+| split | c1 | c1s | c2 | c2h | c3 | blend |
+|---|---:|---:|---:|---:|---:|---:|
+| np_holdout (pw 0.2) | 0.890 (0.865) | 0.784 | 0.763 (0.718) | – | | |
+| np_tune | | | 0.716 (0.698) | – | | |
+| nplib_holdout (pw 0.05) | | | 0.492 (0.195) | 0.477 (0.098) | | |
+| nplib_holdout (pw 0.2) | 0.754 (0.714) | 0.570 (0.464) | 0.429 | 0.371 | | |
+
+## Kaggle result
+
+- **Public LB:** –
+- **Rank:** – of – teams
+- **Notebook runtime:** –
+- **Submission message:** "003 learned ranker gpu1, prior 0.1, literature DB"
+
+## Notes
+
+- Local stand-in test (40 molecules): `<fill s/molecule>`; every molecule is a cosine-1.0
+  library hit there, so only format and runtime are checked.
+- The analog (spectral-neighbour) ranker is not in this submission; it becomes a fusion feature
+  in Phase 5.

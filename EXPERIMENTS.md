@@ -256,3 +256,28 @@ than gpu1 at 25k. The checkpoint was **lost**: the poll loop's `pgrep -f` matche
 so the script waited for the 3 h cap, and the salvage then refused because the deadline had passed.
 Cost $2.67. Fixed (pid file, "done in" detection, salvage grace period). Lesson: the 25k→40k tail
 of the cosine schedule adds nothing; the next run should change the recipe, not repeat it.
+
+**gpu1 with prior_weight 0.2** (2026-11-15):
+
+| split | c1 | c1s | c2 | c2h (n) |
+|---|---|---|---|---|
+| np_holdout | 0.890 (baseline 0.865) | 0.784 | **0.763** (0.718) | – (1) |
+| nplib | 0.754 (0.714) | 0.570 (0.464) | 0.429 (pw 0: 0.484) | 0.371 (pw 0: **0.524**) |
+
+The prior helps well-documented compounds (np_holdout c2 +4.5) and hurts doc-poor ones (nplib
+c2h −15): the two regimes want different weights, and the LB history (001: 0.175 vs val 0.53)
+says the hidden test is closer to the doc-poor one.
+
+**prior_weight sweep, gpu1** (np_tune c2 is the tuning signal; nplib shown for the regime trade-off):
+
+| prior_weight | np_tune c2 | nplib c2 | nplib c2h |
+|---|---|---|---|
+| 0 | 0.327 | 0.484 | 0.524 |
+| 0.05 | 0.643 | 0.492 | 0.477 |
+| 0.1 | 0.716 | | |
+| 0.2 | 0.749 | 0.429 | 0.371 |
+| 0.5 | 0.751 | | |
+
+Chosen for submission 003: **0.1** (model `models/gpu1`, literature DB). The prior should break
+near-ties, not override the model: the LB history says the hidden test behaves like the doc-poor
+regime.
