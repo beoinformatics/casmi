@@ -42,3 +42,11 @@ changes to the validation splits always need explicit approval (AGENTS.md §5).
 - Capture the Kaggle image's `pip freeze` into `meta/kaggle_image_freeze.txt`, then pin
   numpy, pandas and pyarrow (and torch later) in `pyproject.toml`. Needed by Phase 3 packaging
   at the latest.
+
+## Fusion reranker (Phase 5)
+
+- `scripts/build_fusion_data.py` died silently three times on 2026-11-15 (no traceback, exit 0
+  through the grep pipe): once at query 400 under memory pressure, twice right after loading with
+  the current feature set (fragmentation features added). Reproduce with
+  `python -X faulthandler ... --splits np_tune --conditions c1 --n 30` once the machine is idle;
+  suspect a native crash in the fragmenter / formula scorer on one query. Chunked saves are in.

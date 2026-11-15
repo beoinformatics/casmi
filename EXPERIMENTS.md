@@ -378,3 +378,19 @@ fusion reranker replaces the global weight.
 fusion features (`frag_share`, `frag_share_w`, `frag_n_frac`). Next: complementary-pair feature
 (two peaks explained as the two sides of one cleavage) and a GNN fragment-propensity model trained
 on pairwise peak-area ratios (user's design, 2026-11-15).
+
+**Fragment-propensity models, small dev set (2026-11-15).** Corpus: training structures with
+≤ 15 heavy atoms, [M+H]+ / [M−H]− spectra, ≤ 6 per structure (`scripts/assign_fragments.py
+--max-heavy 15`): 7,368 structures, 30k spectra, 440k peak→fragment assignments (15 per spectrum;
+62 s to build). Intensity by cleavage depth: 0 → 12.5 %, 1 → 51 %, 2 → 37 %; depth-1 assignments
+unambiguous 80 %, depth-2 30 %. Easy regime = depth ≤ 1, unambiguous, [f±H] ions.
+- *Pairwise readout GNN* (`casmi/models/propensity.py`, log-ratio of two marked fragments,
+  antisymmetric): holdout pair-ordering accuracy **0.768** after 10 epochs (CPU, 20 s/epoch) vs
+  0.654 for "heavier fragment wins". The intact ion is usually *smaller* than its fragments
+  (lower-depth-wins is right 29 % of the time).
+- *Bond-cleavage forward model* (`casmi/models/cleavage.py`, per-bond breakage + charge side,
+  event softmax = predicted single-cleavage spectrum; user's design): holdout cosine 0.32 →
+  **0.80** by epoch 9, top-1 event 0.56, **94.6 %** of observed intensity on the model's top-5
+  events (CPU, 12–15 s/epoch; run cut at epoch 9 for memory). This is the line to pursue; the
+  decisive test is isomer ranking (`scripts/cleavage_rank_check.py`), running on RunPod with a
+  30-epoch, hidden-256 model (`scripts/dev_small.py`).
