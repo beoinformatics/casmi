@@ -10,7 +10,8 @@ of its preprocessed library spectra assign every explainable peak to its simples
 Output (parquet):
   structures.parquet   ik14, smiles, n_heavy, n_fragments
   fragments.parquet    ik14, frag_id, depth, mass, partner, atoms (list<int16>)   [referenced only]
-  assignments/*.parquet  ik14, row, peak_idx, mz, intensity, frag_id, depth, h_shift, ion
+  assignments/*.parquet  ik14, row, peak_idx, mz, intensity, frag_id, depth, n_alt (fragments
+                         explaining the peak at that depth; 1 = unambiguous), h_shift, ion
                          (0 = [f±H], 1 = adduct cation), adduct, mode, precursor_mz
                          (chunked; read the directory with pandas)
 """
@@ -27,7 +28,7 @@ import pandas as pd
 
 from casmi import chem
 from casmi.candidates.library import SpectralLibrary
-from casmi.formula import M_H, M_PROTON
+from casmi.formula import M_H, M_PROTON, _ion_shifts
 from casmi.fragment import FragmentConfig, FragmentScorer
 
 _LIB: SpectralLibrary | None = None
@@ -58,6 +59,19 @@ def _work(task: tuple[str, str, np.ndarray]):
         ok = d >= 0
         if ok.sum() < 2:
             continue
+        # ambiguity: number of distinct fragments at the same (minimal) depth that also explain
+        # the peak, over all H shifts and ion types (1 = unambiguous)
+        hs = np.arange(-cfg.h_shift, cfg.h_shift + 1) * M_H
+        allm = (fr.masses[:, None] + hs[None, :]).ravel()
+        alld = np.repeat(fr.depth, len(hs))
+        allk = np.repeat(np.arange(len(fr.masses)), len(hs))
+        tol = np.maximum(mz_k * cfg.ppm * 1e-6, cfg.min_da)
+        n_alt = np.zeros(len(mz_k), dtype=np.int64)
+        for shift in _ion_shifts(add):
+            neutral = mz_k - shift
+            for i in np.flatnonzero(ok):
+                hit = (np.abs(allm - neutral[i]) <= tol[i]) & (alld == d[i])
+                n_alt[i] = max(n_alt[i], len(set(allk[hit].tolist())))
         a = chem.parse_adduct(add)
         # ion families: 0 = protonated/deprotonated (radical ions are degenerate with it at
         # 15 ppm: one H differs from a proton by two electron masses), 1 = adduct cation kept
@@ -82,6 +96,7 @@ def _work(task: tuple[str, str, np.ndarray]):
                     float(it_k[i]),
                     int(which[i]),
                     int(d[i]),
+                    int(n_alt[i]),
                     h,
                     fam,
                     add,
@@ -152,6 +167,7 @@ def main() -> None:
         "intensity",
         "frag_id",
         "depth",
+        "n_alt",
         "h_shift",
         "ion",
         "adduct",
