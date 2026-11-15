@@ -1,7 +1,10 @@
 """Phase 4 ranker: baseline library hits first, then DB-window candidates by model score.
 
 score(candidate) = mean over query spectra of cos(spec_emb, mol_emb) + prior_weight * prior
-prior = in_coconut + log1p(n_pmid) / 5   (the baseline's ordering signal, as a soft term)
+prior = w_coconut * in_coconut + w_pmid * log1p(n_pmid) + w_spectral * dep_spectral
+      + w_np * dep_np + w_sid * log1p(n_sid) + w_syn * log1p(n_syn)
+(defaults reproduce submissions 003/004: in_coconut + log1p(n_pmid) / 5; the dep_*/n_sid/n_syn
+columns come from the DB's row-aligned cid_meta.parquet and count as 0 when absent).
 """
 
 from __future__ import annotations
@@ -26,11 +29,33 @@ class LearnedConfig:
     tol: float = 0.01
     hit_threshold: float = 0.7
     prior_weight: float = 0.0
+    w_coconut: float = 1.0
+    w_pmid: float = 0.2
+    w_spectral: float = 0.0
+    w_np: float = 0.0
+    w_sid: float = 0.0
+    w_syn: float = 0.0
     max_peaks: int = 64
     n_out: int = 25
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
+    """Documentation prior per window row (see module docstring)."""
+
+    def col(name):
+        return win[name].to_numpy(float) if name in win else np.zeros(len(win))
+
+    return (
+        cfg.w_coconut * col("in_coconut")
+        + cfg.w_pmid * np.log1p(col("n_pmid"))
+        + cfg.w_spectral * col("dep_spectral")
+        + cfg.w_np * col("dep_np")
+        + cfg.w_sid * np.log1p(col("n_sid"))
+        + cfg.w_syn * np.log1p(col("n_syn"))
+    )
 
 
 def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
@@ -103,8 +128,7 @@ class LearnedRanker:
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 mol = self.model.mol(bits.to(self.device))
                 sim = (s @ mol.T).mean(0).cpu().numpy()
-                prior = win.in_coconut.to_numpy(float) + np.log1p(win.n_pmid.to_numpy(float)) / 5
-                win = win.assign(score=sim + cfg.prior_weight * prior)
+                win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
                 for smi in win.sort_values("score", ascending=False, kind="stable").smiles:
                     if len(out) >= cfg.n_out:
                         break
@@ -127,4 +151,11 @@ def ce_instrument_columns(train_path: str) -> tuple[np.ndarray, np.ndarray]:
     return ce, t.instrument_type.to_numpy()
 
 
-__all__ = ["LearnedConfig", "LearnedRanker", "load_model", "ce_instrument_columns", "pd"]
+__all__ = [
+    "LearnedConfig",
+    "LearnedRanker",
+    "doc_prior",
+    "load_model",
+    "ce_instrument_columns",
+    "pd",
+]

@@ -10,6 +10,8 @@ the parquet row groups that overlap the window.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -30,8 +32,13 @@ DEFAULT_COLS = [
 ]
 
 
+META_COLS = ["n_sid", "n_syn", "dep_spectral", "dep_np", "dep_mona", "dep_massbank", "dep_nist_ms"]
+
+
 class CandidateDB:
-    def __init__(self, path: str, columns: list[str] | None = None):
+    def __init__(self, path: str, columns: list[str] | None = None, meta: str | None = ""):
+        """``meta``: row-aligned metadata parquet (scripts/build_cid_meta.py). The default ""
+        attaches ``cid_meta.parquet`` next to ``path`` if it exists; None disables."""
         self.path = path
         self.pf = pq.ParquetFile(path)
         self.columns = columns or [c for c in DEFAULT_COLS if c in self.pf.schema_arrow.names]
@@ -41,6 +48,17 @@ class CandidateDB:
         sizes = [self.pf.metadata.row_group(i).num_rows for i in range(self.pf.num_row_groups)]
         self.rg_start = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
         self._cache: dict[int, pa.Table] = {}
+        self.meta: dict[str, np.ndarray] = {}
+        if meta == "":
+            cand = Path(path).with_name("cid_meta.parquet")
+            meta = str(cand) if cand.exists() else None
+        if meta:
+            mf = pq.ParquetFile(meta)
+            cols = [c for c in META_COLS if c in mf.schema_arrow.names]
+            t = mf.read(columns=cols)
+            if t.num_rows != len(self.mass):
+                raise ValueError(f"{meta} has {t.num_rows} rows, DB has {len(self.mass)}")
+            self.meta = {c: t.column(c).to_numpy() for c in cols}
 
     def __len__(self) -> int:
         return len(self.mass)
@@ -80,6 +98,8 @@ class CandidateDB:
             parts.append(self._group(g).slice(a, b - a))
         df = pa.concat_tables(parts).to_pandas()
         df.index = pd.RangeIndex(lo, hi)
+        for c, arr in self.meta.items():
+            df[c] = arr[lo:hi]
         return df
 
     def query(
