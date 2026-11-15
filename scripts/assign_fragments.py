@@ -10,8 +10,9 @@ of its preprocessed library spectra assign every explainable peak to its simples
 Output (parquet):
   structures.parquet   ik14, smiles, n_heavy, n_fragments
   fragments.parquet    ik14, frag_id, depth, mass, partner, atoms (list<int16>)   [referenced only]
-  assignments/*.parquet  ik14, row, peak_idx, mz, intensity, frag_id, depth, h_shift, adduct,
-                         mode, precursor_mz   (chunked; read the directory with pandas)
+  assignments/*.parquet  ik14, row, peak_idx, mz, intensity, frag_id, depth, h_shift, ion
+                         (0 = [f±H], 1 = adduct cation), adduct, mode, precursor_mz
+                         (chunked; read the directory with pandas)
 """
 
 from __future__ import annotations
@@ -57,11 +58,21 @@ def _work(task: tuple[str, str, np.ndarray]):
         ok = d >= 0
         if ok.sum() < 2:
             continue
-        sign = 1.0 if chem.parse_adduct(add).charge > 0 else -1.0
+        a = chem.parse_adduct(add)
+        # ion families: 0 = protonated/deprotonated (radical ions are degenerate with it at
+        # 15 ppm: one H differs from a proton by two electron masses), 1 = adduct cation kept
+        ions = [(0, (1.0 if a.charge > 0 else -1.0) * M_PROTON)]
+        if a.delta > 1.5:
+            ions.append((1, a.offset))
         for i in np.flatnonzero(ok):
-            # net hydrogen shift relative to the [f+H]+ / [f-H]- ion of the fragment (ion type
-            # and H count are degenerate at 15 ppm: one H differs from a proton by 2 electrons)
-            h = int(np.rint((mz_k[i] - sign * M_PROTON - fr.masses[which[i]]) / M_H))
+            best = None
+            for fam, shift in ions:
+                resid = mz_k[i] - shift - fr.masses[which[i]]
+                h = int(np.rint(resid / M_H))
+                err = abs(resid - h * M_H)
+                if best is None or err < best[0]:
+                    best = (err, h, fam)
+            _, h, fam = best
             recs.append(
                 (
                     ik14,
@@ -72,6 +83,7 @@ def _work(task: tuple[str, str, np.ndarray]):
                     int(which[i]),
                     int(d[i]),
                     h,
+                    fam,
                     add,
                     str(_ROWS.ionization_mode.iat[r]),
                     p,
@@ -141,6 +153,7 @@ def main() -> None:
         "frag_id",
         "depth",
         "h_shift",
+        "ion",
         "adduct",
         "mode",
         "precursor_mz",
