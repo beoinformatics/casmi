@@ -352,3 +352,9 @@ LB moved −0.016). The test's class-2 compounds are documented structures. Prio
 ≥ 0.1; documentation depth becomes a richer prior (PubChem depositor flags, n_sid, n_syn via
 `scripts/build_cid_meta.py`, attached to the DB as `cid_meta.parquet`). See
 meta/submissions/004-gpu3-pw005.md.
+
+**gpu3 at prior weight 0.2 (2026-11-15, `artifacts/eval/learned_gpu3_pw02.json`):** np_holdout
+c1 0.883 / c1s 0.779 / c2 0.758 / c3 0.024, blend **0.555**; nplib c1 0.751 / c1s 0.563 /
+c2 0.430 / c2h 0.364 / c3 0.006, blend 0.395. Same trade-off as gpu1 (np_holdout c2 at pw
+0.05/0.1/0.2: 0.617/0.707/0.758; nplib c2: 0.498/0.482/0.430). Prior-weight sweeps end here; the
+fusion reranker replaces the global weight.
