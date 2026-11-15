@@ -68,6 +68,7 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--max-spectra", type=int, default=300000, help="training spectra per variant")
     ap.add_argument("--calib-queries", type=int, default=200, help="queries per split in --calib")
+    ap.add_argument("--skip-train", action="store_true", help="use existing <out>/<variant> models")
     ap.add_argument("--variants", nargs="*", default=list(VARIANTS))
     ap.add_argument("--assign-workers", type=int, default=16)
     ap.add_argument("--check-shards", type=int, default=12)
@@ -107,7 +108,7 @@ def main() -> None:
         )
 
     jobs = []
-    for name in args.variants:
+    for name in [] if args.skip_train else args.variants:
         flags = [f for f in VARIANTS[name] if f != "--no-ce"]
         ce = [] if "--no-ce" in VARIANTS[name] else ["--ce", args.ce]
         cmd = [
@@ -125,10 +126,11 @@ def main() -> None:
             str(out / name),
         ]
         jobs.append((cmd, out / f"train_{name}.log"))
-    run_parallel(jobs)
-    for name in args.variants:
-        for ln in (out / f"train_{name}.log").read_text().strip().split("\n")[-3:]:
-            print(f"    {name}: {ln[:160]}", flush=True)
+    if jobs:
+        run_parallel(jobs)
+        for name in args.variants:
+            for ln in (out / f"train_{name}.log").read_text().strip().split("\n")[-3:]:
+                print(f"    {name}: {ln[:160]}", flush=True)
 
     for name in args.variants:
         shards = []
