@@ -36,6 +36,26 @@ _ROWS: pd.DataFrame | None = None
 _SCORER: FragmentScorer | None = None
 
 
+_SORTED: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _sorted_masses(fs: FragmentScorer, smiles: str):
+    """Fragment masses with all H shifts, sorted, with their depth and fragment index."""
+    if smiles not in _SORTED:
+        if len(_SORTED) > 64:
+            _SORTED.clear()
+        fr = fs._frag(smiles)
+        hs = np.arange(-fs.cfg.h_shift, fs.cfg.h_shift + 1) * M_H
+        allm = (fr.masses[:, None] + hs[None, :]).ravel()
+        order = np.argsort(allm)
+        _SORTED[smiles] = (
+            allm[order],
+            np.repeat(fr.depth, len(hs))[order],
+            np.repeat(np.arange(len(fr.masses)), len(hs))[order],
+        )
+    return _SORTED[smiles]
+
+
 def _work(task: tuple[str, str, np.ndarray]):
     ik14, smiles, rows = task
     fs, lib = _SCORER, _LIB
@@ -61,17 +81,17 @@ def _work(task: tuple[str, str, np.ndarray]):
             continue
         # ambiguity: number of distinct fragments at the same (minimal) depth that also explain
         # the peak, over all H shifts and ion types (1 = unambiguous)
-        hs = np.arange(-cfg.h_shift, cfg.h_shift + 1) * M_H
-        allm = (fr.masses[:, None] + hs[None, :]).ravel()
-        alld = np.repeat(fr.depth, len(hs))
-        allk = np.repeat(np.arange(len(fr.masses)), len(hs))
+        allm, alld, allk = _sorted_masses(fs, smiles)
         tol = np.maximum(mz_k * cfg.ppm * 1e-6, cfg.min_da)
         n_alt = np.zeros(len(mz_k), dtype=np.int64)
         for shift in _ion_shifts(add):
             neutral = mz_k - shift
-            for i in np.flatnonzero(ok):
-                hit = (np.abs(allm - neutral[i]) <= tol[i]) & (alld == d[i])
-                n_alt[i] = max(n_alt[i], len(set(allk[hit].tolist())))
+            lo = np.searchsorted(allm, neutral - tol, side="left")
+            hi = np.searchsorted(allm, neutral + tol, side="right")
+            for i in np.flatnonzero(ok & (hi > lo)):
+                sl = slice(lo[i], hi[i])
+                ks = allk[sl][alld[sl] == d[i]]
+                n_alt[i] = max(n_alt[i], len(np.unique(ks)))
         a = chem.parse_adduct(add)
         # ion families: 0 = protonated/deprotonated (radical ions are degenerate with it at
         # 15 ppm: one H differs from a proton by two electron masses), 1 = adduct cation kept
