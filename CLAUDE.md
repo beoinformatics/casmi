@@ -56,7 +56,9 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
   - `e180_holdout`: 1,000 random `enveda-180` structures (instrument match).
   - `nplib_holdout`: 1,000 natural-product-like structures from non-timsTOF libraries
     (chemistry match).
-- `np_holdout` is the headline score. Tune on `np_tune` only.
+- **`nplib_holdout` is the decision split** (the LB follows it; see AGENTS.md status note of
+  2026-11-15). `np_holdout` is the instrument-match sanity check. Tune on `np_tune` only; report
+  `c2h` (doc-poor) subsets separately. Evaluate torch models with `--workers 1`.
 - Class 1 on the np splits is inflated: those compounds have about 220 reference spectra each.
 - `enveda-180` is drug-like rather than natural-product-like (median NP-score −1.5), so it's
   chemically off-distribution for the test set.

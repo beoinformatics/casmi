@@ -66,6 +66,34 @@ casmi-2026/
 Dates are targets. Entry and team-merger deadline: **7 Dec 2026**. Final submission: **14 Dec 2026**
 (confirm on the Timeline tab).
 
+### Status and course corrections (2026-11-15)
+
+Phases 0–3 are done (first LB score 14 Nov, learned ranker submitted 15 Nov, a week early).
+Public LB 0.239 vs a median of 0.433 and a top of 0.549. **Milestone: reach the LB median by
+30 Nov.** What the first four submissions changed about the plan below:
+
+- **Decision split is `nplib_holdout`, not `np_holdout`.** The LB has followed nplib twice
+  (003 was flat on np_holdout and +0.058 on the LB). np_holdout stays as the instrument-match
+  sanity check; report both, and report doc-poor subsets (`c2h`) separately. The two splits
+  disagree on how much to trust the popularity prior (np wants ≥ 0.2, nplib 0.05), so a single
+  global prior weight is wrong by construction: documentation depth has to become a feature.
+- **Instrument match and chemistry match pull apart.** Every timsTOF training spectrum is
+  `enveda-180` (drug-like); all `enveda-np-examples` structures sit in the validation splits.
+  "Upweight timsTOF" therefore means "upweight drug-like chemistry". Fine-tuning on `np_tune`
+  is allowed as long as `np_holdout` stays untouched and is reported as such.
+- **The biggest known lever is a documentation prior, not a bigger model.** Public notebooks at
+  0.48 gain more from PubChem depositor metadata (spectral-library depositor flag, PMID counts)
+  and from external spectral libraries than from any ranker change. These are **approved**
+  (2026-11-15): PubChem bulk metadata (public domain), MassBank (CC BY), MoNA (CC BY 4.0),
+  GNPS (CC0). Rebuild from the primary sources; copy nothing from other competitors' notebooks.
+- **Class 3 and forward-model reranking are demoted** until the fusion layer exists: class 3 is
+  near zero everywhere and a small share of the test; ICEBERG-style reranking gave the public
+  notebooks +0.006.
+- Candidate windows are **±10 ppm** (Phase 2 said ±5), and timsTOF precursors sit at about
+  +1.9 ppm, so windows should be centred, not symmetric about the stated mass.
+- Tooling: evaluation of torch models runs single-worker (forked workers deadlock); remote jobs
+  pull checkpoints continuously and decide from poll output, never from exit status.
+
 ### Phase 0 — Setup (14–16 Nov)
 - Accept the rules and form the team (≤ 5, all registered) before anyone submits much (merger cap).
 - Download the data via the Kaggle CLI into `data/`.
@@ -129,8 +157,9 @@ measured with ≥ 3× headroom. **This proves the plumbing works and is mandator
 - Molecule encoder: Morgan / multi-fingerprint MLP first; a GNN only if time allows.
 - Objective: contrastive (InfoNCE) with **hard negatives = isomers from the candidate DB with the
   same formula or mass**; optionally an auxiliary spectrum → fingerprint loss (MIST-style).
-- Domain adaptation: upweight timsTOF data (`enveda-180`, `enveda-np-examples`), and fine-tune or
-  validate on NP-like structures.
+- Domain adaptation: the timsTOF training data is all drug-like `enveda-180` (see the 15 Nov
+  status note), so weight it for the instrument, not the chemistry; fine-tune on `np_tune` and
+  NP-like library structures, and judge on `nplib_holdout` first.
 - Per-molecule aggregation across multiple spectra (score fusion, or set-attention over spectra).
 - Score library hits and DB candidates **with the same model** so their scores are comparable.
 
@@ -139,13 +168,20 @@ inference fits the budget on T4/P100.
 
 ### Phase 5 — Fusion & calibration (1–8 Dec)
 - Learn a small reranker (e.g. GBDT/logistic) on validation: features = model score, spectral
-  cosine, mass error ppm, NP-likeness, source flags, formula plausibility.
+  cosine, analog vote, mass error ppm (centred on the timsTOF bias), NP-likeness, source flags,
+  formula explained-intensity share, and **documentation depth** (PMID count, PubChem depositor
+  count, spectral-library depositor flag). Train on `np_tune` + `nplib`-style structures; never
+  on `np_holdout`.
+- Documentation prior: build `artifacts/db/cid_meta.parquet` from PubChem bulk files
+  (CID→SID→source, CID→PMID) and flag structures deposited by MassBank / MoNA / GNPS / HMDB.
+- External libraries: ingest MassBank, MoNA and GNPS spectra into the library index (class 1
+  coverage) and the training set (NP-like chemistry), with a `source` column for weighting.
 - Decide slot allocation across the 25 positions: when the top library hit is confident, put it
   first; otherwise interleave sources by calibrated probability.
 
 **Exit:** the blended validation score improves, and the leaderboard does not regress.
 
-### Phase 6 — Optional extensions (3–10 Dec, only if Phases 3–5 are solid)
+### Phase 6 — Optional extensions (3–10 Dec, only if Phases 3–5 are solid and the LB median is reached)
 - Forward-model reranking of the top-k (ICEBERG/MassFormer-style structure → spectrum).
 - Class-3 analog generation: enumerate common biotransformations (±CH2, +O, ±hexose/pentose,
   ±H2O, acetylation, …) of the top candidates, filter by exact neutral mass, then rank with the

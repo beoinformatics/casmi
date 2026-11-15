@@ -5,6 +5,35 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-15 · Course correction after 003: nplib decides, documentation becomes a feature
+
+**Evidence**
+- 003 (learned ranker, prior 0.1): flat on np_holdout (0.534 vs 0.530), +0.3 on nplib c2,
+  **+0.058 on the LB** (0.239). The LB followed nplib for the second time.
+- The prior weight splits the validation sets: np_holdout c2 0.617 / 0.707 / 0.763 at
+  pw 0.05 / 0.1 / 0.2; nplib c2 0.498 / 0.482 / ~0.43. No global weight serves both.
+- gpu3 (64 hard negatives, regularised, 40k steps) beats gpu1 by only +0.006 c2 on nplib: the
+  ranker is not where the next 0.1 comes from.
+- All timsTOF training spectra are drug-like `enveda-180`; np-examples are all in validation.
+- Public notebooks at 0.48 gain +0.024–0.037 from a PubChem depositor/documentation prior and
+  more from external libraries; forward-model reranking gives them +0.006.
+
+**Decision**
+- `nplib_holdout` is the decision split; `np_holdout` is the instrument sanity check; `c2h`
+  reported separately. (CLAUDE.md and AGENTS.md updated.)
+- Milestone: LB median (0.433) by 30 Nov. Route: PubChem documentation prior → external
+  libraries (MassBank, MoNA, GNPS) → Phase 5 fusion with documentation depth as a feature.
+  All three approved by the user on 2026-11-15.
+- Class 3 and forward-model reranking demoted until the milestone is reached.
+- 004 (gpu3, pw 0.05) submitted as a regime test of the prior weight, not as an expected gain.
+
+**What would change it**
+- 004 scoring clearly below 003 (test compounds are documented → prior weight back to ≥ 0.1,
+  but documentation depth still becomes a feature).
+- The documentation prior failing to move nplib c2h by ≥ 0.02.
+
+---
+
 ## 2026-11-14 · First GPU model: the learned ranker becomes the main DB-ranking signal
 
 **Evidence**
