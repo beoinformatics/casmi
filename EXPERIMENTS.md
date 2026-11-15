@@ -394,3 +394,13 @@ unambiguous 80 %, depth-2 30 %. Easy regime = depth ≤ 1, unambiguous, [f±H] i
   events (CPU, 12–15 s/epoch; run cut at epoch 9 for memory). This is the line to pursue; the
   decisive test is isomer ranking (`scripts/cleavage_rank_check.py`), running on RunPod with a
   30-epoch, hidden-256 model (`scripts/dev_small.py`).
+
+**Cleavage model v1 (bridge cuts only) on RunPod A5000, 30 epochs, hidden 256 (2026-11-15,
+`artifacts/models/dev_small`, 25 min incl. 13 min upload, ~$0.12):** holdout cosine 0.807, top-1
+event 0.59, top-5 intensity 0.944 (plateau from epoch 14). **Isomer ranking check**
+(`scripts/cleavage_rank_check.py`, ≤ 15 heavy atoms, [M±H], isomers of the true formula in the
+±10 ppm window, ≤ 30 decoys): np_tune 15 queries, nplib 60; random MRR 0.063 / 0.054;
+forward-model cosine MRR **0.375 / 0.287** (top-1 0.13 / 0.15); static depth-weighted share
+0.390 / 0.311 (top-1 0.20 / 0.18). Verdict: ~5× random, on par with but not above the static
+fragmenter; the two reward different things (proportions vs coverage) → test the combination,
+add the no-message-passing ablation, and bring in ring openings (v2, pod 2).
