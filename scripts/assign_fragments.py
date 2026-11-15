@@ -1,6 +1,8 @@
 """Assign peaks of training spectra to in-silico fragments of their known structure.
 
     python scripts/assign_fragments.py --per-structure 6 --workers 6 --out artifacts/fragments
+    python scripts/assign_fragments.py --max-heavy 15 --adducts "[M+H]+" "[M-H]-" \
+        --out artifacts/fragments_small          # small dev set (minutes)
 
 Training data for the fragment-propensity GNN (pairwise peak-area ratios). Only structures of
 training rows (split 0, not junk) are used, so the validation splits stay clean. For every
@@ -141,6 +143,8 @@ def main() -> None:
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--per-structure", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0, help="structures (0 = all)")
+    ap.add_argument("--max-heavy", type=int, default=0, help="keep structures <= N heavy atoms")
+    ap.add_argument("--adducts", nargs="*", default=None, help="keep only these adducts")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--max-depth", type=int, default=2)
     ap.add_argument("--seed", type=int, default=0)
@@ -159,11 +163,22 @@ def main() -> None:
     _SCORER = FragmentScorer(FragmentConfig(max_depth=args.max_depth))
 
     rng = np.random.default_rng(args.seed)
+    if args.adducts:
+        ok &= rows.adduct.isin(args.adducts).to_numpy()
     idx = np.flatnonzero(ok)
     groups = pd.Series(idx).groupby(rows.ik14.to_numpy()[idx])
+    small: set[str] = set()
+    if args.max_heavy:
+        from rdkit import Chem
+
+        for ik, smi in smiles_of.items():
+            m = Chem.MolFromSmiles(smi)
+            if m is not None and m.GetNumAtoms() <= args.max_heavy:
+                small.add(ik)
+        print(f"{len(small)} structures with <= {args.max_heavy} heavy atoms", flush=True)
     tasks = []
     for ik, g in groups:
-        if ik not in smiles_of:
+        if ik not in smiles_of or (args.max_heavy and ik not in small):
             continue
         g = g.to_numpy()
         if len(g) > args.per_structure:
