@@ -358,3 +358,23 @@ c1 0.883 / c1s 0.779 / c2 0.758 / c3 0.024, blend **0.555**; nplib c1 0.751 / c1
 c2 0.430 / c2h 0.364 / c3 0.006, blend 0.395. Same trade-off as gpu1 (np_holdout c2 at pw
 0.05/0.1/0.2: 0.617/0.707/0.758; nplib c2: 0.498/0.482/0.430). Prior-weight sweeps end here; the
 fusion reranker replaces the global weight.
+
+**In-silico fragmentation separates isomers (2026-11-15, `casmi/fragment.py`,
+`scripts/fragment_check.py`, `artifacts/eval/fragment_check.json`):** MetFrag-style fragmenter
+(bridge cleavages + same-ring bond pairs to depth 2, ±2 H rearrangement, adduct ion shifts,
+15 ppm / 3 mDa). Sim-class-2 view, candidates restricted to the true structure's *isomers* in the
+±10 ppm window (≤ 30 sampled decoys), ≤ 4 query spectra:
+
+| | np_tune (125) | nplib (124) |
+|---|---:|---:|
+| isomers in window (median) | 104 | 26 |
+| random MRR / top-1 | 0.064 | 0.108 |
+| explained share: MRR / top-1 | 0.327 / 0.144 | 0.406 / 0.218 |
+| depth-weighted share: MRR / top-1 | **0.394 / 0.232** | **0.479 / 0.298** |
+| explained share, true vs decoy mean | 0.63 vs 0.53 | 0.53 vs 0.44 |
+
+4–6× random within a formula, which neither the mass window nor the formula score can do. Cost
+~100 ms per candidate (depth 2, 30 heavy atoms), so it is applied to the top-20 by model score as
+fusion features (`frag_share`, `frag_share_w`, `frag_n_frac`). Next: complementary-pair feature
+(two peaks explained as the two sides of one cleavage) and a GNN fragment-propensity model trained
+on pairwise peak-area ratios (user's design, 2026-11-15).
