@@ -337,3 +337,10 @@ handles. Within noise for 1,000 queries (SE ≈ 0.015), but the direction matche
 regime. Lower prior weight is better on nplib for both models (0.05 > 0.1 > 0.2); 003 used 0.1.
 Also fixed: `evaluate.py --workers > 1` deadlocks once torch is loaded (forked OpenMP pool); it
 now falls back to one worker.
+
+**gpu3 at prior weight 0.05 on np_holdout (2026-11-15):** c1 0.828 / c1s 0.639 / c2 0.617 / c3 0.023,
+blend **0.489** (pw 0.1: 0.534). The prior weight splits the validation sets: np_tune/np_holdout
+(documented compounds) want pw ≥ 0.2 (np_tune gpu1 c2: 0.643 / 0.715 / 0.749 / 0.751 at 0.05 /
+0.1 / 0.2 / 0.5), nplib wants 0.05. Submission 004 (gpu3, pw 0.05) is deliberately the nplib end
+of that trade-off, as a regime test against 003 (pw 0.1). Whatever the LB says, the fix is a
+fusion feature conditioned on documentation depth rather than one global weight.
