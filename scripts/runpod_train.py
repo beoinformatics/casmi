@@ -258,7 +258,8 @@ def main() -> None:
                 r = pod.ssh(
                     f"cd {REMOTE} && grep -v Warning train.log; "
                     # never `pgrep -f`: it matches the ssh shell that runs this very check
-                    "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING"
+                    # always exit 0: a finished job must not look like a failed poll
+                    "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING || echo STOPPED"
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                 # transient network trouble (ours or theirs) must not kill a finished run
