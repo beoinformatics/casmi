@@ -249,3 +249,10 @@ Adding 0.2 × prior recovers np_tune. DB ranking costs 34–60 ms/query on CPU. 
 training index uses only split-0 rows (`scripts/build_train_data.py`).
 
 Cost so far on RunPod: about $0.20 (probe + 2 aborted attempts + the 33-min run).
+
+**gpu2 run (2026-11-15, RTX 4090 secure, $0.89/h):** the full 40k-step schedule finished in 24 min
+(35.6 ms/step; sampler-bound with 8 workers) with holdout top-1 0.856 / loss 0.636, i.e. no better
+than gpu1 at 25k. The checkpoint was **lost**: the poll loop's `pgrep -f` matched its own ssh shell,
+so the script waited for the 3 h cap, and the salvage then refused because the deadline had passed.
+Cost $2.67. Fixed (pid file, "done in" detection, salvage grace period). Lesson: the 25k→40k tail
+of the cosine schedule adds nothing; the next run should change the recipe, not repeat it.

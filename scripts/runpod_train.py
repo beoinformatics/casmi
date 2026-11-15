@@ -220,7 +220,8 @@ def main() -> None:
             f"cd {REMOTE} && (setsid nohup python scripts/train_contrastive.py "
             f"--steps {args.steps} --workers {args.workers} --batch {args.batch} "
             f"--eval-every {args.eval_every} --max-minutes {train_minutes:.0f} "
-            f"--out {args.out} > train.log 2>&1 < /dev/null &) && echo started"
+            f"--out {args.out} > train.log 2>&1 < /dev/null & echo $! > train.pid) "
+            "&& echo started"
         )
         pod.ssh(cmd)
         log(f"training started (cap {train_minutes:.0f} min)")
@@ -231,10 +232,13 @@ def main() -> None:
             pod.check_deadline()
             r = pod.ssh(
                 f"cd {REMOTE} && grep -v Warning train.log; "
-                "pgrep -f train_contrastive >/dev/null && echo RUNNING"
+                # never `pgrep -f`: it matches the ssh shell that runs this very check
+                "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING"
             )
             lines = r.stdout.rstrip("\n").split("\n")
             running = lines and lines[-1] == "RUNNING"
+            if any(ln.startswith("done in ") for ln in lines):
+                running = False
             body = lines[:-1] if running else lines
             for ln in body[seen:]:
                 log("  " + ln[:300])
@@ -248,9 +252,10 @@ def main() -> None:
     except BaseException as e:
         log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
         if pod.ip and not args.probe:
-            try:  # salvage whatever checkpoint exists
+            try:  # salvage whatever checkpoint exists, with its own grace period
+                pod.deadline = time.time() + 600
                 Path(args.out).mkdir(parents=True, exist_ok=True)
-                pod.ssh("pkill -f train_contrastive; sleep 2", check=False)
+                pod.ssh(f"cd {REMOTE} && kill $(cat train.pid) 2>/dev/null; sleep 2", check=False)
                 pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
                 pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
                 log("salvaged partial output")
