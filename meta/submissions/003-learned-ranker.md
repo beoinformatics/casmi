@@ -1,8 +1,8 @@
 # 003 · Learned contrastive ranker (gpu1) for DB candidates
 
 - **Date:** 2026-11-15
-- **Status:** pending
-- **Git commit:** `d7be307` (branch `phase-3-baseline`)
+- **Status:** scored
+- **Git commit:** `d7be307` (notebook/index: `7195c83`, branch `phase-3-baseline`)
 - **Kaggle datasets:**
   - `bindewald/casmi26-artifacts` v2 (library + literature DB + `db/fp_morgan2_2048.npy` +
     `models/gpu1`)
@@ -41,12 +41,20 @@ prior_weight 0.1 unless marked; baseline 002-equivalent in parentheses.
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** – of – teams
-- **Notebook runtime:** –
+- **Public LB:** **0.239** (002: 0.181, 001: 0.175)
+- **Rank:** ~4,030 of 5,300 teams (4,021 strictly above; median 0.433, #1 0.549)
+- **Notebook runtime:** 178 s total; 400 molecules in 156 s = 0.39 s/molecule (CPU, fp32)
 - **Submission message:** "003 learned ranker gpu1, prior 0.1, literature DB"
 
 ## Notes
+
+- **+0.058 LB from a config that is flat on np_holdout.** The hidden test therefore behaves like
+  the doc-poor nplib regime, not like np_holdout: popularity priors are blind there and spectral
+  evidence for DB candidates pays. np_holdout alone would have called this submission a wash;
+  nplib c2/c2h predicted the gain. Weight nplib_holdout more in Phase 4 decisions.
+- The LB gap (0.24 vs val blend 0.53) is still large; class 3 (de novo / analogs) is near zero in
+  both, and class-2 recall of the true structure in the 2.84M DB is the next thing to measure
+  against the test's mass distribution.
 
 - On np_holdout the submitted config is **flat vs the baseline** (blend 0.534 vs 0.530): the
   well-documented np_examples compounds are where the prior already works. The expected gain is in

@@ -8,4 +8,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 |---|---|---|---:|---:|---:|---|
 | 001 | 2026-11-14 | [001-baseline](001-baseline.md) | 0.530 | 0.175 | ~4274 / 5272 | scored |
 | 002 | 2026-11-14 | [002-full-pubchem](002-full-pubchem.md) | 0.529 | 0.181 | ~4200 / 5272 | scored |
-| 003 | 2026-11-15 | [003-learned-ranker](003-learned-ranker.md) | 0.534 | – | – | submitting |
+| 003 | 2026-11-15 | [003-learned-ranker](003-learned-ranker.md) | 0.534 | 0.239 | ~4030 / 5300 | scored |

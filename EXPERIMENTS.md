@@ -291,3 +291,8 @@ kept so max-normalisation is unchanged; off for holdout batches), and `runpod_tr
 timsTOF" and "downweight drug-like enveda-180" are the same knob (`e180_weight`, 0.5 in gpu1).
 Planned gpu3: `--n-hard 64 --lr 2e-4 --wd 0.05 --dropout 0.2 --peak-dropout 0.1`, 40k steps,
 16 workers, community cloud.
+
+**Submission 003 (2026-11-15):** learned ranker gpu1, prior_weight 0.1, 2.84M literature DB →
+**public LB 0.239** (002: 0.181). Notebook 178 s, 0.39 s/molecule. Validation had this config flat on
+np_holdout (blend 0.534 vs 0.530) but 2.5× the baseline on nplib c2 (0.49 vs 0.20): the LB followed
+nplib. See meta/submissions/003-learned-ranker.md.
