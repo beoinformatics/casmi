@@ -338,7 +338,9 @@ def run_predictions(predictor, queries, workers: int = 1) -> dict:
     return out
 
 
-def evaluate(predictor, queries, rows, assign, conditions, workers: int = 1) -> dict:
+def evaluate(
+    predictor, queries, rows, assign, conditions, workers: int = 1, max_rank: int = 25
+) -> dict:
     results, cache = {}, {}
     for cond in conditions:
         cc = CONTEXT_OF.get(cond, cond)
@@ -357,7 +359,11 @@ def evaluate(predictor, queries, rows, assign, conditions, workers: int = 1) -> 
             {"molecule_id": [q.qid for q in queries], "smiles": [q.smiles for q in queries]}
         )
         sub = pd.DataFrame({"molecule_id": list(preds), "smiles": list(preds.values())})
-        rr = metric.reciprocal_ranks(sol, sub)
+        rr = metric.reciprocal_ranks(sol, sub, max_rank=max_rank)
+        for q in queries:  # per-query rank of the truth (0 = not in the first max_rank)
+            results.setdefault("_ranks", {}).setdefault(q.split, {}).setdefault(cond, []).append(
+                int(round(1 / rr[q.qid])) if rr[q.qid] > 0 else 0
+            )
         # c1 is only meaningful where the structure actually has reference spectra
         has_ref = set(rows.ik14[ctx.library & (assign.split.to_numpy() != 0)])
         for q in queries:
@@ -442,6 +448,9 @@ def main() -> None:
         "--max-queries-per-split", type=int, default=0, help="evenly spaced subsample (0 = all)"
     )
     ap.add_argument(
+        "--max-rank", type=int, default=25, help="score MRR@k; with cfg n_out >= k, recall@k study"
+    )
+    ap.add_argument(
         "--doc-db",
         default="artifacts/db_full/candidates.parquet",
         help="DB used to define doc-poor structures for c2h",
@@ -469,7 +478,13 @@ def main() -> None:
 
     kw = json.loads(args.cfg) if args.cfg else {}
     res = evaluate(
-        PREDICTORS[args.predictor](**kw), queries, rows, assign, args.conditions, args.workers
+        PREDICTORS[args.predictor](**kw),
+        queries,
+        rows,
+        assign,
+        args.conditions,
+        args.workers,
+        max_rank=args.max_rank,
     )
     table = summarise(res)
     pd.set_option("display.width", 200)
@@ -485,6 +500,7 @@ def main() -> None:
         "table": table.to_dict(orient="records"),
         "timing": res["_timing"],
         "workers": args.workers,
+        "ranks": res.get("_ranks", {}),
     }
     payload["cfg"] = kw
     (out / f"{args.predictor}{args.tag}.json").write_text(
