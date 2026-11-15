@@ -79,6 +79,7 @@ def main() -> None:
     ap.add_argument("--db-full", default="", help="path to a full candidate DB parquet")
     ap.add_argument("--cfg", default="{}", help="pipeline cfg dict (JSON) baked into the notebook")
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
+    ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
     art, out = Path(args.artifacts), Path(args.out)
@@ -93,8 +94,7 @@ def main() -> None:
         "library/config.json",
         "db/candidates.parquet",
         "db/fp_morgan2_2048.npy",
-        "models/gpu1/model.pt",
-        "models/gpu1/config.json",
+        *[f"models/{m}/{f}" for m in args.models for f in ("model.pt", "config.json")],
     ]
     for f in [] if args.skip_artifacts else art_files:
         link_or_copy(art / f, ds / f)
