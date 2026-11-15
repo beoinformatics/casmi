@@ -38,19 +38,20 @@ ADDUCT_IDS = {"[M+H]+": 0, "[M-H]-": 1, "[M+Na]+": 2, "[M+NH4]+": 3, "[M+K]+": 4
 def load_easy(data: Path, min_ratio: float, max_pairs: int, seed: int, ce_of=None):
     a = pd.read_parquet(data / "assignments")
     a = a[(a.depth <= 1) & (a.n_alt == 1) & (a.ion == 0) & (a.h_shift.abs() <= 2)]
-    fr = pd.read_parquet(data / "fragments.parquet").set_index(["ik14", "frag_id"])
-    st = pd.read_parquet(data / "structures.parquet").set_index("ik14")
+    fr = pd.read_parquet(data / "fragments.parquet")[["ik14", "frag_id", "mass", "atoms"]]
+    st = pd.read_parquet(data / "structures.parquet").set_index("ik14").smiles
+    a = a.merge(fr, on=["ik14", "frag_id"], how="inner")
+    a = a.drop_duplicates(["row", "frag_id"]).sort_values(["row", "peak_idx"], kind="stable")
+    a = a[a.ik14.isin(st.index)].reset_index(drop=True)
     rng = np.random.default_rng(seed)
+    cols = {c: a[c].to_numpy() for c in ("ik14", "adduct", "frag_id", "depth", "h_shift", "mass")}
+    inten, atoms = a.intensity.to_numpy(), a.atoms.to_numpy()
     spectra = []
-    for (ik, row), g in a.groupby(["ik14", "row"], sort=False):
-        if len(g) < 2 or ik not in st.index:
+    for row, idx in a.groupby("row", sort=False).indices.items():
+        if len(idx) < 2:
             continue
-        g = g.drop_duplicates("frag_id")  # one peak per fragment (keep the first)
-        if len(g) < 2:
-            continue
-        li = np.log(g.intensity.to_numpy())
-        idx = np.arange(len(g))
-        ii, jj = np.triu_indices(len(g), k=1)
+        li = np.log(inten[idx])
+        ii, jj = np.triu_indices(len(idx), k=1)
         diff = li[ii] - li[jj]
         keep = np.abs(diff) >= np.log(min_ratio)
         ii, jj, diff = ii[keep], jj[keep], diff[keep]
@@ -59,18 +60,19 @@ def load_easy(data: Path, min_ratio: float, max_pairs: int, seed: int, ce_of=Non
         if len(ii) > max_pairs:
             sel = rng.choice(len(ii), max_pairs, replace=False)
             ii, jj, diff = ii[sel], jj[sel], diff[sel]
+        ik = cols["ik14"][idx[0]]
         spectra.append(
             {
                 "ik14": ik,
                 "row": int(row),
-                "smiles": st.smiles[ik],
-                "adduct": g.adduct.iat[0],
+                "smiles": st[ik],
+                "adduct": cols["adduct"][idx[0]],
                 "ce": float(ce_of[row]) if ce_of is not None else -1.0,
-                "frag_id": g.frag_id.to_numpy()[idx],
-                "depth": g.depth.to_numpy(),
-                "h": g.h_shift.to_numpy(),
-                "mass": np.array([fr.mass[(ik, f)] for f in g.frag_id]),
-                "atoms": [fr.atoms[(ik, f)] for f in g.frag_id],
+                "frag_id": cols["frag_id"][idx],
+                "depth": cols["depth"][idx],
+                "h": cols["h_shift"][idx],
+                "mass": cols["mass"][idx],
+                "atoms": [np.asarray(x, dtype=int) for x in atoms[idx]],
                 "pairs": (ii, jj, diff.astype(np.float32)),
             }
         )
@@ -224,7 +226,7 @@ def main() -> None:
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            tot += float(loss) * int(pm.sum())
+            tot += loss.item() * int(pm.sum())
             n += int(pm.sum())
         sched.step()
         ev = evaluate(model, bva, device)
