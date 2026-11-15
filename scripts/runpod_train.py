@@ -2,6 +2,9 @@
 
     python scripts/runpod_train.py --probe                 # create, ssh, nvidia-smi, terminate
     python scripts/runpod_train.py --steps 30000 --out artifacts/models/gpu1
+    python scripts/runpod_train.py --script scripts/train_cleavage.py \
+        --upload artifacts/fragments_small --script-args "--epochs 30 --hidden 256" \
+        --out artifacts/models/cleavage_gpu1 --gpus "NVIDIA RTX A5000"
 
 Safety: the pod is terminated in a ``finally`` block and on SIGTERM/SIGINT, and the whole run
 (including upload) is capped by --max-hours. Nothing persists on RunPod afterwards: the pod has
@@ -175,6 +178,19 @@ def main() -> None:
         help='extra train_contrastive.py flags, e.g. "--n-hard 64 --lr 2e-4 --peak-dropout 0.1"',
     )
     ap.add_argument("--key", default=os.environ.get("CASMI_RUNPOD_KEY", "artifacts/runpod_key"))
+    ap.add_argument(
+        "--script",
+        default="scripts/train_contrastive.py",
+        help="training script; anything but train_contrastive.py is run as "
+        "`python SCRIPT --out OUT SCRIPT_ARGS` with --upload inputs instead of the default set",
+    )
+    ap.add_argument("--script-args", default="", help="flags for --script (non-contrastive)")
+    ap.add_argument(
+        "--upload",
+        nargs="*",
+        default=None,
+        help="files/dirs to upload instead of the contrastive training inputs",
+    )
     args = ap.parse_args()
 
     load_dotenv(".env")
@@ -226,7 +242,9 @@ def main() -> None:
         pod.ssh(f"mkdir -p {REMOTE}/artifacts/{{library,db,train}}")
         pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
         log("code uploaded")
-        pod.rsync(UPLOAD, f"{REMOTE}/", extra=["--relative"])
+        pod.rsync(
+            args.upload if args.upload is not None else UPLOAD, f"{REMOTE}/", extra=["--relative"]
+        )
         log(f"data uploaded ({time.time() - t0:.0f}s so far)")
 
         r = pod.ssh(
@@ -237,12 +255,18 @@ def main() -> None:
         log("remote env: " + r.stdout.strip().replace("\n", " | "))
 
         train_minutes = args.train_minutes or max(10, (pod.deadline - time.time()) / 60 - 20)
+        if args.script.endswith("train_contrastive.py"):
+            train_cmd = (
+                f"python scripts/train_contrastive.py "
+                f"--steps {args.steps} --workers {args.workers} --batch {args.batch} "
+                f"--eval-every {args.eval_every} --max-minutes {train_minutes:.0f} "
+                f"--out {args.out} {args.train_args}"
+            )
+        else:
+            train_cmd = f"python {args.script} --out {args.out} {args.script_args}"
         cmd = (
             # (cmd &) in a subshell: nothing keeps the ssh session's fds open, so ssh returns
-            f"cd {REMOTE} && (setsid nohup python scripts/train_contrastive.py "
-            f"--steps {args.steps} --workers {args.workers} --batch {args.batch} "
-            f"--eval-every {args.eval_every} --max-minutes {train_minutes:.0f} "
-            f"--out {args.out} {args.train_args} "
+            f"cd {REMOTE} && (setsid nohup {train_cmd} "
             "> train.log 2>&1 < /dev/null & echo $! > train.pid) "
             "&& echo started"
         )
@@ -280,7 +304,7 @@ def main() -> None:
             seen = len(body)
             if not running:
                 break
-            if any(ln.startswith('{"step"') for ln in new):
+            if any(ln.startswith(('{"step"', "epoch ")) for ln in new):
                 # pull every checkpoint as it appears: a lost pod then costs one eval interval
                 try:
                     pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
