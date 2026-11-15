@@ -14,6 +14,8 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
+import time
 from pathlib import Path
 
 COMP = "enveda-CASMI26-molecule-id-mass-spectra"
@@ -92,6 +94,12 @@ def main() -> None:
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
     ap.add_argument(
+        "--push-code",
+        action="store_true",
+        help="also version the casmi26-code dataset (needed whenever casmi/ changed; v8 of the"
+        " notebook ran stale code because this step was manual)",
+    )
+    ap.add_argument(
         "--models-dataset",
         action="store_true",
         help="ship models in the separate small dataset casmi26-models (fast to version)",
@@ -153,6 +161,21 @@ def main() -> None:
             indent=2,
         )
     )
+    if args.push_code:
+        subprocess.run(
+            ["kaggle", "datasets", "version", "-p", str(cd), "--dir-mode", "zip", "-m", "code"],
+            check=True,
+        )
+        for _ in range(60):
+            r = subprocess.run(
+                ["kaggle", "datasets", "status", f"{args.user}/casmi26-code"],
+                capture_output=True,
+                text=True,
+            )
+            if r.stdout.strip().startswith("ready"):
+                break
+            time.sleep(20)
+        print("code dataset:", r.stdout.strip()[:60], flush=True)
     # models dataset (optional, small): models/<name>/{model.pt, config.json} (+ fusion)
     sources = [f"{args.user}/{args.dataset}", f"{args.user}/casmi26-code", RDKIT_WHEEL_DS]
     if args.models_dataset:

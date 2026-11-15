@@ -5,7 +5,8 @@
 - **Git commit:** `f8ffa3c` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `bindewald/casmi26-artifacts` v4 (DB, library, `db/cid_meta.parquet`),
   `bindewald/casmi26-models` v2, `bindewald/casmi26-code` v5
-- **Kaggle notebook:** `bindewald/casmi26-inference` v8
+- **Kaggle notebook:** `bindewald/casmi26-inference` v9 (v8 errored: it ran the 14:22 code dataset,
+  which did not yet pass `w_spectral` through to the learned ranker)
 - **Config:** 005's `{"ranker": "learned", "model": "models/gpu3", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v3", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 30, "rerank_adducts": ["[M+H]+", "[M-H]-"]}` plus `"w_spectral": 1.0`
