@@ -519,3 +519,11 @@ when their spectra are in train. Rule from now on: under c2/c3 every feature der
 public spectrum" (dep_spectral, dep_mona, dep_massbank, dep_nist_ms) is masked for the held-out
 structures; prior features must be judged with that mask. The same caution applies to external
 spectral libraries: ingest them for class 1, but never let their *existence* flag score class 2.
+
+**Spectral flag re-evaluated with the leak fix (2026-11-15, `learned_masked_*.json`):** with the
+held-out structures' spectral-deposit flags masked under c2, gpu3 + prior 0.1: base 0.724 / 0.475
+(np_tune / nplib, unchanged, as expected), + spectral flag weight 1 **0.614 / 0.382** (−0.11 /
+−0.09). The flag now only lifts decoys, as it does for the hidden test's class-2 compounds. The
+masked simulation overstates the damage (it turns the flag off for every truth, whereas on the LB
+class-1 truths keep it and are mostly caught by the library anyway; LB −0.003), but the sign is
+settled: weight 0.

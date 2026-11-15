@@ -50,4 +50,5 @@ evaluation); the rerank's own effect is +0.01 / +0.03 (pod calibration, 005 page
 - **Validation leak.** The flag is set for 92–97 % of the np validation truths (DB base rate
   3 %): the c2 simulation removed their spectra but not the flag. The LB result (−0.003 vs 005) is
   the honest reading; see decisions.md 2026-11-15 (late). Evaluator now masks spectral-deposit
-  flags for held-out structures under c2/c3.
+  flags for held-out structures under c2/c3; with the mask the flag scores 0.614 / 0.382 vs
+  0.724 / 0.475 (np_tune / nplib) — a pure decoy lift.
