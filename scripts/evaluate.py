@@ -180,11 +180,15 @@ class Baseline:
 
     def prepare(self, ctx: Context) -> None:
         self.lib.set_mask(ctx.library)
-        ex = set()
-        if ctx.condition == "c3":
-            for k in ctx.extra["val_ik14"]:
-                ex.update(self.ranker.std_of.get(k, []))
+        ex, mask = set(), set()
+        for k in ctx.extra["val_ik14"]:
+            std = self.ranker.std_of.get(k, [])
+            if ctx.condition == "c3":
+                ex.update(std)
+            if ctx.condition not in ("c1", "c1s"):  # no public spectra -> no deposit flags
+                mask.update(std)
         self.ranker.exclude_std = ex
+        self.ranker.mask_spectral_std = mask
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]

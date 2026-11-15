@@ -63,6 +63,10 @@ def _ce_float(v) -> float:
     return float(a.mean()) if len(a) else -1.0
 
 
+# cid_meta columns that encode "a public spectral library deposited this structure"
+SPECTRAL_FLAGS = ("dep_spectral", "dep_mona", "dep_massbank", "dep_nist_ms")
+
+
 def aggregate(sim: np.ndarray, spectra, agg: str) -> np.ndarray:
     """Combine per-spectrum candidate similarities ``sim`` (S, C) into one score per candidate.
 
@@ -224,6 +228,12 @@ class LearnedRanker:
         if len(out) < cfg.n_out:
             win = base.db.query(m, ppm=cfg.ppm)
             win = win[~win.ik14.isin(used_std | base.exclude_std)]
+            if base.mask_spectral_std and SPECTRAL_FLAGS[0] in win:
+                # validation c2/c3: the held-out structure has "no public spectra" by construction
+                mk = win.ik14.isin(base.mask_spectral_std).to_numpy()
+                win = win.assign(
+                    **{c: np.where(mk, 0, win[c].to_numpy()) for c in SPECTRAL_FLAGS if c in win}
+                )
             if len(win):
                 s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
