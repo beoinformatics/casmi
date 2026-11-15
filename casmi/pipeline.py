@@ -60,6 +60,8 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
     fwd_model = cfg.pop("fwd_model", "")
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
+    rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
+    rerank_adducts = tuple(cfg.pop("rerank_adducts", ()))
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
@@ -80,6 +82,8 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
         fwd_weight=fwd_weight,
         frag_weight=frag_weight,
         rerank_top_k=rerank_top_k,
+        rerank_max_heavy=rerank_max_heavy,
+        rerank_adducts=rerank_adducts,
     )
     print(f"learned ranker: {model} ({mcfg.get('n_params', '?')} params), {lcfg}", flush=True)
     fwd = frag = None

@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from rdkit import Chem
 
 from casmi import chem
 from casmi.candidates.baseline import BaselineRanker, query_mass
@@ -43,6 +44,10 @@ class LearnedConfig:
     fwd_weight: float = 0.0
     frag_weight: float = 0.0
     rerank_max_spectra: int = 4
+    # regime gate: the forward model is applied only when the query's adducts are in
+    # rerank_adducts and the candidate has <= rerank_max_heavy heavy atoms (0 = no limit)
+    rerank_max_heavy: int = 0
+    rerank_adducts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -108,9 +113,23 @@ class LearnedRanker:
         k = cfg.rerank_max_spectra
         sp, pm, ad = spectra[:k], np.asarray(precursor_mz[:k], float), list(adducts[:k])
         ce = [_ce_float(v) for v in ces[:k]] if ces is not None else [-1.0] * len(sp)
+        if cfg.rerank_adducts:
+            keep = [i for i, a in enumerate(ad) if a in cfg.rerank_adducts]
+            if not keep:
+                return win
+            sp, pm, ad, ce = (
+                [sp[i] for i in keep],
+                pm[keep],
+                [ad[i] for i in keep],
+                [ce[i] for i in keep],
+            )
         top = win.nlargest(min(cfg.rerank_top_k, len(win)), "score")
         bonus = np.zeros(len(top))
         for i, smi in enumerate(top.smiles):
+            if cfg.rerank_max_heavy:
+                mol = Chem.MolFromSmiles(smi)
+                if mol is None or mol.GetNumAtoms() > cfg.rerank_max_heavy:
+                    continue
             if cfg.fwd_weight > 0 and self.fwd is not None:
                 v = self.fwd.score(smi, sp, pm, ad, ce)
                 bonus[i] += cfg.fwd_weight * (0.0 if np.isnan(v) else v)

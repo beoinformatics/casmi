@@ -211,6 +211,8 @@ class Learned(Baseline):
         )
 
         fwd_model = cfg.pop("fwd_model", "")
+        if "rerank_adducts" in cfg:
+            cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
         fwd = frag = None
         if lcfg.fwd_weight > 0 and fwd_model:
