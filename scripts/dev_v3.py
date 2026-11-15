@@ -1,0 +1,166 @@
+"""One-pod development run for the ≤ 30 heavy-atom regime (RunPod, jobs in parallel).
+
+    python scripts/runpod_train.py --script scripts/dev_v3.py --out artifacts/models/dev_v3 \
+        --upload artifacts/library/... artifacts/splits/... artifacts/packs \
+                 artifacts/fragments_small/row_ce.npy --keep
+
+Steps (everything under --out):
+  1. corpus: scripts/assign_fragments.py --max-heavy 30, [M±H], many workers
+  2. training: several model variants at once on the one GPU (small models)
+  3. ranking checks: every variant on the ≤ 30 pack, sharded over processes, merged
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VARIANTS = {  # name -> extra trainer flags
+    "v3": ["--hidden", "256", "--layers", "4"],
+    "v3_h512": ["--hidden", "512", "--layers", "4"],
+    "v3_noce": ["--hidden", "256", "--layers", "4", "--no-ce"],
+}
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def run(cmd: list[str], logf: Path) -> None:
+    log("+ " + " ".join(cmd))
+    with logf.open("w") as f:
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, text=True)
+    tail = logf.read_text().strip().split("\n")[-6:]
+    for ln in tail:
+        if "warning" not in ln.lower():
+            print("    " + ln[:200], flush=True)
+    if p.returncode:
+        raise SystemExit(f"{cmd[1]} failed with {p.returncode}")
+
+
+def run_parallel(jobs: list[tuple[list[str], Path]]) -> None:
+    procs = []
+    for cmd, logf in jobs:
+        log("+ " + " ".join(cmd))
+        f = logf.open("w")
+        procs.append((subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, text=True), f, cmd))
+    bad = []
+    for p, f, cmd in procs:
+        p.wait()
+        f.close()
+        if p.returncode:
+            bad.append(cmd[1:3])
+    if bad:
+        raise SystemExit(f"failed: {bad}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="artifacts/models/dev_v3")
+    ap.add_argument("--corpus", default="artifacts/fragments_small30")
+    ap.add_argument("--pack", default="artifacts/packs/small30.parquet")
+    ap.add_argument("--ce", default="artifacts/fragments_small/row_ce.npy")
+    ap.add_argument("--max-heavy", type=int, default=30)
+    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--variants", nargs="*", default=list(VARIANTS))
+    ap.add_argument("--assign-workers", type=int, default=16)
+    ap.add_argument("--check-shards", type=int, default=12)
+    ap.add_argument("--decoys", type=int, default=30)
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    py = sys.executable
+
+    if not (Path(args.corpus) / "structures.parquet").exists():
+        run(
+            [
+                py,
+                "scripts/assign_fragments.py",
+                "--max-heavy",
+                str(args.max_heavy),
+                "--adducts",
+                "[M+H]+",
+                "[M-H]-",
+                "--per-structure",
+                "6",
+                "--workers",
+                str(args.assign_workers),
+                "--out",
+                args.corpus,
+            ],
+            out / "assign.log",
+        )
+
+    jobs = []
+    for name in args.variants:
+        flags = [f for f in VARIANTS[name] if f != "--no-ce"]
+        ce = [] if "--no-ce" in VARIANTS[name] else ["--ce", args.ce]
+        cmd = [
+            py,
+            "scripts/train_cleavage.py",
+            "--data",
+            args.corpus,
+            "--epochs",
+            str(args.epochs),
+            *flags,
+            *ce,
+            "--out",
+            str(out / name),
+        ]
+        jobs.append((cmd, out / f"train_{name}.log"))
+    run_parallel(jobs)
+    for name in args.variants:
+        for ln in (out / f"train_{name}.log").read_text().strip().split("\n")[-3:]:
+            print(f"    {name}: {ln[:160]}", flush=True)
+
+    for name in args.variants:
+        shards = []
+        for i in range(args.check_shards):
+            o = out / f"rank_{name}_{i}.json"
+            shards.append(
+                (
+                    [
+                        py,
+                        "scripts/cleavage_rank_check.py",
+                        "--model",
+                        str(out / name),
+                        "--pack",
+                        args.pack,
+                        "--splits",
+                        "np_tune",
+                        "nplib_holdout",
+                        "e180_holdout",
+                        "--max-heavy",
+                        str(args.max_heavy),
+                        "--decoys",
+                        str(args.decoys),
+                        "--shard",
+                        f"{i}/{args.check_shards}",
+                        "--out",
+                        str(o),
+                    ],
+                    out / f"rank_{name}_{i}.log",
+                )
+            )
+        run_parallel(shards)
+        run(
+            [
+                py,
+                "scripts/cleavage_rank_check.py",
+                "--merge",
+                *[str(out / f"rank_{name}_{i}.json") for i in range(args.check_shards)],
+                "--out",
+                str(out / f"rank_check_{name}.json"),
+            ],
+            out / f"rank_check_{name}.log",
+        )
+        print(f"==== {name}", flush=True)
+        print((out / f"rank_check_{name}.log").read_text()[-2500:], flush=True)
+    print("done in dev_v3", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -186,6 +186,13 @@ def main() -> None:
     )
     ap.add_argument("--script-args", default="", help="flags for --script (non-contrastive)")
     ap.add_argument(
+        "--keep", action="store_true", help="do NOT terminate the pod at the end (reuse it later)"
+    )
+    ap.add_argument(
+        "--reuse-pod", default="", help="existing casmi-train pod id: skip creation and data upload"
+    )
+    ap.add_argument("--terminate-pod", default="", help="terminate this casmi-train pod and exit")
+    ap.add_argument(
         "--upload",
         nargs="*",
         default=None,
@@ -210,18 +217,34 @@ def main() -> None:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
+    if args.terminate_pod:
+        info = runpod.get_pod(args.terminate_pod)
+        if not info or info.get("name") != "casmi-train":
+            raise SystemExit(f"pod {args.terminate_pod} is not a casmi-train pod")
+        pod.id = args.terminate_pod
+        pod.terminate()
+        return
+
     t0 = time.time()
     try:
-        for attempt in range(3):  # some community hosts expose no public port: try another
-            pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
-            try:
-                pod.wait_ssh()
-                break
-            except NoDirectSSH as e:
-                log(f"{e}; terminating and trying another pod ({attempt + 1}/3)")
-                pod.terminate()
+        if args.reuse_pod:
+            info = runpod.get_pod(args.reuse_pod)
+            if not info or info.get("name") != "casmi-train":
+                raise RuntimeError(f"pod {args.reuse_pod} is not a casmi-train pod")
+            pod.id = args.reuse_pod
+            log(f"reusing pod {pod.id}")
+            pod.wait_ssh()
         else:
-            raise RuntimeError("no pod with a public ssh port after 3 attempts")
+            for attempt in range(3):  # some community hosts expose no public port: try another
+                pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
+                try:
+                    pod.wait_ssh()
+                    break
+                except NoDirectSSH as e:
+                    log(f"{e}; terminating and trying another pod ({attempt + 1}/3)")
+                    pod.terminate()
+            else:
+                raise RuntimeError("no pod with a public ssh port after 3 attempts")
         r = pod.ssh(
             "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; nproc; "
             "free -g | head -2; df -h /workspace | tail -1"
@@ -242,10 +265,10 @@ def main() -> None:
         pod.ssh(f"mkdir -p {REMOTE}/artifacts/{{library,db,train}}")
         pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
         log("code uploaded")
-        pod.rsync(
-            args.upload if args.upload is not None else UPLOAD, f"{REMOTE}/", extra=["--relative"]
-        )
-        log(f"data uploaded ({time.time() - t0:.0f}s so far)")
+        if not args.reuse_pod:
+            uploads = args.upload if args.upload is not None else UPLOAD
+            pod.rsync(uploads, f"{REMOTE}/", extra=["--relative"])
+            log(f"data uploaded ({time.time() - t0:.0f}s so far)")
 
         r = pod.ssh(
             f"cd {REMOTE} && pip install -q -e . python-dotenv 2>&1 | tail -3 && "
@@ -337,7 +360,13 @@ def main() -> None:
             raise
         sys.exit(1)
     finally:
-        pod.terminate()
+        if args.keep and pod.id:
+            log(
+                f"!!! pod {pod.id} KEPT RUNNING (--keep): reuse with --reuse-pod {pod.id}, "
+                f"terminate with --terminate-pod {pod.id}"
+            )
+        else:
+            pod.terminate()
 
 
 if __name__ == "__main__":

@@ -55,7 +55,15 @@ def main() -> None:
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--library", default="artifacts/library")
     ap.add_argument("--out", default="artifacts/eval/cleavage_rank_check.json")
+    ap.add_argument("--shard", default="", help="i/n: score only every n-th query starting at i")
+    ap.add_argument("--merge", nargs="*", default=None, help="merge shard JSONs into --out")
     args = ap.parse_args()
+    if args.merge is not None:
+        recs = []
+        for f in args.merge:
+            recs += json.loads(Path(f).read_text())["records"]
+        summarise(recs, args)
+        return
 
     t0 = time.time()
     fwd = ForwardScorer(args.model)
@@ -121,6 +129,9 @@ def main() -> None:
                     [-1.0] * len(sel),
                 )
             )
+    if args.shard:
+        i, n = (int(x) for x in args.shard.split("/"))
+        tasks = [tk for k, tk in enumerate(tasks) if k % n == i]
     print(f"{len(tasks)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     rng = np.random.default_rng(0)
@@ -170,6 +181,10 @@ def main() -> None:
         dt = (time.time() - t1) / max(1, len(qs))
         print(f"{split}: {len(qs)} queries, {dt:.2f} s/query", flush=True)
 
+    summarise(recs, args)
+
+
+def summarise(recs, args) -> None:
     df = pd.DataFrame(recs)
     out = []
     for split, d in df.groupby("split"):
@@ -192,7 +207,7 @@ def main() -> None:
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     payload = {"args": vars(args), "summary": out, "records": recs}
     Path(args.out).write_text(json.dumps(payload, indent=1, default=float))
-    print(f"-> {args.out} ({time.time() - t0:.0f}s)")
+    print(f"-> {args.out}")
 
 
 if __name__ == "__main__":
