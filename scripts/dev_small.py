@@ -41,6 +41,8 @@ def main() -> None:
     ap.add_argument("--decoys", type=int, default=30)
     ap.add_argument("--splits", nargs="*", default=["e180_holdout", "np_tune", "nplib_holdout"])
     ap.add_argument("--skip-train", action="store_true")
+    ap.add_argument("--ce", default="artifacts/fragments_small/row_ce.npy")
+    ap.add_argument("--pack", default="", help="query pack for the rank check (no library/DB)")
     ap.add_argument(
         "--ablation", action="store_true", help="also train/check a no-message-passing model"
     )
@@ -69,6 +71,7 @@ def main() -> None:
                     str(args.lr),
                     "--out",
                     str(out / name),
+                    *(["--ce", args.ce] if Path(args.ce).exists() else []),
                 ],
                 out / f"train_{name}.log",
             )
@@ -86,6 +89,7 @@ def main() -> None:
                 str(args.decoys),
                 "--out",
                 str(out / f"rank_check_{name}.json"),
+                *(["--pack", args.pack] if args.pack else []),
             ],
             out / f"rank_check_{name}.log",
         )

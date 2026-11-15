@@ -43,8 +43,10 @@ def main() -> None:
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--library", default="artifacts/library")
+    ap.add_argument("--ce", default="artifacts/fragments_small/row_ce.npy", help="per-row CE .npy")
     ap.add_argument("--out", default="artifacts/packs/small15.parquet")
     args = ap.parse_args()
+    row_ce = np.load(args.ce) if Path(args.ce).exists() else None
 
     t0 = time.time()
     lib = SpectralLibrary(args.library)
@@ -86,6 +88,7 @@ def main() -> None:
                 "n_heavy": m.GetNumAtoms(),
                 "adducts": [q.adducts[i] for i in sel],
                 "precursor_mz": q.precursor_mz[sel].tolist(),
+                "ce": [float(row_ce[r]) if row_ce is not None else -1.0 for r in q.rows[sel]],
                 "mz": [s[0].astype(np.float64).tolist() for s in spectra],
                 "intensity": [s[1].astype(np.float64).tolist() for s in spectra],
                 "in_window": true_smi is not None,

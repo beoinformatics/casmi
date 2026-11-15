@@ -56,11 +56,14 @@ class ForwardScorer:
         self._cache: dict[tuple[str, int], tuple[np.ndarray, np.ndarray] | None] = {}
 
     @torch.no_grad()
-    def predict(self, smiles: str, positive: bool, precursor_mz: float):
-        key = (smiles, int(positive))
+    def predict(self, smiles: str, positive: bool, precursor_mz: float, ce: float = -1.0):
+        key = (smiles, int(positive), round(float(ce), 1))
         if key not in self._cache:
             em = event_masses(smiles)
-            cond = np.array([float(positive), -1.0, float(np.log(precursor_mz))], np.float32)
+            cond = np.array(
+                [float(positive), ce / 100.0 if ce >= 0 else -1.0, float(np.log(precursor_mz))],
+                np.float32,
+            )
             tens = molecule_tensors(smiles, cond)
             if em is None or tens is None:
                 self._cache[key] = None
@@ -70,11 +73,12 @@ class ForwardScorer:
                 self._cache[key] = (p, em)
         return self._cache[key]
 
-    def score(self, smiles: str, spectra, precursor_mz, adducts) -> float:
+    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> float:
         vals = []
-        for (mz, it), pmz, add in zip(spectra, precursor_mz, adducts, strict=True):
+        ces = ces if ces is not None else [-1.0] * len(spectra)
+        for (mz, it), pmz, add, ce in zip(spectra, precursor_mz, adducts, ces, strict=True):
             pos = chem.parse_adduct(add).charge > 0
-            pred = self.predict(smiles, pos, float(pmz))
+            pred = self.predict(smiles, pos, float(pmz), float(ce))
             if pred is None:
                 continue
             p, em = pred
@@ -132,6 +136,7 @@ def main() -> None:
                 for m, i in zip(p.mz, p.intensity, strict=True)
             ][: args.max_spectra]
             k = len(spectra)
+            ces = list(p.ce[:k]) if hasattr(p, "ce") else [-1.0] * k
             tasks.append(
                 (
                     p.split,
@@ -142,6 +147,7 @@ def main() -> None:
                     spectra,
                     np.asarray(p.precursor_mz[:k], float),
                     list(p.adducts[:k]),
+                    ces,
                 )
             )
     else:
@@ -178,6 +184,7 @@ def main() -> None:
                     [lib.spectrum(r) for r in q.rows[sel]],
                     q.precursor_mz[sel],
                     [q.adducts[i] for i in sel],
+                    [-1.0] * len(sel),
                 )
             )
     print(f"{len(tasks)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
@@ -189,7 +196,7 @@ def main() -> None:
         if args.n and len(qs) > args.n:
             qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
         t1 = time.time()
-        for _, qid, n_iso, true_smi, dec, spectra, prec, add in qs:
+        for _, qid, n_iso, true_smi, dec, spectra, prec, add, ces in qs:
             if true_smi is None:
                 recs.append({"split": split, "qid": qid, "in_window": False})
                 continue
@@ -205,7 +212,7 @@ def main() -> None:
 
             cands = [true_smi, *dec]
             raw = {
-                "fwd_cos": np.array([fwd.score(s, spectra, prec, add) for s in cands], float),
+                "fwd_cos": np.array([fwd.score(s, spectra, prec, add, ces) for s in cands], float),
                 "frag_w": np.array(
                     [frag.score(s, spectra, prec, add)["share_w"] for s in cands], float
                 ),

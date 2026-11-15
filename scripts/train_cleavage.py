@@ -190,13 +190,17 @@ def main() -> None:
     ap.add_argument("--max-spectra", type=int, default=0)
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--ce", default="", help="train.parquet path to read collision energies")
+    ap.add_argument(
+        "--ce", default="", help="per-row collision energies: .npy array or train.parquet"
+    )
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     t0 = time.time()
     ce_of = None
-    if args.ce:
+    if args.ce.endswith(".npy"):
+        ce_of = np.load(args.ce)
+    elif args.ce:
         from casmi.candidates.learned import ce_instrument_columns
 
         ce_of, _ = ce_instrument_columns(args.ce)
