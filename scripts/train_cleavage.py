@@ -1,0 +1,250 @@
+"""Train the bond-cleavage forward model on single-cleavage events from the assignments.
+
+    python scripts/train_cleavage.py --data artifacts/fragments_small --epochs 10 \
+        --out artifacts/models/cleavage_small
+
+Easy regime: [f+H]/[f-H] ions, unambiguous assignments, depth 0 (intact) and depth-1 *bridge*
+cleavages (one bond; ring openings are left out and the distribution renormalised). Each spectrum
+becomes a target distribution over events (intact, bond k broken with side s charged) with
+probabilities = intensity shares. Loss: cross-entropy. Metrics on held-out structures: cosine
+between predicted and observed event distributions (the single-cleavage spectrum), top-1 event
+accuracy, and the share of observed intensity that lands on the model's top-5 events.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from casmi import chem  # noqa: E402
+from casmi.models.cleavage import (  # noqa: E402
+    N_COND,
+    CleavageConfig,
+    CleavageModel,
+    bond_table,
+    mol_graph,
+)
+
+
+def load_events(data: Path, ce_of=None):
+    a = pd.read_parquet(data / "assignments")
+    a = a[(a.depth <= 1) & (a.n_alt == 1) & (a.ion == 0) & (a.h_shift.abs() <= 2)]
+    fr = pd.read_parquet(data / "fragments.parquet")[["ik14", "frag_id", "atoms"]]
+    st = pd.read_parquet(data / "structures.parquet").set_index("ik14").smiles
+    a = a.merge(fr, on=["ik14", "frag_id"], how="inner")
+    a = a.drop_duplicates(["row", "frag_id"]).reset_index(drop=True)
+    tables: dict[str, tuple] = {}
+    spectra, n_ring_skipped = [], 0
+    ik_col, inten, atoms_col, depth_col = (
+        a.ik14.to_numpy(),
+        a.intensity.to_numpy(),
+        a.atoms.to_numpy(),
+        a.depth.to_numpy(),
+    )
+    add_col, prec_col = a.adduct.to_numpy(), a.precursor_mz.to_numpy()
+    for row, idx in a.groupby("row", sort=False).indices.items():
+        ik = ik_col[idx[0]]
+        if ik not in st.index:
+            continue
+        smi = st[ik]
+        if smi not in tables:
+            g = mol_graph(smi)
+            bt = bond_table(smi)
+            tables[smi] = (g, bt)
+        g, bt = tables[smi]
+        if g is None or bt is None:
+            continue
+        bonds, _bf, sides = bt
+        n = g[0].shape[0]
+        side_key = {}
+        for k, s in enumerate(sides):
+            if s is None:
+                continue
+            side_key[frozenset(s.tolist())] = (k, 0)
+            side_key[frozenset(set(range(n)) - set(s.tolist()))] = (k, 1)
+        events, weights = [], []
+        for i in idx:
+            if depth_col[i] == 0:
+                events.append(0)
+                weights.append(inten[i])
+                continue
+            key = frozenset(np.asarray(atoms_col[i], dtype=int).tolist())
+            if key in side_key:
+                k, s = side_key[key]
+                events.append(1 + 2 * k + s)
+                weights.append(inten[i])
+            else:
+                n_ring_skipped += 1
+        if len(events) < 2:
+            continue
+        w = np.asarray(weights, np.float32)
+        w /= w.sum()
+        tgt = np.zeros(1 + 2 * len(bonds), np.float32)
+        np.add.at(tgt, np.asarray(events), w)
+        pos = chem.parse_adduct(add_col[idx[0]]).charge > 0
+        ce = float(ce_of[row]) if ce_of is not None else -1.0
+        cond = np.array(
+            [float(pos), ce / 100.0 if ce >= 0 else -1.0, np.log(float(prec_col[idx[0]]))],
+            np.float32,
+        )
+        spectra.append({"ik14": ik, "smiles": smi, "target": tgt, "cond": cond})
+    print(f"ring-opening events skipped: {n_ring_skipped}", flush=True)
+    return spectra, tables
+
+
+class Batcher:
+    def __init__(self, spectra, tables, batch_size: int, seed: int = 0):
+        self.spectra, self.tables, self.bs = spectra, tables, batch_size
+        self.rng = np.random.default_rng(seed)
+
+    def batches(self, shuffle: bool):
+        order = self.rng.permutation(len(self.spectra)) if shuffle else np.arange(len(self.spectra))
+        for s in range(0, len(order), self.bs):
+            yield self.collate([self.spectra[i] for i in order[s : s + self.bs]])
+
+    def collate(self, items):
+        gs = [self.tables[it["smiles"]] for it in items]
+        n_max = max(g[0].shape[0] for g, _ in gs)
+        m_max = max(len(bt[0]) for _, bt in gs)
+        B = len(items)
+        F = gs[0][0][0].shape[1]
+        T = gs[0][0][1].shape[0]
+        x = np.zeros((B, n_max, F), np.float32)
+        adj = np.zeros((B, T, n_max, n_max), np.float32)
+        nm = np.zeros((B, n_max), np.float32)
+        bonds = np.zeros((B, m_max, 2), np.int64)
+        bm = np.zeros((B, m_max), np.float32)
+        bf = np.zeros((B, m_max, gs[0][1][1].shape[1]), np.float32)
+        cond = np.zeros((B, N_COND), np.float32)
+        tgt = np.zeros((B, 1 + 2 * m_max), np.float32)
+        for b, (it, ((gx, gadj), (bb, bfeat, _))) in enumerate(zip(items, gs, strict=True)):
+            n, m = gx.shape[0], len(bb)
+            x[b, :n], adj[b, :, :n, :n], nm[b, :n] = gx, gadj, 1
+            bonds[b, :m], bm[b, :m], bf[b, :m] = bb, 1, bfeat
+            cond[b] = it["cond"]
+            tgt[b, : 1 + 2 * m] = it["target"]
+        t = torch.from_numpy
+        return t(x), t(adj), t(nm), t(bonds), t(bm), t(bf), t(cond), t(tgt)
+
+
+def evaluate(model, batcher, device) -> dict[str, float]:
+    model.eval()
+    cos, top1, top5, n = 0.0, 0, 0.0, 0
+    with torch.no_grad():
+        for x, adj, nm, bonds, bm, bf, cond, tgt in batcher.batches(shuffle=False):
+            logp = model(*(t.to(device) for t in (x, adj, nm, bonds, bm, bf, cond))).cpu()
+            p = logp.exp()
+            p = torch.nan_to_num(p, nan=0.0)
+            cos += float(
+                ((p * tgt).sum(1) / (p.norm(dim=1) * tgt.norm(dim=1)).clamp(min=1e-9)).sum()
+            )
+            top1 += int((p.argmax(1) == tgt.argmax(1)).sum())
+            k = min(5, p.shape[1])
+            idx = p.topk(k, dim=1).indices
+            top5 += float(torch.gather(tgt, 1, idx).sum())
+            n += len(tgt)
+    return {
+        "cosine": cos / max(1, n),
+        "top1_event": top1 / max(1, n),
+        "top5_mass": top5 / max(1, n),
+        "n": n,
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default="artifacts/fragments_small")
+    ap.add_argument("--out", default="artifacts/models/cleavage_small")
+    ap.add_argument("--epochs", type=int, default=10)
+    ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--hidden", type=int, default=128)
+    ap.add_argument("--layers", type=int, default=4)
+    ap.add_argument("--max-spectra", type=int, default=0)
+    ap.add_argument("--holdout", type=float, default=0.1)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--ce", default="", help="train.parquet path to read collision energies")
+    args = ap.parse_args()
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.time()
+    ce_of = None
+    if args.ce:
+        from casmi.candidates.learned import ce_instrument_columns
+
+        ce_of, _ = ce_instrument_columns(args.ce)
+    spectra, tables = load_events(Path(args.data), ce_of)
+    rng = np.random.default_rng(args.seed)
+    if args.max_spectra and len(spectra) > args.max_spectra:
+        spectra = [spectra[i] for i in rng.choice(len(spectra), args.max_spectra, replace=False)]
+    iks = np.array(sorted({s["ik14"] for s in spectra}))
+    hold = set(rng.choice(iks, int(len(iks) * args.holdout), replace=False))
+    tr = [s for s in spectra if s["ik14"] not in hold]
+    va = [s for s in spectra if s["ik14"] in hold]
+    print(
+        f"{len(spectra)} spectra, {len(iks)} structures; train {len(tr)} / holdout {len(va)};"
+        f" loaded in {time.time() - t0:.0f}s; device {device}",
+        flush=True,
+    )
+    # trivial baseline: the mean target distribution position-wise says little; report the
+    # "uniform over events" cosine instead
+    cfg = CleavageConfig(hidden=args.hidden, layers=args.layers)
+    model = CleavageModel(cfg).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    btr, bva = Batcher(tr, tables, args.batch_size, args.seed), Batcher(va, tables, args.batch_size)
+    print("before training:", evaluate(model, bva, device), flush=True)
+    log = []
+    for ep in range(1, args.epochs + 1):
+        model.train()
+        t1, tot, n = time.time(), 0.0, 0
+        for x, adj, nm, bonds, bm, bf, cond, tgt in btr.batches(shuffle=True):
+            x, adj, nm, bonds, bm, bf, cond, tgt = (
+                t.to(device) for t in (x, adj, nm, bonds, bm, bf, cond, tgt)
+            )
+            logp = model(x, adj, nm, bonds, bm, bf, cond)
+            loss = -(tgt * torch.nan_to_num(logp, neginf=0.0)).sum(1).mean()
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            tot += loss.item() * len(tgt)
+            n += len(tgt)
+        sched.step()
+        ev = evaluate(model, bva, device)
+        rec = {"epoch": ep, "train_loss": tot / max(1, n), **ev, "s": time.time() - t1}
+        log.append(rec)
+        print(
+            f"epoch {ep}: loss {rec['train_loss']:.3f} | holdout cosine {ev['cosine']:.3f}"
+            f" top1 {ev['top1_event']:.3f} top5-mass {ev['top5_mass']:.3f} | {rec['s']:.0f}s",
+            flush=True,
+        )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), out / "model.pt")
+    (out / "config.json").write_text(
+        json.dumps(
+            {
+                "model": cfg.to_dict(),
+                "args": vars(args),
+                "n_params": sum(p.numel() for p in model.parameters()),
+                "final": log[-1] if log else None,
+            },
+            indent=1,
+        )
+    )
+    pd.DataFrame(log).to_json(out / "log.jsonl", orient="records", lines=True)
+    print(f"-> {out} ({time.time() - t0:.0f}s)")
+
+
+if __name__ == "__main__":
+    main()
