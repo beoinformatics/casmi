@@ -430,3 +430,14 @@ ranking, however: forward cosine MRR 0.500 / 0.324 (full 0.433 / 0.321), combo 0
 small to separate model variants; widen it (pack up to 30 heavy atoms, more splits) before
 drawing architecture conclusions. Spectrum-prediction quality and isomer discrimination are
 different objectives; the latter is what matters.
+
+**Cleavage model v3, ≤ 30 heavy-atom regime (2026-11-15, RunPod A40, `artifacts/models/dev_v3`):**
+corpus `fragments_small30`: 235,862 training structures (≤ 30 heavy atoms, [M±H]), 1.0M spectra,
+32M assigned peaks (20 min on 8 pod cores). Trained on 300k sampled spectra, 8 epochs (~3 min/epoch,
+3 variants sharing the GPU), hidden 256, ring-pair events, **collision-energy conditioned**
+(row_ce): holdout cosine **0.767**, top-1 event 0.507, top-5 intensity 0.766. Same without CE:
+0.722 / 0.456 / 0.738 → CE conditioning is worth +0.045 cosine. hidden-512 variant died (memory,
+three loaders at once). Ops lessons: pods are 9 vCPU / 50 GB; a 16-worker corpus build with large
+per-worker caches and three 32M-row loaders each took the pod down; rsync to network volumes needs
+`--no-owner/--no-group`. Isomer ranking checks on the 1,516-query ≤ 30 pack and the rerank
+calibration follow.
