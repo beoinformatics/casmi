@@ -9,7 +9,9 @@ the true formula in the ±10 ppm window (<= --decoys sampled). Each candidate ge
   fwd_cos   cosine between the model's predicted single-cleavage spectrum (event probabilities
             placed at the event masses, any H shift in ±2) and the observed spectrum
   frag_w    the static fragmenter's depth-weighted explained share (casmi.fragment), for reference
-and the true structure's rank under each is reported against random.
+  combo     fwd_cos + frag_w
+and the true structure's rank under each is reported against random. Every candidate's scores
+are kept in the JSON records (true structure first) for offline recombination.
 """
 
 from __future__ import annotations
@@ -168,14 +170,20 @@ def main() -> None:
                 "n_decoys": len(dec),
             }
 
-            def score_fn(name, s, spectra=spectra, prec=prec, add=add):
-                if name == "fwd_cos":
-                    return fwd.score(s, spectra, prec, add)
-                return frag.score(s, spectra, prec, add)["share_w"]
-
-            for name in ("fwd_cos", "frag_w"):
-                st = score_fn(name, true_smi)
-                others = np.array([score_fn(name, s) for s in dec], dtype=float)
+            cands = [true_smi, *dec]
+            raw = {
+                "fwd_cos": np.array([fwd.score(s, spectra, prec, add) for s in cands], float),
+                "frag_w": np.array(
+                    [frag.score(s, spectra, prec, add)["share_w"] for s in cands], float
+                ),
+            }
+            raw["combo"] = np.nan_to_num(raw["fwd_cos"]) + np.nan_to_num(raw["frag_w"])
+            rec["scores"] = {
+                k: [None if np.isnan(x) else float(x) for x in v] for k, v in raw.items()
+            }
+            for name, v in raw.items():
+                st = v[0]
+                others = v[1:]
                 others = others[~np.isnan(others)]
                 if np.isnan(st):
                     rec[f"{name}_rank"] = np.nan
@@ -200,7 +208,7 @@ def main() -> None:
             "isomers_median": float(dd.n_isomers.median()) if len(dd) else np.nan,
             "random_mrr": float((1 / (dd.n_decoys + 1)).mean()) if len(dd) else np.nan,
         }
-        for name in ("fwd_cos", "frag_w"):
+        for name in ("fwd_cos", "frag_w", "combo"):
             r = dd[f"{name}_rank"].dropna()
             rec[f"{name}_mrr"] = float((1 / r).mean()) if len(r) else np.nan
             rec[f"{name}_top1"] = float((r <= 1).mean()) if len(r) else np.nan
