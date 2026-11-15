@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-15
 - **Status:** pending
-- **Git commit:** COMMIT (branch `phase-3-baseline`)
+- **Git commit:** `f67e0c4` (branch `phase-3-baseline`)
 - **Kaggle datasets:**
   - `bindewald/casmi26-artifacts` v4 (DB, library, cid_meta; 5 MB models folder superseded)
   - `bindewald/casmi26-models` v2 (gpu1, gpu3, cleavage_v2, cleavage_v3; merged into
@@ -10,9 +10,9 @@
   - `bindewald/casmi26-code` v4
 - **Kaggle notebook:** `bindewald/casmi26-inference` v7
 - **Config:** `{"ranker": "learned", "model": "models/gpu3", "prior_weight": 0.1,
-  "fwd_model": "models/cleavage_v3", "fwd_weight": W_FWD, "frag_weight": W_FRAG,
-  "rerank_top_k": 30, "rerank_max_heavy": 30, "rerank_adducts": ["[M+H]+", "[M-H]-"]}` (weights
-  filled in after the np_tune calibration), DB `artifacts/db/candidates.parquet` (2.84M),
+  "fwd_model": "models/cleavage_v3", "fwd_weight": 0.15, "frag_weight": 0.1,
+  "rerank_top_k": 30, "rerank_max_heavy": 30, "rerank_adducts": ["[M+H]+", "[M-H]-"]}` (weights from the
+  np_tune / nplib calibration below), DB `artifacts/db/candidates.parquet` (2.84M),
   preprocessing `7cd4feccc2`, split `ba17375dc8`
 
 ## What changed vs 003 / 004
@@ -38,9 +38,12 @@
 
 ## Validation (MRR@25)
 
-| split / condition | baseline (gpu3, pw 0.1) | + rerank (light) | + rerank (heavy) |
-|---|---:|---:|---:|
-| np_tune c2 | 0.724 | | |
+100 queries per split, pod calibration (`artifacts/models/dev_v3/learned_calib_*.json`):
+
+| split / condition | baseline (gpu3, pw 0.1) | + rerank 0.15 / 0.1 (shipped) | + rerank 0.3 / 0.2 | frag 0.2 only |
+|---|---:|---:|---:|---:|
+| np_tune c2 | 0.738 | **0.747** | 0.748 | 0.736 |
+| nplib_holdout c2 | 0.524 | **0.556** | 0.552 | 0.545 |
 
 Small-molecule isomer ranking, v2 (≤ 15 heavy atoms, same formula, ≤ 30 decoys): forward cosine
 MRR 0.433 / 0.321 (np_tune / nplib), static share 0.390 / 0.311, combined 0.493 / 0.350, random

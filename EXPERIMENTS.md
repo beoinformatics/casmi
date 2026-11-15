@@ -453,3 +453,13 @@ static fragmenter on every split and the sum beats both; np_tune is now 88 queri
 so the ordering is no longer noise. e180 (drug-like, instrument match) is much easier than the
 natural-product splits. Ops: twelve 48-thread torch processes on the pod's 7.65-core quota ran
 1,000× slower than one (1,164 s/query); `OMP_NUM_THREADS=1` per process fixed it.
+
+**Forward-model rerank calibration (2026-11-15, pod, `artifacts/models/dev_v3/learned_calib_*.json`):**
+learned ranker gpu3, prior 0.1, ±10 ppm window, then `fwd_weight × fwd_cos + frag_weight ×
+frag_share_w` added to the top-30 rows, only for candidates ≤ 30 heavy atoms and [M±H] spectra.
+c2 MRR@25, 100 queries per split (np_tune / nplib_holdout): base **0.738 / 0.524**; fwd 0.15 +
+frag 0.1 **0.747 / 0.556**; fwd 0.3 + frag 0.2 0.748 / 0.552; frag 0.2 alone 0.736 / 0.545.
+The rerank helps on both decision splits (+0.01 np_tune, +0.03 nplib); the forward model adds
+over the static fragmenter (+0.011 nplib); the two weight scales are equivalent within noise, so
+005 ships the lighter 0.15 / 0.1 (best on nplib, the model decision split). Cost 1.3 s/query vs
+0.6 s/query baseline on one pod core.
