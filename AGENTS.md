@@ -78,6 +78,12 @@ Public LB 0.239 vs a median of 0.433 and a top of 0.549. **Milestone: reach the 
   hidden test's class-2 compounds are documented structures, so the documentation prior stays
   at weight ≥ 0.1 and gets richer (depositor flags, substance and synonym counts), and no change
   ships unless it holds on both splits. Report `c2h` (doc-poor) subsets separately.
+  **Leak rule (006, 15 Nov):** our validation structures come from public spectral libraries, so
+  any feature that encodes "has public spectra" (PubChem spectral-depositor flags, external-library
+  membership) identifies the held-out truth under c2/c3 (92–97 % of np truths carry the flag vs
+  3 % of the DB). The evaluator masks those flags for held-out structures; a +0.05 validation gain
+  from the unmasked flag was −0.003 on the LB. Such features belong to class-1 matching, never
+  to the class-2 prior.
 - **Instrument match and chemistry match pull apart.** Every timsTOF training spectrum is
   `enveda-180` (drug-like); all `enveda-np-examples` structures sit in the validation splits.
   "Upweight timsTOF" therefore means "upweight drug-like chemistry". Fine-tuning on `np_tune`
