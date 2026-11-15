@@ -5,6 +5,23 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-15 (late) — spectral-deposit flags leak class-1 membership into class-2 validation
+
+**Decision:** features derived from the existence of public spectra (PubChem depositor flags for
+MassBank/MoNA/GNPS/NIST, and later any external-library membership) are masked for the held-out
+structures under the c2/c3 simulations, and documentation-prior changes are judged only with that
+mask on. 006 shipped the unmasked flag on a +0.05 validation gain and lost 0.003 on the LB.
+
+**Why:** our validation structures come from public spectral libraries, so 92–97 % of the
+np-split truths carry the flag against a 3 % base rate; removing their spectra (c2) but not the
+flag makes the flag a label. The hidden test's class-2 compounds have no public spectra by
+definition.
+
+**Consequences:** the spectral flag stays at weight 0 for class 2; external libraries are
+ingested for class-1 matching (spectra, not flags). The PMID / COCONUT / substance / synonym
+terms are not spectra-derived and remain legitimate, but their sweep (EXPERIMENTS 2026-11-15)
+should be re-read with the knowledge that nplib's disagreement was the honest signal.
+
 ## 2026-11-15 · Course correction after 003: nplib decides, documentation becomes a feature
 
 **Evidence**

@@ -506,3 +506,16 @@ so 0.91 is the ceiling). Reading: the contrastive stage has almost no false nega
 rerank depth of 30 (≈ 98 % of the in-window truths); the loss is the ordering within the top 10
 (nplib R@1 0.37 vs R@10 0.82) — exactly the forward model's job — plus the 10 % of nplib
 structures outside the window (DB coverage / mass), which no ranker can recover.
+
+**Submission 006 (2026-11-15, notebook v10): public LB 0.240** (005 0.243 stays best). 005 +
+spectral-library depositor flag (weight 1) + peak-count weighted aggregation. Validation had
+promised +0.05 on all three splits; the LB moved −0.003. **Cause: a class-2 simulation leak.**
+The flag `dep_spectral` is true for 97 % / 92 % / 59 % of the np_tune / np_holdout / nplib
+validation truths (DB base rate 3 %), because the validation structures are taken from public
+spectral libraries. c2 removes their spectra from our library but leaves the flag, which then
+identifies the truth. In the hidden test a class-2 compound has *no* public spectra, so the flag
+is false for the truth and can only lift decoys; class-1 compounds are already caught by cosine
+when their spectra are in train. Rule from now on: under c2/c3 every feature derived from "has a
+public spectrum" (dep_spectral, dep_mona, dep_massbank, dep_nist_ms) is masked for the held-out
+structures; prior features must be judged with that mask. The same caution applies to external
+spectral libraries: ingest them for class 1, but never let their *existence* flag score class 2.
