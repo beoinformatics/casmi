@@ -75,6 +75,9 @@ class BaselineRanker:
         self.smiles_of = dict(zip(s.ik14, s.smiles, strict=True))
         self.std_of = structures.groupby("ik14").std_ik14.agg(list).to_dict()
         self.exclude_std: set[str] = set()
+        # validation: standard IK14s whose spectral-deposit flags must be masked (c2/c3 simulate
+        # 'no public spectra', so the flags that say 'has public spectra' would leak the label)
+        self.mask_spectral_std: set[str] = set()
 
     def rank(self, precursor_mz, adducts, spectra, modes) -> tuple[list[str], dict]:
         cfg = self.cfg
