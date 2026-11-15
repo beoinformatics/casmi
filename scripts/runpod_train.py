@@ -62,8 +62,23 @@ class Pod:
         self.id, self.ip, self.port = None, None, None
 
     # ---- lifecycle
-    def create(self, gpus: list[str], cloud: str, image: str, disk_gb: int) -> None:
+    def create(
+        self,
+        gpus: list[str],
+        cloud: str,
+        image: str,
+        disk_gb: int,
+        volume_id: str = "",
+        data_center: str = "",
+    ) -> None:
+        """``volume_id``: RunPod network volume mounted at /workspace (persistent; needs the
+        volume's data center and the secure cloud)."""
         pub = (self.key.with_suffix(".pub")).read_text().strip()
+        extra = {}
+        if volume_id:
+            extra = {"network_volume_id": volume_id, "volume_mount_path": "/workspace"}
+        if data_center:
+            extra["data_center_id"] = data_center
         for g in gpus:
             try:
                 pod = runpod.create_pod(
@@ -76,6 +91,7 @@ class Pod:
                     min_vcpu_count=8,
                     min_memory_in_gb=30,
                     env={"PUBLIC_KEY": pub, "JUPYTER_DISABLE_AUTH": "false"},
+                    **extra,
                 )
             except Exception as e:  # out of stock etc.
                 log(f"{g}: {str(e)[:200]}")
@@ -193,6 +209,12 @@ def main() -> None:
     )
     ap.add_argument("--terminate-pod", default="", help="terminate this casmi-train pod and exit")
     ap.add_argument(
+        "--volume-id",
+        default=os.environ.get("CASMI_RUNPOD_VOLUME", ""),
+        help="network volume id mounted at /workspace (persistent uploads; rsync then only syncs)",
+    )
+    ap.add_argument("--data-center", default="", help="data center id (required with a volume)")
+    ap.add_argument(
         "--upload",
         nargs="*",
         default=None,
@@ -236,7 +258,14 @@ def main() -> None:
             pod.wait_ssh()
         else:
             for attempt in range(3):  # some community hosts expose no public port: try another
-                pod.create(args.gpus.split(","), args.cloud, args.image, args.disk_gb)
+                pod.create(
+                    args.gpus.split(","),
+                    args.cloud,
+                    args.image,
+                    args.disk_gb,
+                    args.volume_id,
+                    args.data_center,
+                )
                 try:
                     pod.wait_ssh()
                     break
