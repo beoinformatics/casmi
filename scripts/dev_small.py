@@ -41,47 +41,54 @@ def main() -> None:
     ap.add_argument("--decoys", type=int, default=30)
     ap.add_argument("--splits", nargs="*", default=["e180_holdout", "np_tune", "nplib_holdout"])
     ap.add_argument("--skip-train", action="store_true")
+    ap.add_argument(
+        "--ablation", action="store_true", help="also train/check a no-message-passing model"
+    )
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     py = sys.executable
-    if not args.skip_train:
+    variants = [("cleavage", args.layers)]
+    if args.ablation:
+        variants.append(("cleavage_l0", 0))
+    for name, layers in variants:
+        if not args.skip_train:
+            run(
+                [
+                    py,
+                    "scripts/train_cleavage.py",
+                    "--data",
+                    args.data,
+                    "--epochs",
+                    str(args.epochs),
+                    "--hidden",
+                    str(args.hidden),
+                    "--layers",
+                    str(layers),
+                    "--lr",
+                    str(args.lr),
+                    "--out",
+                    str(out / name),
+                ],
+                out / f"train_{name}.log",
+            )
         run(
             [
                 py,
-                "scripts/train_cleavage.py",
-                "--data",
-                args.data,
-                "--epochs",
-                str(args.epochs),
-                "--hidden",
-                str(args.hidden),
-                "--layers",
-                str(args.layers),
-                "--lr",
-                str(args.lr),
+                "scripts/cleavage_rank_check.py",
+                "--model",
+                str(out / name),
+                "--splits",
+                *args.splits,
+                "--max-heavy",
+                str(args.max_heavy),
+                "--decoys",
+                str(args.decoys),
                 "--out",
-                str(out / "cleavage"),
+                str(out / f"rank_check_{name}.json"),
             ],
-            out / "train_cleavage.log",
+            out / f"rank_check_{name}.log",
         )
-    run(
-        [
-            py,
-            "scripts/cleavage_rank_check.py",
-            "--model",
-            str(out / "cleavage"),
-            "--splits",
-            *args.splits,
-            "--max-heavy",
-            str(args.max_heavy),
-            "--decoys",
-            str(args.decoys),
-            "--out",
-            str(out / "rank_check.json"),
-        ],
-        out / "rank_check.log",
-    )
     print("done in dev_small", flush=True)
 
 
