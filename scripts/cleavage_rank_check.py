@@ -37,9 +37,8 @@ from casmi.fragment import FragmentScorer  # noqa: E402
 from casmi.models.cleavage import (  # noqa: E402
     CleavageConfig,
     CleavageModel,
-    bond_table,
     event_masses,
-    mol_graph,
+    molecule_tensors,
 )
 
 EASY_ADDUCTS = ("[M+H]+", "[M-H]-")
@@ -58,25 +57,13 @@ class ForwardScorer:
     def predict(self, smiles: str, positive: bool, precursor_mz: float):
         key = (smiles, int(positive))
         if key not in self._cache:
-            g, bt, em = mol_graph(smiles), bond_table(smiles), event_masses(smiles)
-            if g is None or bt is None or em is None:
+            em = event_masses(smiles)
+            cond = np.array([float(positive), -1.0, float(np.log(precursor_mz))], np.float32)
+            tens = molecule_tensors(smiles, cond)
+            if em is None or tens is None:
                 self._cache[key] = None
             else:
-                x, adj = g
-                bonds, bf, _ = bt
-                cond = torch.tensor(
-                    [[float(positive), -1.0, float(np.log(precursor_mz))]], dtype=torch.float32
-                )
-                logp = self.model(
-                    torch.from_numpy(x)[None],
-                    torch.from_numpy(adj)[None],
-                    torch.ones(1, x.shape[0]),
-                    torch.from_numpy(bonds)[None],
-                    torch.ones(1, len(bonds)),
-                    torch.from_numpy(bf)[None],
-                    cond,
-                )
-                p = logp.exp()[0].numpy()
+                p = self.model(*tens).exp()[0].numpy()
                 p = np.where(np.isnan(em), 0.0, p)
                 self._cache[key] = (p, em)
         return self._cache[key]

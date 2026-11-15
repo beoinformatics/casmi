@@ -3,8 +3,8 @@
     python scripts/train_cleavage.py --data artifacts/fragments_small --epochs 10 \
         --out artifacts/models/cleavage_small
 
-Easy regime: [f+H]/[f-H] ions, unambiguous assignments, depth 0 (intact) and depth-1 *bridge*
-cleavages (one bond; ring openings are left out and the distribution renormalised). Each spectrum
+Easy regime: [f+H]/[f-H] ions, unambiguous assignments, depth 0 (intact) and depth-1 events:
+bridge cleavages (one bond) and ring openings (two bonds of one ring). Each spectrum
 becomes a target distribution over events (intact, bond k broken with side s charged) with
 probabilities = intensity shares. Loss: cross-entropy. Metrics on held-out structures: cosine
 between predicted and observed event distributions (the single-cleavage spectrum), top-1 event
@@ -27,10 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from casmi import chem  # noqa: E402
 from casmi.models.cleavage import (  # noqa: E402
+    N_BOND_FEAT,
     N_COND,
     CleavageConfig,
     CleavageModel,
     bond_table,
+    event_index,
     mol_graph,
 )
 
@@ -43,7 +45,7 @@ def load_events(data: Path, ce_of=None):
     a = a.merge(fr, on=["ik14", "frag_id"], how="inner")
     a = a.drop_duplicates(["row", "frag_id"]).reset_index(drop=True)
     tables: dict[str, tuple] = {}
-    spectra, n_ring_skipped = [], 0
+    spectra, n_skipped = [], 0
     ik_col, inten, atoms_col, depth_col = (
         a.ik14.to_numpy(),
         a.intensity.to_numpy(),
@@ -57,20 +59,11 @@ def load_events(data: Path, ce_of=None):
             continue
         smi = st[ik]
         if smi not in tables:
-            g = mol_graph(smi)
-            bt = bond_table(smi)
-            tables[smi] = (g, bt)
-        g, bt = tables[smi]
+            g, bt = mol_graph(smi), bond_table(smi)
+            tables[smi] = (g, bt, event_index(bt) if bt is not None else None)
+        g, bt, eidx = tables[smi]
         if g is None or bt is None:
             continue
-        bonds, _bf, sides = bt
-        n = g[0].shape[0]
-        side_key = {}
-        for k, s in enumerate(sides):
-            if s is None:
-                continue
-            side_key[frozenset(s.tolist())] = (k, 0)
-            side_key[frozenset(set(range(n)) - set(s.tolist()))] = (k, 1)
         events, weights = [], []
         for i in idx:
             if depth_col[i] == 0:
@@ -78,17 +71,16 @@ def load_events(data: Path, ce_of=None):
                 weights.append(inten[i])
                 continue
             key = frozenset(np.asarray(atoms_col[i], dtype=int).tolist())
-            if key in side_key:
-                k, s = side_key[key]
-                events.append(1 + 2 * k + s)
+            if key in eidx:
+                events.append(eidx[key])
                 weights.append(inten[i])
             else:
-                n_ring_skipped += 1
+                n_skipped += 1
         if len(events) < 2:
             continue
         w = np.asarray(weights, np.float32)
         w /= w.sum()
-        tgt = np.zeros(1 + 2 * len(bonds), np.float32)
+        tgt = np.zeros(1 + 2 * len(bt.bonds) + 2 * len(bt.pairs), np.float32)
         np.add.at(tgt, np.asarray(events), w)
         pos = chem.parse_adduct(add_col[idx[0]]).charge > 0
         ce = float(ce_of[row]) if ce_of is not None else -1.0
@@ -97,7 +89,10 @@ def load_events(data: Path, ce_of=None):
             np.float32,
         )
         spectra.append({"ik14": ik, "smiles": smi, "target": tgt, "cond": cond})
-    print(f"ring-opening events skipped: {n_ring_skipped}", flush=True)
+    print(
+        f"depth-1 fragments without an event (not a bridge cut / ring pair): {n_skipped}",
+        flush=True,
+    )
     return spectra, tables
 
 
@@ -113,8 +108,9 @@ class Batcher:
 
     def collate(self, items):
         gs = [self.tables[it["smiles"]] for it in items]
-        n_max = max(g[0].shape[0] for g, _ in gs)
-        m_max = max(len(bt[0]) for _, bt in gs)
+        n_max = max(g[0].shape[0] for g, _, _ in gs)
+        m_max = max(len(bt.bonds) for _, bt, _ in gs)
+        p_max = max(1, max(len(bt.pairs) for _, bt, _ in gs))
         B = len(items)
         F = gs[0][0][0].shape[1]
         T = gs[0][0][1].shape[0]
@@ -123,25 +119,47 @@ class Batcher:
         nm = np.zeros((B, n_max), np.float32)
         bonds = np.zeros((B, m_max, 2), np.int64)
         bm = np.zeros((B, m_max), np.float32)
-        bf = np.zeros((B, m_max, gs[0][1][1].shape[1]), np.float32)
+        bf = np.zeros((B, m_max, N_BOND_FEAT), np.float32)
+        pairs = np.zeros((B, p_max, 2), np.int64)
+        pm = np.zeros((B, p_max), np.float32)
+        ps = np.zeros((B, p_max, n_max), np.float32)
         cond = np.zeros((B, N_COND), np.float32)
-        tgt = np.zeros((B, 1 + 2 * m_max), np.float32)
-        for b, (it, ((gx, gadj), (bb, bfeat, _))) in enumerate(zip(items, gs, strict=True)):
-            n, m = gx.shape[0], len(bb)
+        tgt = np.zeros((B, 1 + 2 * m_max + 2 * p_max), np.float32)
+        for b, (it, ((gx, gadj), bt, _)) in enumerate(zip(items, gs, strict=True)):
+            n, m, p = gx.shape[0], len(bt.bonds), len(bt.pairs)
             x[b, :n], adj[b, :, :n, :n], nm[b, :n] = gx, gadj, 1
-            bonds[b, :m], bm[b, :m], bf[b, :m] = bb, 1, bfeat
+            bonds[b, :m], bm[b, :m], bf[b, :m] = bt.bonds, 1, bt.feats
+            if p:
+                pairs[b, :p], pm[b, :p] = bt.pairs, 1
+                for q, s in enumerate(bt.pair_sides):
+                    ps[b, q, s] = 1
             cond[b] = it["cond"]
-            tgt[b, : 1 + 2 * m] = it["target"]
+            t = it["target"]
+            tgt[b, 0] = t[0]
+            tgt[b, 1 : 1 + 2 * m] = t[1 : 1 + 2 * m]
+            tgt[b, 1 + 2 * m_max : 1 + 2 * m_max + 2 * p] = t[1 + 2 * m : 1 + 2 * m + 2 * p]
         t = torch.from_numpy
-        return t(x), t(adj), t(nm), t(bonds), t(bm), t(bf), t(cond), t(tgt)
+        return (
+            t(x),
+            t(adj),
+            t(nm),
+            t(bonds),
+            t(bm),
+            t(bf),
+            t(cond),
+            t(pairs),
+            t(pm),
+            t(ps),
+            t(tgt),
+        )
 
 
 def evaluate(model, batcher, device) -> dict[str, float]:
     model.eval()
     cos, top1, top5, n = 0.0, 0, 0.0, 0
     with torch.no_grad():
-        for x, adj, nm, bonds, bm, bf, cond, tgt in batcher.batches(shuffle=False):
-            logp = model(*(t.to(device) for t in (x, adj, nm, bonds, bm, bf, cond))).cpu()
+        for *inp, tgt in batcher.batches(shuffle=False):
+            logp = model(*(t.to(device) for t in inp)).cpu()
             p = logp.exp()
             p = torch.nan_to_num(p, nan=0.0)
             cos += float(
@@ -207,11 +225,10 @@ def main() -> None:
     for ep in range(1, args.epochs + 1):
         model.train()
         t1, tot, n = time.time(), 0.0, 0
-        for x, adj, nm, bonds, bm, bf, cond, tgt in btr.batches(shuffle=True):
-            x, adj, nm, bonds, bm, bf, cond, tgt = (
-                t.to(device) for t in (x, adj, nm, bonds, bm, bf, cond, tgt)
-            )
-            logp = model(x, adj, nm, bonds, bm, bf, cond)
+        for *inp, tgt in btr.batches(shuffle=True):
+            inp = [t.to(device) for t in inp]
+            tgt = tgt.to(device)
+            logp = model(*inp)
             loss = -(tgt * torch.nan_to_num(logp, neginf=0.0)).sum(1).mean()
             opt.zero_grad()
             loss.backward()
