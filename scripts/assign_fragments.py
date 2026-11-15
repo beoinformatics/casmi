@@ -160,7 +160,8 @@ def main() -> None:
     smi = pd.read_parquet(Path(args.library) / "structures.parquet").drop_duplicates("ik14")
     smiles_of = dict(zip(smi.ik14, smi.smiles, strict=True))
     _ROWS = rows
-    _SCORER = FragmentScorer(FragmentConfig(max_depth=args.max_depth))
+    # each forked worker holds its own cache: keep it small (structures are processed once)
+    _SCORER = FragmentScorer(FragmentConfig(max_depth=args.max_depth), cache_size=64)
 
     rng = np.random.default_rng(args.seed)
     if args.adducts:

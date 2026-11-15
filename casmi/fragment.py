@@ -154,9 +154,11 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
 
 
 class FragmentScorer:
-    def __init__(self, cfg: FragmentConfig = FragmentConfig()):
+    def __init__(self, cfg: FragmentConfig = FragmentConfig(), cache_size: int = 50_000):
+        """``cache_size``: fragment tables kept per scorer (~0.2 MB each for 30 heavy atoms);
+        use a small value in multi-process passes, where every worker holds its own cache."""
         self.cfg = cfg
-        self._frag = lru_cache(maxsize=50_000)(self._fragments_uncached)
+        self._frag = lru_cache(maxsize=cache_size)(self._fragments_uncached)
 
     def _fragments_uncached(self, smiles: str) -> Fragments | None:
         mol = Chem.MolFromSmiles(smiles)
