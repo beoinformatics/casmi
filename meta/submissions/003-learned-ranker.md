@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-15
 - **Status:** pending
-- **Git commit:** `<fill>` (branch `phase-3-baseline`)
+- **Git commit:** `d7be307` (branch `phase-3-baseline`)
 - **Kaggle datasets:**
   - `bindewald/casmi26-artifacts` v2 (library + literature DB + `db/fp_morgan2_2048.npy` +
     `models/gpu1`)
@@ -33,6 +33,7 @@ prior_weight 0.1 unless marked; baseline 002-equivalent in parentheses.
 
 | split | c1 | c1s | c2 | c2h | c3 | blend |
 |---|---:|---:|---:|---:|---:|---:|
+| **np_holdout (pw 0.1, as submitted)** | 0.869 (0.865) | 0.736 | 0.710 (0.718) | – | 0.023 (0.005) | **0.534** (0.530) |
 | np_holdout (pw 0.2) | 0.890 (0.865) | 0.784 | 0.763 (0.718) | – | | |
 | np_tune | | | 0.716 (0.698) | – | | |
 | nplib_holdout (pw 0.05) | | | 0.492 (0.195) | 0.477 (0.098) | | |
@@ -47,7 +48,11 @@ prior_weight 0.1 unless marked; baseline 002-equivalent in parentheses.
 
 ## Notes
 
-- Local stand-in test (40 molecules): `<fill s/molecule>`; every molecule is a cosine-1.0
+- On np_holdout the submitted config is **flat vs the baseline** (blend 0.534 vs 0.530): the
+  well-documented np_examples compounds are where the prior already works. The expected gain is in
+  the doc-poor / class-2 regime (nplib c2 0.49 vs 0.20), which the LB will arbitrate.
+
+- Local stand-in test (40 molecules): 0.11 s/molecule (0.14 with library hits disabled); every molecule is a cosine-1.0
   library hit there, so only format and runtime are checked.
 - The analog (spectral-neighbour) ranker is not in this submission; it becomes a fusion feature
   in Phase 5.
