@@ -317,3 +317,23 @@ them; the true formula explains 85 % of intensity vs 90 % for the best wrong one
 normalisation does not change the ranking. Not usable as a hard filter (would drop the truth in
 two thirds of windows). Keep as a cheap fusion feature (2.5 ms/formula) and for class-3 formula
 scoring; MS1 isotope patterns, which SIRIUS relies on, are not in the data.
+
+**gpu3 (2026-11-15, RTX 3090 secure, 31 min, ~$0.26):** `--n-hard 64 --lr 2e-4 --wd 0.05
+--dropout 0.2 --peak-dropout 0.1`, 40k × 256, e180_weight 0.5. Train loss 0.716, holdout loss 0.944,
+holdout top-1 vs 64 hard negatives 0.778 (gpu1 on the same 64-negative holdout: 0.740). Two earlier
+attempts lost their checkpoints to the poll exit-status bug in `runpod_train.py` (fixed 4628e4c).
+Evaluation (`artifacts/eval/learned_gpu3_*.json`), gpu1 at the same prior weight in parentheses:
+
+| split | pw | c1 | c1s | c2 | c2h | c3 | blend |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| np_holdout | 0.1 | 0.870 (0.869) | 0.729 (0.736) | 0.707 (0.710) | – | 0.026 (0.023) | 0.534 (0.534) |
+| nplib_holdout | 0.1 | 0.756 (0.754*) | 0.584 (0.570*) | 0.482 (0.476) | 0.450 (0.440) | 0.004 | 0.414 |
+| nplib_holdout | 0.05 | | | **0.498** (0.492) | **0.486** (0.477) | | |
+
+\* gpu1 c1/c1s at pw 0.2. Verdict: the 4× harder negatives and regularisation give a small,
+consistent gain on nplib (+0.006 c2, +0.010 c2h at both prior weights) and nothing on np_holdout;
+the +0.04 on the 64-negative holdout proxy mostly measures isomer separation the prior already
+handles. Within noise for 1,000 queries (SE ≈ 0.015), but the direction matches the LB-relevant
+regime. Lower prior weight is better on nplib for both models (0.05 > 0.1 > 0.2); 003 used 0.1.
+Also fixed: `evaluate.py --workers > 1` deadlocks once torch is loaded (forked OpenMP pool); it
+now falls back to one worker.
