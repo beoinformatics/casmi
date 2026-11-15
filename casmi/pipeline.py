@@ -52,15 +52,16 @@ def library_junk(meta: pd.DataFrame, junk_ppm: float = 100.0) -> np.ndarray:
 
 
 def build_ranker(art: Path, lib, db, st, cfg: dict):
-    """cfg keys ranker/model/prior_weight pick the ranker; the rest is BaselineConfig."""
+    """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig."""
     cfg = dict(cfg)
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
+    fusion = cfg.pop("fusion", "models/fusion")
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
         return base
-    if kind != "learned":
+    if kind not in ("learned", "fusion"):
         raise ValueError(f"unknown ranker {kind!r}")
     from casmi.candidates.learned import LearnedConfig, LearnedRanker, load_model
 
@@ -72,7 +73,15 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
         ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold, prior_weight=prior_weight
     )
     print(f"learned ranker: {model} ({mcfg.get('n_params', '?')} params), {lcfg}", flush=True)
-    return LearnedRanker(base, fp, net, lcfg)
+    learned = LearnedRanker(base, fp, net, lcfg)
+    if kind == "learned":
+        return learned
+    from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
+
+    fcfg = FusionConfig(ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold)
+    ranker = FusionRanker.load(FusionFeaturizer(learned, fcfg), str(art / fusion))
+    print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
+    return ranker
 
 
 def run(
@@ -86,7 +95,7 @@ def run(
     if isinstance(cfg, BaselineConfig):
         cfg = cfg.to_dict()
     cfg = dict(cfg or {})
-    if cfg.get("ranker", "baseline") == "learned" and db_path:
+    if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the default DB; ignoring --db")
         db_path = None
     t0 = time.time()
@@ -100,7 +109,7 @@ def run(
     print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/db'})", flush=True)
     st = pd.read_parquet(art / "library/structures.parquet")
     ranker = build_ranker(art, lib, db, st, cfg)
-    learned = ranker.__class__.__name__ == "LearnedRanker"
+    learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
     base_cfg = ranker.cfg
     print(f"loaded artifacts in {time.time() - t0:.0f}s", flush=True)
 

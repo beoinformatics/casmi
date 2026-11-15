@@ -212,6 +212,14 @@ class FusionRanker:
         self.fz, self.booster = featurizer, booster
         self.features = features or FEATURES
 
+    @property
+    def cfg(self) -> FusionConfig:  # the pipeline widens ppm through ranker.cfg
+        return self.fz.cfg
+
+    @cfg.setter
+    def cfg(self, value: FusionConfig) -> None:
+        self.fz.cfg = value
+
     @classmethod
     def load(cls, featurizer: FusionFeaturizer, path: str) -> FusionRanker:
         import lightgbm as lgb

@@ -95,6 +95,11 @@ def main() -> None:
         "db/candidates.parquet",
         "db/fp_morgan2_2048.npy",
         *[f"models/{m}/{f}" for m in args.models for f in ("model.pt", "config.json")],
+        *[
+            f
+            for f in ("db/cid_meta.parquet", "models/fusion/model.txt", "models/fusion/fusion.json")
+            if (art / f).exists()
+        ],
     ]
     for f in [] if args.skip_artifacts else art_files:
         link_or_copy(art / f, ds / f)
