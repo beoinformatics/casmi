@@ -478,3 +478,14 @@ gpu3 + prior 0.1 + forward-model rerank (cleavage GNN v3 0.15, static fragmenter
 Validation predicted +0.01 / +0.03 (np_tune / nplib c2, 100 queries each); the LB moved +0.004
 over 003 (gpu1) — same direction, smaller, consistent with the hidden test's class mix and larger
 molecules. The forward-model line is confirmed as a live lever; next is widening its regime.
+
+**Documentation prior: depositor flags and record counts (2026-11-15, local, `artifacts/eval/learned_prior_*.json`,
+`learned_q2_hold_*.json`):** gpu3, prior weight 0.1, c2, np_tune (125) / nplib_holdout (300) /
+np_holdout (125). Added terms are multiplied by the prior weight like COCONUT (weight 1) and
+log PMIDs (0.2). Base **0.724 / 0.475 / 0.707**. Spectral-library depositor flag (MassBank, MoNA,
+GNPS, NIST deposits; 3 % of the DB) at weight 1: **0.774 / 0.513 / 0.762** (+0.05 / +0.04 /
++0.055) — holds on all three splits, more than the GNN rerank (+0.01 / +0.03). Weight 2 on
+np_holdout 0.763 (no further gain). NP-database depositor flag +1: 0.785 / 0.488 (buys np_tune at
+nplib's expense). Spectral 3 + NP 1: 0.787 / 0.478. + log substance/synonym counts 0.2: 0.790 /
+0.453. Counts alone 0.3: 0.766 / 0.418. Verdict: ship the spectral depositor flag at weight 1
+only; the record counts and the NP flag reward fame beyond what the test rewards, as nplib shows.
