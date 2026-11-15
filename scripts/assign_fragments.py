@@ -1,0 +1,197 @@
+"""Assign peaks of training spectra to in-silico fragments of their known structure.
+
+    python scripts/assign_fragments.py --per-structure 6 --workers 6 --out artifacts/fragments
+
+Training data for the fragment-propensity GNN (pairwise peak-area ratios). Only structures of
+training rows (split 0, not junk) are used, so the validation splits stay clean. For every
+structure: enumerate fragments (casmi.fragment, depth 2), then for up to ``--per-structure``
+of its preprocessed library spectra assign every explainable peak to its simplest fragment.
+
+Output (parquet):
+  structures.parquet   ik14, smiles, n_heavy, n_fragments
+  fragments.parquet    ik14, frag_id, depth, mass, partner, atoms (list<int16>)   [referenced only]
+  assignments/*.parquet  ik14, row, peak_idx, mz, intensity, frag_id, depth, h_shift, adduct,
+                         mode, precursor_mz   (chunked; read the directory with pandas)
+"""
+
+from __future__ import annotations
+
+import argparse
+import multiprocessing as mp
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from casmi import chem
+from casmi.candidates.library import SpectralLibrary
+from casmi.formula import M_H, M_PROTON
+from casmi.fragment import FragmentConfig, FragmentScorer
+
+_LIB: SpectralLibrary | None = None
+_ROWS: pd.DataFrame | None = None
+_SCORER: FragmentScorer | None = None
+
+
+def _work(task: tuple[str, str, np.ndarray]):
+    ik14, smiles, rows = task
+    fs, lib = _SCORER, _LIB
+    fr = fs._frag(smiles)
+    if fr is None:
+        return None
+    cfg = fs.cfg
+    recs, used = [], set()
+    for r in rows:
+        mz, it = lib.spectrum(int(r))
+        p = float(_ROWS.precursor_mz.iat[r])
+        add = str(_ROWS.adduct.iat[r])
+        keep = mz < p - cfg.precursor_gap
+        # include the intact-molecule peak (depth 0) when present: it is the survival reference
+        intact = np.abs(mz - p) <= np.maximum(p * cfg.ppm * 1e-6, cfg.min_da)
+        keep |= intact
+        mz_k, it_k, pidx = mz[keep], it[keep], np.flatnonzero(keep)
+        if len(mz_k) < 2:
+            continue
+        d, which = fs.explain(smiles, mz_k, p, add)
+        ok = d >= 0
+        if ok.sum() < 2:
+            continue
+        sign = 1.0 if chem.parse_adduct(add).charge > 0 else -1.0
+        for i in np.flatnonzero(ok):
+            # net hydrogen shift relative to the [f+H]+ / [f-H]- ion of the fragment (ion type
+            # and H count are degenerate at 15 ppm: one H differs from a proton by 2 electrons)
+            h = int(np.rint((mz_k[i] - sign * M_PROTON - fr.masses[which[i]]) / M_H))
+            recs.append(
+                (
+                    ik14,
+                    int(r),
+                    int(pidx[i]),
+                    float(mz_k[i]),
+                    float(it_k[i]),
+                    int(which[i]),
+                    int(d[i]),
+                    h,
+                    add,
+                    str(_ROWS.ionization_mode.iat[r]),
+                    p,
+                )
+            )
+            used.add(int(which[i]))
+    if not recs:
+        return None
+    frags = [
+        (ik14, k, int(fr.depth[k]), float(fr.masses[k]), int(fr.partner[k]), sorted(fr.atoms[k]))
+        for k in sorted(used)
+    ]
+    return (ik14, smiles, fr.n_heavy, len(fr.masses)), frags, recs
+
+
+def main() -> None:
+    global _LIB, _ROWS, _SCORER
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--library", default="artifacts/library")
+    ap.add_argument("--split-dir", default="artifacts/splits")
+    ap.add_argument("--per-structure", type=int, default=6)
+    ap.add_argument("--limit", type=int, default=0, help="structures (0 = all)")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--max-depth", type=int, default=2)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", default="artifacts/fragments")
+    args = ap.parse_args()
+
+    t0 = time.time()
+    _LIB = SpectralLibrary(args.library)
+    meta = _LIB.meta
+    assign = pd.read_parquet(Path(args.split_dir) / "row_assign.parquet")
+    ok = (assign.split.to_numpy() == 0) & ~assign.junk.to_numpy()
+    rows = meta[["ik14", "adduct", "ionization_mode", "precursor_mz"]].copy()
+    smi = pd.read_parquet(Path(args.library) / "structures.parquet").drop_duplicates("ik14")
+    smiles_of = dict(zip(smi.ik14, smi.smiles, strict=True))
+    _ROWS = rows
+    _SCORER = FragmentScorer(FragmentConfig(max_depth=args.max_depth))
+
+    rng = np.random.default_rng(args.seed)
+    idx = np.flatnonzero(ok)
+    groups = pd.Series(idx).groupby(rows.ik14.to_numpy()[idx])
+    tasks = []
+    for ik, g in groups:
+        if ik not in smiles_of:
+            continue
+        g = g.to_numpy()
+        if len(g) > args.per_structure:
+            g = rng.choice(g, args.per_structure, replace=False)
+        tasks.append((ik, smiles_of[ik], np.sort(g)))
+    if args.limit:
+        tasks = [tasks[i] for i in sorted(rng.choice(len(tasks), args.limit, replace=False))]
+    print(
+        f"{len(tasks)} structures, {sum(len(t[2]) for t in tasks)} spectra;"
+        f" loaded in {time.time() - t0:.0f}s",
+        flush=True,
+    )
+
+    out = Path(args.out)
+    (out / "assignments").mkdir(parents=True, exist_ok=True)
+    cols = [
+        "ik14",
+        "row",
+        "peak_idx",
+        "mz",
+        "intensity",
+        "frag_id",
+        "depth",
+        "h_shift",
+        "adduct",
+        "mode",
+        "precursor_mz",
+    ]
+    structs, frags, recs = [], [], []
+    n_rec, n_spec, part = 0, set(), 0
+
+    def flush():
+        nonlocal recs, part
+        if recs:
+            pd.DataFrame(recs, columns=cols).to_parquet(
+                out / "assignments" / f"part-{part:03d}.parquet", index=False
+            )
+            part += 1
+            recs = []
+
+    t1, done = time.time(), 0
+    with mp.get_context("fork").Pool(args.workers) as pool:
+        for res in pool.imap_unordered(_work, tasks, chunksize=16):
+            done += 1
+            if res is not None:
+                s, f, r = res
+                structs.append(s)
+                frags.extend(f)
+                recs.extend(r)
+                n_rec += len(r)
+                n_spec.update(x[1] for x in r)
+                if len(recs) >= 2_000_000:
+                    flush()
+            if done % 5000 == 0:
+                el = time.time() - t1
+                eta = el / done * (len(tasks) - done)
+                print(
+                    f"  {done}/{len(tasks)} structures, {el:.0f}s, ETA {eta:.0f}s,"
+                    f" {n_rec} assignments",
+                    flush=True,
+                )
+
+    flush()
+    pd.DataFrame(structs, columns=["ik14", "smiles", "n_heavy", "n_fragments"]).to_parquet(
+        out / "structures.parquet", index=False
+    )
+    pd.DataFrame(
+        frags, columns=["ik14", "frag_id", "depth", "mass", "partner", "atoms"]
+    ).to_parquet(out / "fragments.parquet", index=False)
+    print(
+        f"{len(structs)} structures, {len(frags)} fragments, {n_rec} assigned peaks in"
+        f" {len(n_spec)} spectra ({n_rec / max(1, len(n_spec)):.1f} per spectrum) -> {out}"
+        f" ({time.time() - t0:.0f}s)"
+    )
+
+
+if __name__ == "__main__":
+    main()
