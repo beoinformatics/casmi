@@ -404,3 +404,10 @@ forward-model cosine MRR **0.375 / 0.287** (top-1 0.13 / 0.15); static depth-wei
 0.390 / 0.311 (top-1 0.20 / 0.18). Verdict: ~5× random, on par with but not above the static
 fragmenter; the two reward different things (proportions vs coverage) → test the combination,
 add the no-message-passing ablation, and bring in ring openings (v2, pod 2).
+
+**Cleavage model v2 (+ ring-opening pairs) on RunPod A40, 30 epochs, hidden 256 (2026-11-15,
+`artifacts/models/dev_small_v2`, ~$0.25):** holdout cosine 0.742 / top-5 0.83 in the larger event
+space (30–50 events per molecule vs 3–17 for v1). **Isomer ranking** (same 75 queries as v1):
+forward cosine MRR **0.439 / 0.297** (np_tune / nplib; v1 0.375 / 0.287; static share
+0.390 / 0.311; random 0.063 / 0.054). Ring openings carry a third of the single-step intensity and
+the model now uses them. Still unconditioned on collision energy (fed as unknown) → next.
