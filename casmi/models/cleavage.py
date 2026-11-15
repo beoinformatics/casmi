@@ -41,7 +41,7 @@ class CleavageConfig:
 
 def bond_table(smiles: str):
     """Per bond: (u, v), features, and the atom set on the u side after cutting (None for ring
-    bonds). Returns (bonds (m,2) int, feats (m, N_BOND_FEAT) float32, sides: list of arrays/None)."""
+    bonds). Returns (bonds (m,2), feats (m, N_BOND_FEAT), sides: list of arrays or None)."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
