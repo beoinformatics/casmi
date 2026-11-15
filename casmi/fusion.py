@@ -9,8 +9,9 @@ through the structure table), and each gets one feature row:
   document.  in_coconut, log_n_pmid, log_n_cids, coconut_np, dep_spectral, dep_np,
              log_n_sid, log_n_syn                                  (PubChem / COCONUT metadata)
   formula    formula_share, formula_rank                           (casmi.formula)
-  fragment   frag_share, frag_share_w, frag_n_frac                 (casmi.fragment; top-K by
-             model score + library hits only, NaN elsewhere)
+  fragment   frag_share, frag_share_w, frag_n_frac, frag_comp      (casmi.fragment; top-K by
+             model score + library hits only, NaN elsewhere; frag_comp = intensity share
+             in complementary peak pairs, the two halves of one cleavage)
   query      n_spectra, log_mass, positive
 
 A LightGBM ranker trained on validation queries (scripts/build_fusion_data.py, train_fusion.py)
@@ -62,6 +63,7 @@ FEATURES = [
     "frag_share",
     "frag_share_w",
     "frag_n_frac",
+    "frag_comp",
     "n_spectra",
     "log_mass",
     "positive",
@@ -184,17 +186,14 @@ class FusionFeaturizer:
         sel = np.zeros(n, dtype=bool)
         sel[np.argsort(-sim_mean, kind="stable")[: cfg.frag_top_k]] = True
         sel |= lib_cos > 0
-        fs = {k: np.full(n, np.nan) for k in ("share", "share_w", "n_frac")}
+        fs = {k: np.full(n, np.nan) for k in ("share", "share_w", "n_frac", "comp")}
         smiles = win.smiles.to_numpy()
         for i in np.flatnonzero(sel):
             r = self.fragment.score(smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq])
             for k in fs:
                 fs[k][i] = r[k]
-        feat["frag_share"], feat["frag_share_w"], feat["frag_n_frac"] = (
-            fs["share"],
-            fs["share_w"],
-            fs["n_frac"],
-        )
+        feat["frag_share"], feat["frag_share_w"] = fs["share"], fs["share_w"]
+        feat["frag_n_frac"], feat["frag_comp"] = fs["n_frac"], fs["comp"]
 
         # ---- query-level
         feat["n_spectra"] = np.full(n, float(len(spectra)))

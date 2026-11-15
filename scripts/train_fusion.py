@@ -64,10 +64,13 @@ def main() -> None:
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    feats = args.features or FEATURES
     t0 = time.time()
 
     df = pd.read_parquet(args.data)
+    feats = args.features or [f for f in FEATURES if f in df.columns]
+    missing = [f for f in FEATURES if f not in df.columns]
+    if missing:
+        print(f"features not in data (skipped): {missing}", flush=True)
     # keep only groups that contain the answer (lambdarank needs a relevant item)
     has = df.groupby(["condition", "qid"]).label.transform("max") > 0
     df = df[has].sort_values(["condition", "qid"], kind="stable").reset_index(drop=True)

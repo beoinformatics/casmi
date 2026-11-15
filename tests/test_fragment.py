@@ -20,8 +20,20 @@ def test_ring_opening_produces_fragments():
 def test_known_fragments_explained_and_fake_peak_not():
     fs = FragmentScorer()
     ferulic = "COc1cc(C=CC(=O)O)ccc1O"  # [M+H]+ 195.0652; -H2O 177.055; -H2O-CH3OH 145.028
-    d = fs.explain(ferulic, [177.055, 145.028, 160.1], 195.0652, "[M+H]+")
+    d, which = fs.explain(ferulic, [177.055, 145.028, 160.1], 195.0652, "[M+H]+")
     assert d[0] >= 0 and d[1] >= 0 and d[2] == -1
+    assert which[0] >= 0 and which[2] == -1
+
+
+def test_complementary_pair_detected():
+    fs = FragmentScorer()
+    # ethylbenzene-like toy: cleave the single bond between phenyl (C6H5, 77.039) and ethyl
+    # (C2H5, 29.039); both halves observed as [f+H]+ -> complementary
+    phenyl, ethyl = 77.0391 + 1.00728, 29.0391 + 1.00728
+    r = fs.score_spectrum("CCc1ccccc1", [phenyl, ethyl], [1.0, 1.0], 107.0855, "[M+H]+")
+    assert r["comp"] == 1.0
+    r2 = fs.score_spectrum("CCc1ccccc1", [phenyl, 60.0], [1.0, 1.0], 107.0855, "[M+H]+")
+    assert r2["comp"] == 0.0
 
 
 def test_isomers_get_different_scores():

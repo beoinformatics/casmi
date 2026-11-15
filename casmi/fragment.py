@@ -44,6 +44,8 @@ class FragmentConfig:
 class Fragments:
     masses: np.ndarray  # (K,) neutral monoisotopic mass of each fragment (own H count)
     depth: np.ndarray  # (K,) number of cleavage steps
+    partner: np.ndarray  # (K,) index of the complementary half of a depth-1 split, else -1
+    atoms: tuple[frozenset[int], ...]  # (K,) heavy-atom indices of each fragment
     n_heavy: int
 
 
@@ -94,6 +96,7 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
     )
     whole = frozenset(range(n))
     depth_of: dict[frozenset[int], int] = {whole: 0}
+    partner_of: dict[frozenset[int], frozenset[int]] = {}  # depth-1 halves of one split
     frontier = [whole]
     for d in range(1, cfg.max_depth + 1):
         new: list[frozenset[int]] = []
@@ -123,6 +126,9 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
                         if len(comps) > 1:
                             splits.append(comps)
             for comps in splits:
+                if d == 1 and len(comps) == 2:
+                    partner_of.setdefault(comps[0], comps[1])
+                    partner_of.setdefault(comps[1], comps[0])
                 for c in comps:
                     if len(c) >= 1 and c not in depth_of:
                         depth_of[c] = d
@@ -138,9 +144,13 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
             break
     _ = bond_index
     frags = list(depth_of)
+    index = {f: i for i, f in enumerate(frags)}
     masses = np.array([atom_mass[list(f)].sum() for f in frags])
     depth = np.array([depth_of[f] for f in frags], dtype=np.int64)
-    return Fragments(masses, depth, n)
+    partner = np.array(
+        [index.get(partner_of[f], -1) if f in partner_of else -1 for f in frags], dtype=np.int64
+    )
+    return Fragments(masses, depth, partner, tuple(frags), n)
 
 
 class FragmentScorer:
@@ -154,28 +164,38 @@ class FragmentScorer:
             return None
         return enumerate_fragments(mol, self.cfg)
 
-    def explain(self, smiles: str, mz, precursor_mz: float, adduct: str) -> np.ndarray:
-        """Per peak: cleavage depth of the simplest fragment explaining it, or -1."""
+    def explain(self, smiles: str, mz, precursor_mz: float, adduct: str, shallow=None):
+        """Per peak: (cleavage depth, fragment index) of the simplest fragment explaining it,
+        or (-1, -1). If ``shallow`` is a list, it receives per peak the set of depth <= 1
+        fragment indices that explain it (for complementary-pair detection)."""
         mz = np.asarray(mz, dtype=np.float64)
         best = np.full(len(mz), -1, dtype=np.int64)
+        which = np.full(len(mz), -1, dtype=np.int64)
+        if shallow is not None:
+            shallow.extend(set() for _ in range(len(mz)))
         fr = self._frag(smiles)
         if fr is None or len(mz) == 0:
-            return best
+            return best, which
         tol = np.maximum(mz * self.cfg.ppm * 1e-6, self.cfg.min_da)
         hs = np.arange(-self.cfg.h_shift, self.cfg.h_shift + 1) * M_H
         cand = (fr.masses[:, None] + hs[None, :]).ravel()  # (K*H,)
         cand_depth = np.repeat(fr.depth, len(hs))
+        cand_idx = np.repeat(np.arange(len(fr.masses)), len(hs))
         order = np.argsort(cand)
-        cand, cand_depth = cand[order], cand_depth[order]
+        cand, cand_depth, cand_idx = cand[order], cand_depth[order], cand_idx[order]
         for shift in _ion_shifts(adduct):
             r = mz - shift  # neutral fragment mass per peak
             lo = np.searchsorted(cand, r - tol, side="left")
             hi = np.searchsorted(cand, r + tol, side="right")
             for i in np.flatnonzero(hi > lo):
-                d = int(cand_depth[lo[i] : hi[i]].min())
+                sl = slice(lo[i], hi[i])
+                k = lo[i] + int(np.argmin(cand_depth[sl]))
+                d = int(cand_depth[k])
                 if best[i] < 0 or d < best[i]:
-                    best[i] = d
-        return best
+                    best[i], which[i] = d, int(cand_idx[k])
+                if shallow is not None:
+                    shallow[i].update(cand_idx[sl][cand_depth[sl] <= 1].tolist())
+        return best, which
 
     def score_spectrum(self, smiles: str, mz, intensity, precursor_mz: float, adduct: str):
         mz = np.asarray(mz, dtype=np.float64)
@@ -183,14 +203,29 @@ class FragmentScorer:
         keep = mz < precursor_mz - self.cfg.precursor_gap
         mz, it = mz[keep], it[keep]
         if len(mz) == 0 or it.sum() <= 0:
-            return {"share": np.nan, "share_w": np.nan, "n_frac": np.nan}
-        d = self.explain(smiles, mz, precursor_mz, adduct)
+            return {"share": np.nan, "share_w": np.nan, "n_frac": np.nan, "comp": np.nan}
+        shallow: list[set[int]] = []
+        d, _which = self.explain(smiles, mz, precursor_mz, adduct, shallow)
         ok = d >= 0
         w = np.where(ok, 1.0 / (1.0 + np.maximum(d, 0)), 0.0)
+        # complementary pairs: two explained peaks that are the two halves of one cleavage
+        comp = np.zeros(len(mz), dtype=bool)
+        fr = self._frag(smiles)
+        if fr is not None and ok.sum() >= 2:
+            idx = np.flatnonzero(ok)
+            partners = [{int(fr.partner[k]) for k in shallow[i]} - {-1} for i in idx]
+            for a, i in enumerate(idx):
+                if not partners[a]:
+                    continue
+                for b, j in enumerate(idx):
+                    if a != b and partners[a] & shallow[j]:
+                        comp[i] = True
+                        break
         return {
             "share": float(it[ok].sum() / it.sum()),
             "share_w": float((it * w).sum() / it.sum()),
             "n_frac": float(ok.mean()),
+            "comp": float(it[comp].sum() / it.sum()),
         }
 
     def score(self, smiles: str, spectra, precursor_mz, adducts) -> dict[str, float]:
@@ -200,7 +235,7 @@ class FragmentScorer:
             for (mz, it), p, a in zip(spectra, precursor_mz, adducts, strict=True)
         ]
         out = {}
-        for k in ("share", "share_w", "n_frac"):
+        for k in ("share", "share_w", "n_frac", "comp"):
             v = [x[k] for x in vals if not np.isnan(x[k])]
             out[k] = float(np.mean(v)) if v else np.nan
         return out
