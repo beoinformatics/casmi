@@ -104,6 +104,9 @@ class ForwardScorer:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="artifacts/models/cleavage_small")
+    ap.add_argument(
+        "--pack", default="", help="query pack (scripts/make_query_pack.py) instead of library + DB"
+    )
     ap.add_argument("--splits", nargs="*", default=["e180_holdout", "np_tune"])
     ap.add_argument("--max-heavy", type=int, default=15)
     ap.add_argument("--n", type=int, default=0)
@@ -117,56 +120,86 @@ def main() -> None:
     args = ap.parse_args()
 
     t0 = time.time()
-    lib = SpectralLibrary(args.library)
-    # queries from the library index alone (same row order as train.parquet, no 3 GB read)
-    st_lib = pd.read_parquet(Path(args.library) / "structures.parquet").drop_duplicates("ik14")
-    rows = lib.meta.assign(
-        normalized_smiles=lib.meta.ik14.map(dict(zip(st_lib.ik14, st_lib.smiles, strict=True)))
-    )
-    sd = Path(args.split_dir)
-    assign = pd.read_parquet(sd / "row_assign.parquet")
-    struct = pd.read_parquet(sd / "structures.parquet")
-    queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
-    db = CandidateDB(args.db, meta=None)
     fwd = ForwardScorer(args.model)
     frag = FragmentScorer()
-    print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
-
-    rng = np.random.default_rng(0)
-    recs = []
-    for split in args.splits:
-        qs = []
+    tasks = []  # (split, qid, n_isomers, true_smiles | None, decoys, spectra, prec, add)
+    if args.pack:
+        pack = pd.read_parquet(args.pack)
+        pack = pack[pack.split.isin(args.splits) & (pack.n_heavy <= args.max_heavy)]
+        for p in pack.itertuples(index=False):
+            spectra = [
+                (np.asarray(m, float), np.asarray(i, float))
+                for m, i in zip(p.mz, p.intensity, strict=True)
+            ][: args.max_spectra]
+            k = len(spectra)
+            tasks.append(
+                (
+                    p.split,
+                    p.qid,
+                    int(p.n_isomers),
+                    p.true_smiles_db if p.in_window else None,
+                    list(p.decoys),
+                    spectra,
+                    np.asarray(p.precursor_mz[:k], float),
+                    list(p.adducts[:k]),
+                )
+            )
+    else:
+        lib = SpectralLibrary(args.library)
+        # queries from the library index alone (same row order as train.parquet, no 3 GB read)
+        st_lib = pd.read_parquet(Path(args.library) / "structures.parquet")
+        st_lib = st_lib.drop_duplicates("ik14")
+        rows = lib.meta.assign(
+            normalized_smiles=lib.meta.ik14.map(dict(zip(st_lib.ik14, st_lib.smiles, strict=True)))
+        )
+        sd = Path(args.split_dir)
+        assign = pd.read_parquet(sd / "row_assign.parquet")
+        struct = pd.read_parquet(sd / "structures.parquet")
+        queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
+        db = CandidateDB(args.db, meta=None)
         for q in queries:
-            if q.split != split:
-                continue
             m = Chem.MolFromSmiles(q.smiles)
             easy = [i for i, a in enumerate(q.adducts) if a in EASY_ADDUCTS]
-            if m is not None and m.GetNumAtoms() <= args.max_heavy and easy:
-                qs.append((q, easy))
-        if args.n and len(qs) > args.n:
-            qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
-        t1 = time.time()
-        for q, easy in qs:
+            if m is None or m.GetNumAtoms() > args.max_heavy or not easy:
+                continue
             key = chem.inchikey14(q.smiles)
             true_f = chem.formula(q.smiles)
             win = db.query(query_mass(q.precursor_mz, q.adducts), ppm=args.ppm)
             iso = win[win.formula == true_f]
             is_true = np.array([chem.inchikey14(s) == key for s in iso.smiles])
-            if not is_true.any():
-                recs.append({"split": split, "qid": q.qid, "in_window": False})
+            sel = easy[: args.max_spectra]
+            tasks.append(
+                (
+                    q.split,
+                    q.qid,
+                    int(len(iso)),
+                    iso.smiles[is_true].iloc[0] if is_true.any() else None,
+                    iso.smiles[~is_true].tolist(),
+                    [lib.spectrum(r) for r in q.rows[sel]],
+                    q.precursor_mz[sel],
+                    [q.adducts[i] for i in sel],
+                )
+            )
+    print(f"{len(tasks)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
+
+    rng = np.random.default_rng(0)
+    recs = []
+    for split in args.splits:
+        qs = [tk for tk in tasks if tk[0] == split]
+        if args.n and len(qs) > args.n:
+            qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
+        t1 = time.time()
+        for _, qid, n_iso, true_smi, dec, spectra, prec, add in qs:
+            if true_smi is None:
+                recs.append({"split": split, "qid": qid, "in_window": False})
                 continue
-            true_smi = iso.smiles[is_true].iloc[0]
-            dec = iso.smiles[~is_true].tolist()
             if len(dec) > args.decoys:
                 dec = [dec[i] for i in rng.choice(len(dec), args.decoys, replace=False)]
-            sel = easy[: args.max_spectra]
-            spectra = [lib.spectrum(r) for r in q.rows[sel]]
-            prec, add = q.precursor_mz[sel], [q.adducts[i] for i in sel]
             rec = {
                 "split": split,
-                "qid": q.qid,
+                "qid": qid,
                 "in_window": True,
-                "n_isomers": int(len(iso)),
+                "n_isomers": n_iso,
                 "n_decoys": len(dec),
             }
 
