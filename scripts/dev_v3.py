@@ -85,6 +85,7 @@ def main() -> None:
     ap.add_argument("--max-spectra", type=int, default=300000, help="training spectra per variant")
     ap.add_argument("--calib-queries", type=int, default=200, help="queries per split in --calib")
     ap.add_argument("--skip-train", action="store_true", help="use existing <out>/<variant> models")
+    ap.add_argument("--skip-check", action="store_true", help="no ranking checks (calib only)")
     ap.add_argument("--variants", nargs="*", default=list(VARIANTS))
     ap.add_argument("--assign-workers", type=int, default=16)
     ap.add_argument("--check-shards", type=int, default=5)
@@ -193,7 +194,7 @@ def main() -> None:
             )
         calib_procs = start(jobs, args.calib_threads)
 
-    for name in args.variants:
+    for name in [] if args.skip_check else args.variants:
         shards = []
         for i in range(args.check_shards):
             o = out / f"rank_{name}_{i}.json"
