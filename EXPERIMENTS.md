@@ -441,3 +441,15 @@ three loaders at once). Ops lessons: pods are 9 vCPU / 50 GB; a 16-worker corpus
 per-worker caches and three 32M-row loaders each took the pod down; rsync to network volumes needs
 `--no-owner/--no-group`. Isomer ranking checks on the 1,516-query ≤ 30 pack and the rerank
 calibration follow.
+
+**Cleavage v3 isomer ranking on the ≤ 30 heavy-atom pack (2026-11-15, pod A40, 3 min once torch
+threads were pinned; `artifacts/models/dev_v3/rank_check_v3.json`):** same-formula candidates from
+the ±10 ppm window, ≤ 30 decoys, [M±H] spectra, ≤ 300 queries per split. MRR (top-1),
+e180_holdout / np_tune / nplib_holdout: random 0.051 / 0.053 / 0.068; forward cosine
+**0.863 (0.78) / 0.520 (0.35) / 0.438 (0.28)**; static share 0.802 (0.69) / 0.440 (0.27) /
+0.407 (0.24); forward + static **0.912 (0.85) / 0.559 (0.40) / 0.498 (0.36)**. n = 299 / 88 / 258
+queries with decoys (nplib: true structure in the window for 90 %). The forward model beats the
+static fragmenter on every split and the sum beats both; np_tune is now 88 queries instead of 15,
+so the ordering is no longer noise. e180 (drug-like, instrument match) is much easier than the
+natural-product splits. Ops: twelve 48-thread torch processes on the pod's 7.65-core quota ran
+1,000× slower than one (1,164 s/query); `OMP_NUM_THREADS=1` per process fixed it.
