@@ -463,3 +463,11 @@ The rerank helps on both decision splits (+0.01 np_tune, +0.03 nplib); the forwa
 over the static fragmenter (+0.011 nplib); the two weight scales are equivalent within noise, so
 005 ships the lighter 0.15 / 0.1 (best on nplib, the model decision split). Cost 1.3 s/query vs
 0.6 s/query baseline on one pod core.
+
+**v3_noce ranking check (same pack, 2026-11-15): invalid as a CE comparison.** Forward cosine MRR
+0.097 / 0.133 / 0.400 (e180 / np_tune / nplib) vs v3's 0.863 / 0.520 / 0.438. The check feeds
+the pack's real collision energies to a model trained with CE withheld (−1), which is out of
+distribution; nplib spectra mostly have no CE, which is why only that split looks normal. The CE
+question therefore rests on the holdout cosine alone (0.767 with CE vs 0.722 without); a fair
+ranking comparison needs the scorer run with CE withheld. Lesson for the pipeline: the forward
+model must see CE exactly as in training (eV / 100, −1 when unknown).
