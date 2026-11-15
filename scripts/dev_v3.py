@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+# Pods see the host's 96 cores but get a ~8-core quota; torch would start 48 threads per
+# process, and 12 such processes ran 1,000x slower than one (2026-11-15). One thread each.
+ENV = {**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 
 VARIANTS = {  # name -> extra trainer flags
     "v3": ["--hidden", "256", "--layers", "4"],
@@ -33,7 +38,7 @@ def log(msg: str) -> None:
 def run(cmd: list[str], logf: Path) -> None:
     log("+ " + " ".join(cmd))
     with logf.open("w") as f:
-        p = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, text=True)
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, text=True, env=ENV)
     tail = logf.read_text().strip().split("\n")[-6:]
     for ln in tail:
         if "warning" not in ln.lower():
@@ -42,12 +47,19 @@ def run(cmd: list[str], logf: Path) -> None:
         raise SystemExit(f"{cmd[1]} failed with {p.returncode}")
 
 
-def run_parallel(jobs: list[tuple[list[str], Path]]) -> None:
+def start(jobs: list[tuple[list[str], Path]], threads: int = 1) -> list:
     procs = []
+    env = {**ENV, "OMP_NUM_THREADS": str(threads), "MKL_NUM_THREADS": str(threads)}
     for cmd, logf in jobs:
         log("+ " + " ".join(cmd))
         f = logf.open("w")
-        procs.append((subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, text=True), f, cmd))
+        procs.append(
+            (subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, text=True, env=env), f, cmd)
+        )
+    return procs
+
+
+def wait(procs: list) -> None:
     bad = []
     for p, f, cmd in procs:
         p.wait()
@@ -56,6 +68,10 @@ def run_parallel(jobs: list[tuple[list[str], Path]]) -> None:
             bad.append(cmd[1:3])
     if bad:
         raise SystemExit(f"failed: {bad}")
+
+
+def run_parallel(jobs: list[tuple[list[str], Path]], threads: int = 1) -> None:
+    wait(start(jobs, threads))
 
 
 def main() -> None:
@@ -71,7 +87,9 @@ def main() -> None:
     ap.add_argument("--skip-train", action="store_true", help="use existing <out>/<variant> models")
     ap.add_argument("--variants", nargs="*", default=list(VARIANTS))
     ap.add_argument("--assign-workers", type=int, default=16)
-    ap.add_argument("--check-shards", type=int, default=12)
+    ap.add_argument("--check-shards", type=int, default=5)
+    ap.add_argument("--check-n", type=int, default=300, help="queries per split in the checks")
+    ap.add_argument("--calib-threads", type=int, default=2)
     ap.add_argument("--decoys", type=int, default=30)
     ap.add_argument(
         "--calib",
@@ -132,50 +150,8 @@ def main() -> None:
             for ln in (out / f"train_{name}.log").read_text().strip().split("\n")[-3:]:
                 print(f"    {name}: {ln[:160]}", flush=True)
 
-    for name in args.variants:
-        shards = []
-        for i in range(args.check_shards):
-            o = out / f"rank_{name}_{i}.json"
-            shards.append(
-                (
-                    [
-                        py,
-                        "scripts/cleavage_rank_check.py",
-                        "--model",
-                        str(out / name),
-                        "--pack",
-                        args.pack,
-                        "--splits",
-                        "np_tune",
-                        "nplib_holdout",
-                        "e180_holdout",
-                        "--max-heavy",
-                        str(args.max_heavy),
-                        "--decoys",
-                        str(args.decoys),
-                        "--shard",
-                        f"{i}/{args.check_shards}",
-                        "--out",
-                        str(o),
-                    ],
-                    out / f"rank_{name}_{i}.log",
-                )
-            )
-        run_parallel(shards)
-        run(
-            [
-                py,
-                "scripts/cleavage_rank_check.py",
-                "--merge",
-                *[str(out / f"rank_{name}_{i}.json") for i in range(args.check_shards)],
-                "--out",
-                str(out / f"rank_check_{name}.json"),
-            ],
-            out / f"rank_check_{name}.log",
-        )
-        print(f"==== {name}", flush=True)
-        print((out / f"rank_check_{name}.log").read_text()[-2500:], flush=True)
-    if args.calib:
+    calib_procs = []
+    if args.calib:  # alongside the ranking shards: 4 + 5 processes on the ~8-core quota
         fwd_model = args.calib_fwd_model or str(out / args.variants[0])
         base = {"model": "artifacts/models/gpu3", "prior_weight": 0.1}
         gate = {
@@ -215,7 +191,55 @@ def main() -> None:
                     out / f"calib_{name}.log",
                 )
             )
-        run_parallel(jobs)
+        calib_procs = start(jobs, args.calib_threads)
+
+    for name in args.variants:
+        shards = []
+        for i in range(args.check_shards):
+            o = out / f"rank_{name}_{i}.json"
+            shards.append(
+                (
+                    [
+                        py,
+                        "scripts/cleavage_rank_check.py",
+                        "--model",
+                        str(out / name),
+                        "--pack",
+                        args.pack,
+                        "--splits",
+                        "np_tune",
+                        "nplib_holdout",
+                        "e180_holdout",
+                        "--max-heavy",
+                        str(args.max_heavy),
+                        "--decoys",
+                        str(args.decoys),
+                        "--n",
+                        str(max(1, args.check_n // args.check_shards)),
+                        "--shard",
+                        f"{i}/{args.check_shards}",
+                        "--out",
+                        str(o),
+                    ],
+                    out / f"rank_{name}_{i}.log",
+                )
+            )
+        run_parallel(shards)
+        run(
+            [
+                py,
+                "scripts/cleavage_rank_check.py",
+                "--merge",
+                *[str(out / f"rank_{name}_{i}.json") for i in range(args.check_shards)],
+                "--out",
+                str(out / f"rank_check_{name}.json"),
+            ],
+            out / f"rank_check_{name}.log",
+        )
+        print(f"==== {name}", flush=True)
+        print((out / f"rank_check_{name}.log").read_text()[-2500:], flush=True)
+    if args.calib:
+        wait(calib_procs)
         for name in configs:
             txt = (out / f"calib_{name}.log").read_text()
             lines = [
