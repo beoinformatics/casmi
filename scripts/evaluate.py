@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -276,6 +277,11 @@ def run_predictions(predictor, queries, workers: int = 1) -> dict:
     library, DB and index are shared copy-on-write instead of being reloaded per worker."""
     global _PRED
     _PRED = predictor
+    if workers > 1 and "torch" in sys.modules:
+        # Forking after torch has started its OpenMP pool deadlocks the children (observed:
+        # a 2-worker learned-model run sat at 0 % CPU for an hour). Fall back to one worker.
+        print("torch is loaded: forked workers would deadlock, using --workers 1", flush=True)
+        workers = 1
     if workers <= 1:
         it = map(_predict_one, queries)
     else:
