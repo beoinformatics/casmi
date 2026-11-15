@@ -74,6 +74,10 @@ class ForwardScorer:
         return self._cache[key]
 
     def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> float:
+        """Mean over spectra of cos(sqrt predicted, sqrt observed) over *distinct* fragment
+        masses: event probabilities are summed per mass (10 mDa bins) first, so identical
+        fragments reached by different events count once, then each mass is matched to the best
+        observed peak within tolerance over H shifts -2..+2."""
         vals = []
         ces = ces if ces is not None else [-1.0] * len(spectra)
         for (mz, it), pmz, add, ce in zip(spectra, precursor_mz, adducts, ces, strict=True):
@@ -83,24 +87,32 @@ class ForwardScorer:
                 continue
             p, em = pred
             sign = 1.0 if pos else -1.0
-            # observed intensity matched to each event: best peak within tol over H shifts -2..2
-            obs = np.zeros(len(p))
+            hist: dict[int, float] = {}
+            for e in np.flatnonzero(p > 1e-4):
+                key = int(round(em[e] * 100))
+                hist[key] = hist.get(key, 0.0) + float(p[e])
+            if not hist:
+                vals.append(0.0)
+                continue
+            masses = np.array(list(hist), float) / 100.0
+            probs = np.array(list(hist.values()), float)
+            obs = np.zeros(len(masses))
             mz = np.asarray(mz)
             it = np.asarray(it)
-            for e in np.flatnonzero(p > 1e-4):
+            for i, m0 in enumerate(masses):
                 best = 0.0
                 for h in range(-2, 3):
-                    target = em[e] + sign * M_PROTON + h * M_H
+                    target = m0 + sign * M_PROTON + h * M_H
                     tol = max(target * self.ppm * 1e-6, self.min_da)
                     j = np.searchsorted(mz, target - tol)
                     k = np.searchsorted(mz, target + tol, side="right")
                     if k > j:
                         best = max(best, float(it[j:k].max()))
-                obs[e] = best
+                obs[i] = best
             if obs.sum() <= 0:
                 vals.append(0.0)
                 continue
-            a, b = np.sqrt(p), np.sqrt(obs / obs.sum())
+            a, b = np.sqrt(probs), np.sqrt(obs / obs.sum())
             vals.append(float((a * b).sum() / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)))
         return float(np.mean(vals)) if vals else np.nan
 
