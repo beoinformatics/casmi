@@ -281,3 +281,13 @@ says the hidden test is closer to the doc-poor one.
 Chosen for submission 003: **0.1** (model `models/gpu1`, literature DB). The prior should break
 near-ties, not override the model: the LB history says the hidden test behaves like the doc-poor
 regime.
+
+**Next-recipe prep (2026-11-15, no GPU run yet):** `train_contrastive.py` gained `--wd`, `--dropout`,
+`--e180-weight`, `--peak-dropout` (sampler augmentation: each peak dropped with prob p, base peak
+kept so max-normalisation is unchanged; off for holdout batches), and `runpod_train.py` passes
+`--train-args` through. CPU smoke test (`--tiny`, 64 hard negatives, peak dropout 0.1, dropout
+0.2, wd 0.05) runs. Finding: **every timsTOF spectrum in the training index is enveda-180**
+(817k of 2.04M; all 250 np-examples structures are in the validation splits), so "upweight
+timsTOF" and "downweight drug-like enveda-180" are the same knob (`e180_weight`, 0.5 in gpu1).
+Planned gpu3: `--n-hard 64 --lr 2e-4 --wd 0.05 --dropout 0.2 --peak-dropout 0.1`, 40k steps,
+16 workers, community cloud.

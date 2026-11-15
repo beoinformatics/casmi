@@ -23,6 +23,7 @@ class SamplerConfig:
     e180_weight: float = 0.5  # relative sampling weight of structures seen only in enveda-180
     holdout_frac: float = 0.01  # train structures held out for monitoring
     max_peaks: int = 64
+    peak_dropout: float = 0.0  # augmentation: drop each peak (never the base peak) with this prob
     seed: int = 0
 
     def to_dict(self) -> dict:
@@ -61,15 +62,19 @@ class ContrastiveSampler:
     def __len__(self) -> int:
         return len(self.train_s)
 
-    def _spectrum_batch(self, k: np.ndarray) -> dict:
+    def _spectrum_batch(self, k: np.ndarray, augment: bool = False) -> dict:
         """k: positions into self.rows."""
-        p = self.cfg.max_peaks
+        p, pd = self.cfg.max_peaks, self.cfg.peak_dropout
         b = len(k)
         peaks = np.zeros((b, p, 2), np.float32)
         mask = np.zeros((b, p), bool)
         r = self.rows[k]
         for i, row in enumerate(r):
             mz, it = self.lib.spectrum(row)
+            if augment and pd > 0 and len(mz) > 1:
+                keep = self.rng.random(len(mz)) >= pd
+                keep[np.argmax(it)] = True  # the base peak stays, so normalisation is unchanged
+                mz, it = mz[keep], it[keep]
             if len(mz) > p:
                 keep = np.sort(np.argpartition(-it, p - 1)[:p])
                 mz, it = mz[keep], it[keep]
@@ -115,7 +120,7 @@ class ContrastiveSampler:
             s = self.rng.choice(self.train_s, size=cfg.batch_size, replace=False, p=self.p_train)
         pick = self.start[s] + (self.rng.random(len(s)) * self.counts[s]).astype(np.int64)
         k = self.order[pick]
-        out = self._spectrum_batch(k)
+        out = self._spectrum_batch(k, augment=not holdout)
         pos = self.struct[k]
         neg = self._hard_negatives(pos)
         # fingerprints stay bit-packed (uint8) here; unpack on the training device

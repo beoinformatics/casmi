@@ -78,6 +78,10 @@ def main() -> None:
     ap.add_argument("--warmup", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--n-hard", type=int, default=16)
+    ap.add_argument("--wd", type=float, default=0.01, help="AdamW weight decay")
+    ap.add_argument("--dropout", type=float, default=0.1, help="encoder dropout")
+    ap.add_argument("--e180-weight", type=float, default=0.5, help="enveda-180-only structures")
+    ap.add_argument("--peak-dropout", type=float, default=0.0, help="peak dropout augmentation")
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--tiny", action="store_true", help="small model for CPU smoke tests")
     ap.add_argument("--seed", type=int, default=0)
@@ -88,11 +92,25 @@ def main() -> None:
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     enc = (
-        EncoderConfig(d_model=64, n_layers=2, n_heads=4, d_ff=128, mol_hidden=256, d_emb=64)
+        EncoderConfig(
+            d_model=64,
+            n_layers=2,
+            n_heads=4,
+            d_ff=128,
+            mol_hidden=256,
+            d_emb=64,
+            dropout=args.dropout,
+        )
         if args.tiny
-        else EncoderConfig()
+        else EncoderConfig(dropout=args.dropout)
     )
-    scfg = SamplerConfig(batch_size=args.batch, n_hard=args.n_hard, seed=args.seed)
+    scfg = SamplerConfig(
+        batch_size=args.batch,
+        n_hard=args.n_hard,
+        e180_weight=args.e180_weight,
+        peak_dropout=args.peak_dropout,
+        seed=args.seed,
+    )
     t0 = time.time()
     lib = SpectralLibrary(args.library)
     fp = np.load(args.fp, mmap_mode="r")
@@ -105,7 +123,7 @@ def main() -> None:
 
     model = ContrastiveModel(enc).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt,
         lambda s: (

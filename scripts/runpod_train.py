@@ -160,6 +160,11 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--out", default="artifacts/models/gpu1")
+    ap.add_argument(
+        "--train-args",
+        default="",
+        help='extra train_contrastive.py flags, e.g. "--n-hard 64 --lr 2e-4 --peak-dropout 0.1"',
+    )
     ap.add_argument("--key", default=os.environ.get("CASMI_RUNPOD_KEY", "artifacts/runpod_key"))
     args = ap.parse_args()
 
@@ -220,7 +225,8 @@ def main() -> None:
             f"cd {REMOTE} && (setsid nohup python scripts/train_contrastive.py "
             f"--steps {args.steps} --workers {args.workers} --batch {args.batch} "
             f"--eval-every {args.eval_every} --max-minutes {train_minutes:.0f} "
-            f"--out {args.out} > train.log 2>&1 < /dev/null & echo $! > train.pid) "
+            f"--out {args.out} {args.train_args} "
+            "> train.log 2>&1 < /dev/null & echo $! > train.pid) "
             "&& echo started"
         )
         pod.ssh(cmd)
