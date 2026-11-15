@@ -411,3 +411,14 @@ space (30–50 events per molecule vs 3–17 for v1). **Isomer ranking** (same 7
 forward cosine MRR **0.439 / 0.297** (np_tune / nplib; v1 0.375 / 0.287; static share
 0.390 / 0.311; random 0.063 / 0.054). Ring openings carry a third of the single-step intensity and
 the model now uses them. Still unconditioned on collision energy (fed as unknown) → next.
+
+**Cleavage v2 re-run + combined score (2026-11-15, pod 3, `artifacts/models/dev_small_v2b`):**
+isomer ranking MRR (top-1), np_tune / nplib: random 0.063 / 0.054; static share 0.390 (0.20) /
+0.311 (0.18); forward cosine **0.433 (0.27) / 0.321 (0.20)**; forward + static
+**0.493 (0.33) / 0.350 (0.23)**. The forward model alone now beats the static fragmenter on both
+splits and the combination beats both (complementary: proportions + expected-but-absent peaks vs
+coverage). Physics note recorded in the design: a cleavage yields one charged fragment and one
+invisible neutral; both halves appear only as a population effect, and the side head's
+probability is what lets an expected-neutral half be absent at no cost. Next: CE conditioning
+(fed as unknown so far), per-mass aggregation in the scorer (done, not yet measured), paired
+charge-split term, no-message-passing ablation (running).
