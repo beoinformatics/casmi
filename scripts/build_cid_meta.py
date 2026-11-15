@@ -92,12 +92,29 @@ def stage_flags(args) -> None:
     print(f"{len(flags)} flagged IK14 -> {out}", flush=True)
 
 
-def read_counts(path: Path) -> pd.Series | None:
-    """cid \\t count TSV (from ``zcat X.gz | cut -f1 | uniq -c``) -> Series indexed by cid."""
+def read_counts(path: Path, cids: np.ndarray) -> pd.Series | None:
+    """cid \\t count TSV (from ``zcat X.gz | cut -f1 | uniq -c``), streamed and filtered to
+    ``cids`` -> Series indexed by cid. (125M rows: reading it whole with pandas runs out of RAM.)"""
     if not path.exists():
         print(f"missing {path}", flush=True)
         return None
-    df = pd.read_csv(path, sep="\t", header=None, names=["cid", "n"], dtype=np.int64)
+    from pyarrow import csv
+
+    want = pa.array(np.unique(cids))
+    reader = csv.open_csv(
+        str(path),
+        read_options=csv.ReadOptions(column_names=["cid", "n"], block_size=1 << 24),
+        parse_options=csv.ParseOptions(delimiter="\t"),
+        convert_options=csv.ConvertOptions(column_types={"cid": pa.int64(), "n": pa.int64()}),
+    )
+    parts = []
+    for batch in reader:
+        t = pa.Table.from_batches([batch])
+        t = t.filter(pc_.is_in(t["cid"], value_set=want))
+        if t.num_rows:
+            parts.append(t)
+    df = pa.concat_tables(parts).to_pandas()
+    print(f"{path.name}: {len(df)} of {len(want)} DB cids have counts", flush=True)
     return df.set_index("cid").n
 
 
@@ -111,7 +128,7 @@ def stage_join(args) -> None:
     meta["dep_np"] = meta[[f"dep_{s}" for s in NP if f"dep_{s}" in meta]].any(axis=1)
     counts = Path(args.counts)
     for col, fn in (("n_sid", "cid_nsid.tsv"), ("n_syn", "cid_nsyn.tsv")):
-        s = read_counts(counts / fn)
+        s = read_counts(counts / fn, meta.cid.to_numpy())
         meta[col] = meta.cid.map(s).fillna(0).astype(np.int32) if s is not None else np.int32(0)
     meta = meta.drop(columns="cid")
     meta.to_parquet(args.out, index=False)
