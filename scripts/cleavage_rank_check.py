@@ -28,7 +28,7 @@ from rdkit import Chem
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evaluate import build_queries  # noqa: E402
 
-from casmi import chem, splits  # noqa: E402
+from casmi import chem  # noqa: E402
 from casmi.candidates.baseline import query_mass  # noqa: E402
 from casmi.candidates.db import CandidateDB  # noqa: E402
 from casmi.candidates.library import SpectralLibrary  # noqa: E402
@@ -121,8 +121,6 @@ def main() -> None:
     ap.add_argument("--decoys", type=int, default=30)
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--max-spectra", type=int, default=4)
-    ap.add_argument("--train", default="data/raw/train.parquet")
-    ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--library", default="artifacts/library")
@@ -130,12 +128,16 @@ def main() -> None:
     args = ap.parse_args()
 
     t0 = time.time()
-    rows = splits.load_rows(args.train, args.ik14)
+    lib = SpectralLibrary(args.library)
+    # queries from the library index alone (same row order as train.parquet, no 3 GB read)
+    st_lib = pd.read_parquet(Path(args.library) / "structures.parquet").drop_duplicates("ik14")
+    rows = lib.meta.assign(
+        normalized_smiles=lib.meta.ik14.map(dict(zip(st_lib.ik14, st_lib.smiles, strict=True)))
+    )
     sd = Path(args.split_dir)
     assign = pd.read_parquet(sd / "row_assign.parquet")
     struct = pd.read_parquet(sd / "structures.parquet")
     queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
-    lib = SpectralLibrary(args.library)
     db = CandidateDB(args.db, meta=None)
     fwd = ForwardScorer(args.model)
     frag = FragmentScorer()
