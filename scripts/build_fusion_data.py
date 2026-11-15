@@ -1,0 +1,109 @@
+"""Feature rows for the fusion reranker from validation queries.
+
+    python scripts/build_fusion_data.py --splits np_tune e180_holdout --conditions c1 c1s c2 \
+        --model artifacts/models/gpu3 --out artifacts/fusion/train.parquet
+
+For every (condition, query) the library mask and DB exclusions are set exactly as in
+scripts/evaluate.py, FusionFeaturizer.candidates() is called, and each candidate row gets
+label = 1 if its standard IK14 belongs to the answer structure. Queries whose answer is not among
+the candidates are kept (they only add negatives; use --drop-unanswerable to skip them).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evaluate import Learned, build_context, build_queries  # noqa: E402
+
+from casmi import splits  # noqa: E402
+from casmi.fusion import FusionConfig, FusionFeaturizer  # noqa: E402
+
+PROGRESS_EVERY = 100
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--splits", nargs="*", default=["np_tune", "e180_holdout"])
+    ap.add_argument("--conditions", nargs="*", default=["c1", "c1s", "c2"])
+    ap.add_argument("--n", type=int, default=0, help="queries per split (0 = all)")
+    ap.add_argument("--model", default="artifacts/models/gpu3")
+    ap.add_argument("--frag-top-k", type=int, default=20)
+    ap.add_argument("--drop-unanswerable", action="store_true")
+    ap.add_argument("--train", default="data/raw/train.parquet")
+    ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
+    ap.add_argument("--split-dir", default="artifacts/splits")
+    ap.add_argument("--out", default="artifacts/fusion/train.parquet")
+    args = ap.parse_args()
+
+    t0 = time.time()
+    rows = splits.load_rows(args.train, args.ik14)
+    sd = Path(args.split_dir)
+    assign = pd.read_parquet(sd / "row_assign.parquet")
+    struct = pd.read_parquet(sd / "structures.parquet")
+    queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
+    rng = np.random.default_rng(0)
+    if args.n:
+        keep = []
+        for split in args.splits:
+            qs = [q for q in queries if q.split == split]
+            if len(qs) > args.n:
+                qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
+            keep += qs
+        queries = keep
+    pred = Learned(model=args.model)
+    fz = FusionFeaturizer(pred.learned, FusionConfig(frag_top_k=args.frag_top_k))
+    print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
+
+    parts = []
+    for cond in args.conditions:
+        ctx = build_context(cond, rows, assign)
+        pred.prepare(ctx)
+        t1, n_pos = time.time(), 0
+        for i, q in enumerate(queries, 1):
+            spectra = [pred.lib.spectrum(r) for r in q.rows]
+            cand = fz.candidates(
+                q.precursor_mz,
+                q.adducts,
+                spectra,
+                pred.lib.mode[q.rows],
+                pred.ce[q.rows],
+                pred.inst[q.rows],
+            )
+            if not len(cand):
+                continue
+            answer = set(pred.ranker.std_of.get(q.ik14, []))
+            label = cand.ik14.isin(answer).to_numpy()
+            if args.drop_unanswerable and not label.any():
+                continue
+            n_pos += int(label.any())
+            cand = cand.assign(
+                label=label.astype(np.int8), qid=q.qid, split=q.split, condition=cond
+            )
+            parts.append(cand.drop(columns=["smiles"]))
+            if i % PROGRESS_EVERY == 0:
+                el = time.time() - t1
+                print(
+                    f"  {cond} {i}/{len(queries)} ({el / i:.2f} s/query, answer in window"
+                    f" {n_pos}/{i})",
+                    flush=True,
+                )
+        print(f"[{cond}] answer in window for {n_pos}/{len(queries)} queries", flush=True)
+
+    df = pd.concat(parts, ignore_index=True)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(args.out, index=False)
+    print(
+        f"{len(df)} rows, {df.label.sum()} positives, {df.groupby(['condition', 'qid']).ngroups}"
+        f" groups -> {args.out} ({time.time() - t0:.0f}s)"
+    )
+
+
+if __name__ == "__main__":
+    main()

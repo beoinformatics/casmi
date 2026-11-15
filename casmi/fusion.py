@@ -1,0 +1,241 @@
+"""Phase 5 fusion: one learned reranker over library hits and DB-window candidates.
+
+Every structure in the ±ppm DB window is a candidate (library hits are mapped onto their DB rows
+through the structure table), and each gets one feature row:
+
+  spectral   lib_cos, lib_hit, lib_rank, q_lib_max, q_n_hits      (library cosine evidence)
+             sim_mean, sim_max, sim_z, sim_rank, sim_gap          (contrastive model)
+  mass       ppm, abs_ppm, q_log_window
+  document.  in_coconut, log_n_pmid, log_n_cids, coconut_np, dep_spectral, dep_np,
+             log_n_sid, log_n_syn                                  (PubChem / COCONUT metadata)
+  formula    formula_share, formula_rank                           (casmi.formula)
+  fragment   frag_share, frag_share_w, frag_n_frac                 (casmi.fragment; top-K by
+             model score + library hits only, NaN elsewhere)
+  query      n_spectra, log_mass, positive
+
+A LightGBM ranker trained on validation queries (scripts/build_fusion_data.py, train_fusion.py)
+turns the rows into one score, so "how much to trust the prior" is decided per candidate from
+the evidence rather than by a global weight.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from casmi import chem
+from casmi.candidates.baseline import query_mass
+from casmi.candidates.learned import LearnedRanker
+from casmi.formula import FormulaScorer
+from casmi.fragment import FragmentScorer
+from casmi.models import featurize as F
+
+FEATURES = [
+    "lib_cos",
+    "lib_hit",
+    "lib_rank",
+    "q_lib_max",
+    "q_n_hits",
+    "sim_mean",
+    "sim_max",
+    "sim_z",
+    "sim_rank",
+    "sim_gap",
+    "ppm",
+    "abs_ppm",
+    "q_log_window",
+    "in_coconut",
+    "log_n_pmid",
+    "log_n_cids",
+    "coconut_np",
+    "dep_spectral",
+    "dep_np",
+    "log_n_sid",
+    "log_n_syn",
+    "formula_share",
+    "formula_rank",
+    "frag_share",
+    "frag_share_w",
+    "frag_n_frac",
+    "n_spectra",
+    "log_mass",
+    "positive",
+]
+
+
+@dataclass(frozen=True)
+class FusionConfig:
+    ppm: float = 10.0
+    tol: float = 0.01
+    hit_threshold: float = 0.7
+    max_per_struct: int = 64
+    frag_top_k: int = 20  # fragment-score the top-K by model score (+ library hits)
+    frag_max_spectra: int = 4
+    formula_max_spectra: int = 8
+    n_out: int = 25
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _rank_desc(x: np.ndarray) -> np.ndarray:
+    """1 = largest; ties get the same (minimum) rank."""
+    order = np.argsort(-x, kind="stable")
+    r = np.empty(len(x), dtype=np.int64)
+    r[order] = np.arange(1, len(x) + 1)
+    return r
+
+
+class FusionFeaturizer:
+    def __init__(
+        self,
+        learned: LearnedRanker,
+        cfg: FusionConfig = FusionConfig(),
+        formula: FormulaScorer | None = None,
+        fragment: FragmentScorer | None = None,
+    ):
+        self.learned, self.cfg = learned, cfg
+        self.base = learned.base
+        self.formula = formula or FormulaScorer()
+        self.fragment = fragment or FragmentScorer()
+
+    @torch.no_grad()
+    def candidates(self, precursor_mz, adducts, spectra, modes, ces, instruments) -> pd.DataFrame:
+        """One row per window candidate: ik14 (DB), smiles, features."""
+        cfg, base = self.cfg, self.base
+        m = query_mass(precursor_mz, adducts)
+        scores = base.lib.score_structures(
+            spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol, max_per_struct=cfg.max_per_struct
+        )
+        win = base.db.query(m, ppm=cfg.ppm)
+        if base.exclude_std:
+            win = win[~win.ik14.isin(base.exclude_std)]
+        if not len(win):
+            return pd.DataFrame(columns=["ik14", "smiles", *FEATURES])
+        n = len(win)
+        feat: dict[str, np.ndarray] = {}
+
+        # ---- library evidence, mapped metric ik14 -> standard ik14 rows
+        lib_cos = np.zeros(n)
+        if len(scores):
+            cos_of_std: dict[str, float] = {}
+            for k, s in scores.items():
+                for std in base.std_of.get(k, []):
+                    cos_of_std[std] = max(s, cos_of_std.get(std, 0.0))
+            lib_cos = win.ik14.map(cos_of_std).fillna(0.0).to_numpy(float)
+        feat["lib_cos"] = lib_cos
+        feat["lib_hit"] = (lib_cos > 0).astype(float)
+        lr = _rank_desc(lib_cos).astype(float)
+        lr[lib_cos <= 0] = 100.0
+        feat["lib_rank"] = lr
+        feat["q_lib_max"] = np.full(n, float(scores.max()) if len(scores) else 0.0)
+        feat["q_n_hits"] = np.full(n, float((scores >= cfg.hit_threshold).sum()))
+
+        # ---- contrastive model
+        s = self.learned.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
+        bits = torch.from_numpy(F.unpack(np.asarray(self.learned.fp[win.index.to_numpy()])))
+        mol = self.learned.model.mol(bits.to(self.learned.device))
+        sim = (s @ mol.T).cpu().numpy()  # (S, W)
+        sim_mean, sim_max = sim.mean(0), sim.max(0)
+        feat["sim_mean"], feat["sim_max"] = sim_mean, sim_max
+        sd = sim_mean.std()
+        feat["sim_z"] = (sim_mean - sim_mean.mean()) / sd if sd > 1e-9 else np.zeros(n)
+        feat["sim_rank"] = _rank_desc(sim_mean).astype(float)
+        feat["sim_gap"] = sim_mean.max() - sim_mean
+
+        # ---- mass
+        ppm = (win.mass.to_numpy(float) - m) / m * 1e6
+        feat["ppm"], feat["abs_ppm"] = ppm, np.abs(ppm)
+        feat["q_log_window"] = np.full(n, np.log1p(n))
+
+        # ---- documentation
+        def col(name, default=np.nan):
+            return win[name].to_numpy(float) if name in win else np.full(n, default)
+
+        feat["in_coconut"] = col("in_coconut", 0.0)
+        feat["log_n_pmid"] = np.log1p(col("n_pmid", 0.0))
+        feat["log_n_cids"] = np.log1p(col("n_cids", 0.0))
+        feat["coconut_np"] = col("coconut_np")
+        feat["dep_spectral"] = col("dep_spectral", 0.0)
+        feat["dep_np"] = col("dep_np", 0.0)
+        feat["log_n_sid"] = np.log1p(col("n_sid", 0.0))
+        feat["log_n_syn"] = np.log1p(col("n_syn", 0.0))
+
+        # ---- formula-level explanation (one score per distinct formula)
+        kf = cfg.formula_max_spectra
+        fsc = self.formula.score_formulas(
+            win.formula.dropna().unique().tolist(), spectra[:kf], precursor_mz[:kf], adducts[:kf]
+        )
+        f_share = win.formula.map(fsc).to_numpy(float)
+        feat["formula_share"] = f_share
+        fr = _rank_desc(np.nan_to_num(f_share, nan=-1.0)).astype(float)
+        feat["formula_rank"] = fr
+
+        # ---- structure-level fragmentation for the top-K by model score and library hits
+        kq = cfg.frag_max_spectra
+        sel = np.zeros(n, dtype=bool)
+        sel[np.argsort(-sim_mean, kind="stable")[: cfg.frag_top_k]] = True
+        sel |= lib_cos > 0
+        fs = {k: np.full(n, np.nan) for k in ("share", "share_w", "n_frac")}
+        smiles = win.smiles.to_numpy()
+        for i in np.flatnonzero(sel):
+            r = self.fragment.score(smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq])
+            for k in fs:
+                fs[k][i] = r[k]
+        feat["frag_share"], feat["frag_share_w"], feat["frag_n_frac"] = (
+            fs["share"],
+            fs["share_w"],
+            fs["n_frac"],
+        )
+
+        # ---- query-level
+        feat["n_spectra"] = np.full(n, float(len(spectra)))
+        feat["log_mass"] = np.full(n, np.log(m))
+        feat["positive"] = np.full(n, float(chem.parse_adduct(adducts[0]).charge > 0))
+
+        out = pd.DataFrame(feat, index=win.index)
+        out.insert(0, "smiles", smiles)
+        out.insert(0, "ik14", win.ik14.to_numpy())
+        return out
+
+
+class FusionRanker:
+    def __init__(self, featurizer: FusionFeaturizer, booster, features: list[str] | None = None):
+        self.fz, self.booster = featurizer, booster
+        self.features = features or FEATURES
+
+    @classmethod
+    def load(cls, featurizer: FusionFeaturizer, path: str) -> FusionRanker:
+        import lightgbm as lgb
+
+        p = Path(path)
+        booster = lgb.Booster(model_file=str(p / "model.txt"))
+        meta = json.loads((p / "fusion.json").read_text())
+        return cls(featurizer, booster, meta["features"])
+
+    def rank(self, precursor_mz, adducts, spectra, modes, ces, instruments):
+        cand = self.fz.candidates(precursor_mz, adducts, spectra, modes, ces, instruments)
+        if not len(cand):
+            out, info = self.fz.learned.rank(
+                precursor_mz, adducts, spectra, modes, ces, instruments
+            )
+            return out, {**info, "fusion": False}
+        score = self.booster.predict(cand[self.features].to_numpy(np.float32))
+        order = np.argsort(-score, kind="stable")
+        out, seen = [], set()
+        for i in order:
+            k = chem.inchikey14(cand.smiles.iat[i])
+            if k and k not in seen:
+                seen.add(k)
+                out.append(cand.smiles.iat[i])
+                if len(out) >= self.fz.cfg.n_out:
+                    break
+        return out, {"n_candidates": len(cand), "fusion": True}
+
+
+__all__ = ["FEATURES", "FusionConfig", "FusionFeaturizer", "FusionRanker"]

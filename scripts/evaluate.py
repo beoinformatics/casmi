@@ -229,6 +229,29 @@ class Learned(Baseline):
         return out
 
 
+class Fusion(Learned):
+    """Phase 5: LightGBM reranker over library + model + documentation + fragmentation features."""
+
+    def __init__(self, fusion: str = "artifacts/models/fusion", frag_top_k: int = 20, **kw):
+        super().__init__(**kw)
+        from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
+
+        fz = FusionFeaturizer(self.learned, FusionConfig(frag_top_k=frag_top_k))
+        self.fusion = FusionRanker.load(fz, fusion)
+
+    def predict(self, q: Query) -> list[str]:
+        spectra = [self.lib.spectrum(r) for r in q.rows]
+        out, _ = self.fusion.rank(
+            q.precursor_mz,
+            q.adducts,
+            spectra,
+            self.lib.mode[q.rows],
+            self.ce[q.rows],
+            self.inst[q.rows],
+        )
+        return out
+
+
 class Combined(Baseline):
     """Ranker v2: library hits, then DB-window candidates by analog vote + prior."""
 
@@ -254,6 +277,7 @@ class Combined(Baseline):
 
 PREDICTORS = {
     "combined": Combined,
+    "fusion": Fusion,
     "learned": Learned,
     "mass_popularity": MassPopularity,
     "library_cosine": LibraryCosine,
