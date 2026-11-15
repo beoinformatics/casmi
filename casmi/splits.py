@@ -92,6 +92,8 @@ def load_rows(train_path: str, ik14_path: str, cache: str | None = None) -> pd.D
     either input is newer than the cache.
     """
     cache_p = Path(cache) if cache else Path(ik14_path).with_name("rows_cache.parquet")
+    if cache_p.exists() and not Path(train_path).exists():  # e.g. on a pod without train.parquet
+        return pd.read_parquet(cache_p)
     newest = max(Path(train_path).stat().st_mtime, Path(ik14_path).stat().st_mtime)
     if cache_p.exists() and cache_p.stat().st_mtime > newest:
         return pd.read_parquet(cache_p)

@@ -265,8 +265,8 @@ def main() -> None:
         pod.ssh(f"mkdir -p {REMOTE}/artifacts/{{library,db,train}}")
         pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
         log("code uploaded")
-        if not args.reuse_pod:
-            uploads = args.upload if args.upload is not None else UPLOAD
+        uploads = args.upload if args.upload is not None else ([] if args.reuse_pod else UPLOAD)
+        if uploads:
             pod.rsync(uploads, f"{REMOTE}/", extra=["--relative"])
             log(f"data uploaded ({time.time() - t0:.0f}s so far)")
 

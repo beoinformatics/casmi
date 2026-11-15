@@ -199,10 +199,17 @@ class LearnedRanker:
         return out, {"mass": m, "n_hits": len(hits)}
 
 
-def ce_instrument_columns(train_path: str) -> tuple[np.ndarray, np.ndarray]:
-    """Per train row: mean collision energy (eV, -1 unknown) and raw instrument string."""
+def ce_instrument_columns(
+    train_path: str, cache: str = "artifacts/ce_inst_cache.parquet"
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per train row: mean collision energy (eV, -1 unknown) and raw instrument string.
+    Cached in ``cache`` (30 MB) so pods without train.parquet can run the learned ranker."""
     import pyarrow.parquet as pq
 
+    cp = Path(cache)
+    if cp.exists():
+        c = pd.read_parquet(cp)
+        return c.ce.to_numpy(np.float32), c.instrument.to_numpy()
     t = pq.read_table(train_path, columns=["collision_energy_ev", "instrument_type"]).to_pandas()
     ce = np.array(
         [
@@ -211,7 +218,12 @@ def ce_instrument_columns(train_path: str) -> tuple[np.ndarray, np.ndarray]:
         ],
         np.float32,
     )
-    return ce, t.instrument_type.to_numpy()
+    inst = t.instrument_type.to_numpy()
+    try:
+        pd.DataFrame({"ce": ce, "instrument": inst}).to_parquet(cp, index=False)
+    except OSError:
+        pass
+    return ce, inst
 
 
 __all__ = [
