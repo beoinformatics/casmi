@@ -37,13 +37,38 @@ from casmi.models.cleavage import (  # noqa: E402
 )
 
 
-def load_events(data: Path, ce_of=None):
-    a = pd.read_parquet(data / "assignments")
+def load_events(data: Path, ce_of=None, max_spectra: int = 0, seed: int = 0):
+    """Per spectrum: target distribution over events. Scalar columns are read first and the
+    spectra are sampled *before* the (large) fragment atom lists are joined, so a 32M-row corpus
+    does not have to fit in memory three times over."""
+    import pyarrow.parquet as pq
+
+    cols = [
+        "ik14",
+        "row",
+        "frag_id",
+        "depth",
+        "n_alt",
+        "ion",
+        "h_shift",
+        "intensity",
+        "adduct",
+        "precursor_mz",
+    ]
+    a = pq.read_table(data / "assignments", columns=cols).to_pandas()
     a = a[(a.depth <= 1) & (a.n_alt == 1) & (a.ion == 0) & (a.h_shift.abs() <= 2)]
-    fr = pd.read_parquet(data / "fragments.parquet")[["ik14", "frag_id", "atoms"]]
-    st = pd.read_parquet(data / "structures.parquet").set_index("ik14").smiles
+    a = a.drop_duplicates(["row", "frag_id"])
+    rows = a.row.unique()
+    if max_spectra and len(rows) > max_spectra:
+        rows = np.random.default_rng(seed).choice(rows, max_spectra, replace=False)
+        a = a[a.row.isin(set(rows.tolist()))]
+    a = a.reset_index(drop=True)
+    need = a[["ik14", "frag_id"]].drop_duplicates()
+    fr = pq.read_table(data / "fragments.parquet", columns=["ik14", "frag_id", "atoms"]).to_pandas()
+    fr = fr.merge(need, on=["ik14", "frag_id"], how="inner")
     a = a.merge(fr, on=["ik14", "frag_id"], how="inner")
-    a = a.drop_duplicates(["row", "frag_id"]).reset_index(drop=True)
+    st = pd.read_parquet(data / "structures.parquet").set_index("ik14").smiles
+    print(f"{len(a)} assignments in {a.row.nunique()} spectra after filtering/sampling", flush=True)
     tables: dict[str, tuple] = {}
     spectra, n_skipped = [], 0
     ik_col, inten, atoms_col, depth_col = (
@@ -89,10 +114,7 @@ def load_events(data: Path, ce_of=None):
             np.float32,
         )
         spectra.append({"ik14": ik, "smiles": smi, "target": tgt, "cond": cond})
-    print(
-        f"depth-1 fragments without an event (not a bridge cut / ring pair): {n_skipped}",
-        flush=True,
-    )
+    print(f"depth-1 fragments without an event (neither bridge cut nor ring pair): {n_skipped}")
     return spectra, tables
 
 
@@ -187,7 +209,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--layers", type=int, default=4)
-    ap.add_argument("--max-spectra", type=int, default=0)
+    ap.add_argument("--max-spectra", type=int, default=0, help="sample this many spectra (0 = all)")
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--ce", default="", help="per-row collision energies: .npy or train.parquet")
@@ -202,10 +224,8 @@ def main() -> None:
         from casmi.candidates.learned import ce_instrument_columns
 
         ce_of, _ = ce_instrument_columns(args.ce)
-    spectra, tables = load_events(Path(args.data), ce_of)
+    spectra, tables = load_events(Path(args.data), ce_of, args.max_spectra, args.seed)
     rng = np.random.default_rng(args.seed)
-    if args.max_spectra and len(spectra) > args.max_spectra:
-        spectra = [spectra[i] for i in rng.choice(len(spectra), args.max_spectra, replace=False)]
     iks = np.array(sorted({s["ik14"] for s in spectra}))
     hold = set(rng.choice(iks, int(len(iks) * args.holdout), replace=False))
     tr = [s for s in spectra if s["ik14"] not in hold]

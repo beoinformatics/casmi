@@ -66,6 +66,8 @@ def main() -> None:
     ap.add_argument("--ce", default="artifacts/fragments_small/row_ce.npy")
     ap.add_argument("--max-heavy", type=int, default=30)
     ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--max-spectra", type=int, default=300000, help="training spectra per variant")
+    ap.add_argument("--calib-queries", type=int, default=200, help="queries per split in --calib")
     ap.add_argument("--variants", nargs="*", default=list(VARIANTS))
     ap.add_argument("--assign-workers", type=int, default=16)
     ap.add_argument("--check-shards", type=int, default=12)
@@ -115,6 +117,8 @@ def main() -> None:
             args.corpus,
             "--epochs",
             str(args.epochs),
+            "--max-spectra",
+            str(args.max_spectra),
             *flags,
             *ce,
             "--out",
@@ -201,6 +205,8 @@ def main() -> None:
                         "c2",
                         "--workers",
                         "1",
+                        "--max-queries-per-split",
+                        str(args.calib_queries),
                         "--tag",
                         f"_calib_{name}",
                     ],

@@ -439,6 +439,9 @@ def main() -> None:
     ap.add_argument("--tag", default="", help="suffix for the output file name")
     ap.add_argument("--workers", type=int, default=1, help="forked prediction workers")
     ap.add_argument(
+        "--max-queries-per-split", type=int, default=0, help="evenly spaced subsample (0 = all)"
+    )
+    ap.add_argument(
         "--doc-db",
         default="artifacts/db_full/candidates.parquet",
         help="DB used to define doc-poor structures for c2h",
@@ -452,6 +455,13 @@ def main() -> None:
     struct = pd.read_parquet(sd / "structures.parquet")
     info = json.loads((sd / "info.json").read_text())
     queries = [q for q in build_queries(rows, assign, struct) if q.split in args.splits]
+    if args.max_queries_per_split:
+        keep = []
+        for split in args.splits:
+            qs = [q for q in queries if q.split == split]
+            step = max(1, len(qs) // args.max_queries_per_split)
+            keep += qs[::step][: args.max_queries_per_split]
+        queries = keep
     doc = doc_flags(sd, args.doc_db)
     for q in queries:
         q.doc_poor = bool(doc.get(q.ik14, False))
