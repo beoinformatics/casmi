@@ -253,6 +253,7 @@ def main() -> None:
         return
 
     t0 = time.time()
+    started = False  # salvage only makes sense once the remote job exists
     try:
         if args.reuse_pod:
             info = runpod.get_pod(args.reuse_pod)
@@ -328,6 +329,7 @@ def main() -> None:
             "&& echo started"
         )
         pod.ssh(cmd)
+        started = True
         log(f"training started (cap {train_minutes:.0f} min)")
 
         Path(args.out).mkdir(parents=True, exist_ok=True)
@@ -372,7 +374,9 @@ def main() -> None:
         log(f"downloaded to {args.out} ({time.time() - t0:.0f}s total)")
     except BaseException as e:
         log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
-        if pod.ip and not args.probe:
+        if isinstance(e, subprocess.CalledProcessError) and e.stderr:
+            log("stderr: " + str(e.stderr)[-600:].replace("\n", " | "))
+        if pod.ip and not args.probe and started:
             # salvage whatever checkpoint exists; keep trying through a network outage
             pod.deadline = time.time() + SALVAGE_SECONDS
             Path(args.out).mkdir(parents=True, exist_ok=True)
