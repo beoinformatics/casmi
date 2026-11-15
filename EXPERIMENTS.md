@@ -422,3 +422,11 @@ invisible neutral; both halves appear only as a population effect, and the side 
 probability is what lets an expected-neutral half be absent at no cost. Next: CE conditioning
 (fed as unknown so far), per-mass aggregation in the scorer (done, not yet measured), paired
 charge-split term, no-message-passing ablation (running).
+
+**No-message-passing ablation (pod 3, layers 0, same data/epochs):** holdout cosine 0.674 (full
+GNN 0.736), top-5 0.767 (0.833) — graph context clearly helps *spectrum prediction*. Isomer
+ranking, however: forward cosine MRR 0.500 / 0.324 (full 0.433 / 0.321), combo 0.490 / 0.334
+(0.493 / 0.350): indistinguishable on 15 + 60 queries. Conclusion: the ranking test set is too
+small to separate model variants; widen it (pack up to 30 heavy atoms, more splits) before
+drawing architecture conclusions. Spectrum-prediction quality and isomer discrimination are
+different objectives; the latter is what matters.
