@@ -37,9 +37,24 @@ class LearnedConfig:
     w_syn: float = 0.0
     max_peaks: int = 64
     n_out: int = 25
+    # rerank of the top-K DB candidates (by score) with the forward model and the fragmenter:
+    #   score += fwd_weight * fwd_cos + frag_weight * frag_share_w
+    rerank_top_k: int = 30
+    fwd_weight: float = 0.0
+    frag_weight: float = 0.0
+    rerank_max_spectra: int = 4
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def _ce_float(v) -> float:
+    """Collision energy as one float (-1 unknown) from a scalar, list or array."""
+    if v is None:
+        return -1.0
+    a = np.asarray(v, dtype=float).ravel()
+    a = a[np.isfinite(a)]
+    return float(a.mean()) if len(a) else -1.0
 
 
 def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
@@ -74,9 +89,37 @@ class LearnedRanker:
         model: ContrastiveModel,
         cfg: LearnedConfig = LearnedConfig(),
         device: str = "cpu",
+        fwd=None,
+        frag=None,
     ):
+        """``fwd``: casmi.models.cleavage.ForwardScorer (used when cfg.fwd_weight > 0);
+        ``frag``: casmi.fragment.FragmentScorer (used when cfg.frag_weight > 0)."""
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
         self.device = torch.device(device)
+        self.fwd, self.frag = fwd, frag
+
+    def rerank(self, win: pd.DataFrame, spectra, precursor_mz, adducts, ces) -> pd.DataFrame:
+        """Add forward-model / fragmenter evidence to the top-K rows of ``win`` (by score)."""
+        cfg = self.cfg
+        if (cfg.fwd_weight <= 0 or self.fwd is None) and (
+            cfg.frag_weight <= 0 or self.frag is None
+        ):
+            return win
+        k = cfg.rerank_max_spectra
+        sp, pm, ad = spectra[:k], np.asarray(precursor_mz[:k], float), list(adducts[:k])
+        ce = [_ce_float(v) for v in ces[:k]] if ces is not None else [-1.0] * len(sp)
+        top = win.nlargest(min(cfg.rerank_top_k, len(win)), "score")
+        bonus = np.zeros(len(top))
+        for i, smi in enumerate(top.smiles):
+            if cfg.fwd_weight > 0 and self.fwd is not None:
+                v = self.fwd.score(smi, sp, pm, ad, ce)
+                bonus[i] += cfg.fwd_weight * (0.0 if np.isnan(v) else v)
+            if cfg.frag_weight > 0 and self.frag is not None:
+                v = self.frag.score(smi, sp, pm, ad)["share_w"]
+                bonus[i] += cfg.frag_weight * (0.0 if np.isnan(v) else v)
+        score = win.score.to_numpy(float).copy()
+        score[win.index.get_indexer(top.index)] += bonus
+        return win.assign(score=score)
 
     @torch.no_grad()
     def embed_spectra(self, spectra, precursor_mz, adducts, modes, ces, instruments):
@@ -129,6 +172,7 @@ class LearnedRanker:
                 mol = self.model.mol(bits.to(self.device))
                 sim = (s @ mol.T).mean(0).cpu().numpy()
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
+                win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 for smi in win.sort_values("score", ascending=False, kind="stable").smiles:
                     if len(out) >= cfg.n_out:
                         break

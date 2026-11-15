@@ -210,9 +210,20 @@ class Learned(Baseline):
             load_model,
         )
 
+        fwd_model = cfg.pop("fwd_model", "")
+        lcfg = LearnedConfig(**cfg)
+        fwd = frag = None
+        if lcfg.fwd_weight > 0 and fwd_model:
+            from casmi.models.cleavage import ForwardScorer
+
+            fwd = ForwardScorer(fwd_model)
+        if lcfg.frag_weight > 0:
+            from casmi.fragment import FragmentScorer
+
+            frag = FragmentScorer()
         net, _ = load_model(model)
         self.learned = LearnedRanker(
-            self.ranker, np.load(fp, mmap_mode="r"), net, LearnedConfig(**cfg)
+            self.ranker, np.load(fp, mmap_mode="r"), net, lcfg, fwd=fwd, frag=frag
         )
         self.ce, self.inst = ce_instrument_columns(train)
 

@@ -57,6 +57,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
     fusion = cfg.pop("fusion", "models/fusion")
+    fwd_model = cfg.pop("fwd_model", "")
+    fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
+    rerank_top_k = cfg.pop("rerank_top_k", 30)
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
@@ -70,10 +73,26 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
         raise ValueError(f"fingerprints ({len(fp):,}) don't match the DB ({len(db):,})")
     net, mcfg = load_model(str(art / model))
     lcfg = LearnedConfig(
-        ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold, prior_weight=prior_weight
+        ppm=bcfg.ppm,
+        tol=bcfg.tol,
+        hit_threshold=bcfg.hit_threshold,
+        prior_weight=prior_weight,
+        fwd_weight=fwd_weight,
+        frag_weight=frag_weight,
+        rerank_top_k=rerank_top_k,
     )
     print(f"learned ranker: {model} ({mcfg.get('n_params', '?')} params), {lcfg}", flush=True)
-    learned = LearnedRanker(base, fp, net, lcfg)
+    fwd = frag = None
+    if fwd_weight > 0 and fwd_model:
+        from casmi.models.cleavage import ForwardScorer
+
+        fwd = ForwardScorer(str(art / fwd_model))
+        print(f"forward model: {fwd_model}", flush=True)
+    if frag_weight > 0:
+        from casmi.fragment import FragmentScorer
+
+        frag = FragmentScorer()
+    learned = LearnedRanker(base, fp, net, lcfg, fwd=fwd, frag=frag)
     if kind == "learned":
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker

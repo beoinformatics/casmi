@@ -19,13 +19,17 @@ Dense adjacency (molecules are <= 80 heavy atoms), no torch_geometric dependency
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
 from rdkit import Chem
 from torch import nn
 
+from casmi import chem
+from casmi.formula import M_H, M_PROTON
 from casmi.models.propensity import N_ATOM_FEAT, N_BOND_TYPES, GINLayer, mol_graph
 
 N_BOND_FEAT = N_BOND_TYPES + 3  # type one-hot, in ring, conjugated, is bridge
@@ -141,9 +145,6 @@ def event_index(bt: BondTable) -> dict[frozenset[int], int]:
 def event_masses(smiles: str) -> np.ndarray | None:
     """Neutral monoisotopic mass of every event's charged fragment, aligned with the model's
     event vector [intact, bond events (2M), pair events (2P)]; ring-bond slots are nan."""
-    from casmi import chem
-    from casmi.formula import M_H
-
     mol = Chem.MolFromSmiles(smiles)
     bt = bond_table(smiles)
     if mol is None or bt is None:
@@ -275,8 +276,80 @@ def molecule_tensors(smiles: str, cond: np.ndarray):
     )
 
 
+class ForwardScorer:
+    def __init__(self, path: str, ppm: float = 15.0, min_da: float = 0.003):
+        cfg = json.loads((Path(path) / "config.json").read_text())["model"]
+        self.model = CleavageModel(CleavageConfig(**cfg))
+        self.model.load_state_dict(torch.load(Path(path) / "model.pt", map_location="cpu"))
+        self.model.eval()
+        self.ppm, self.min_da = ppm, min_da
+        self._cache: dict[tuple[str, int], tuple[np.ndarray, np.ndarray] | None] = {}
+
+    @torch.no_grad()
+    def predict(self, smiles: str, positive: bool, precursor_mz: float, ce: float = -1.0):
+        key = (smiles, int(positive), round(float(ce), 1))
+        if key not in self._cache:
+            em = event_masses(smiles)
+            cond = np.array(
+                [float(positive), ce / 100.0 if ce >= 0 else -1.0, float(np.log(precursor_mz))],
+                np.float32,
+            )
+            tens = molecule_tensors(smiles, cond)
+            if em is None or tens is None:
+                self._cache[key] = None
+            else:
+                p = self.model(*tens).exp()[0].numpy()
+                p = np.where(np.isnan(em), 0.0, p)
+                self._cache[key] = (p, em)
+        return self._cache[key]
+
+    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> float:
+        """Mean over spectra of cos(sqrt predicted, sqrt observed) over *distinct* fragment
+        masses: event probabilities are summed per mass (10 mDa bins) first, so identical
+        fragments reached by different events count once, then each mass is matched to the best
+        observed peak within tolerance over H shifts -2..+2."""
+        vals = []
+        ces = ces if ces is not None else [-1.0] * len(spectra)
+        for (mz, it), pmz, add, ce in zip(spectra, precursor_mz, adducts, ces, strict=True):
+            pos = chem.parse_adduct(add).charge > 0
+            pred = self.predict(smiles, pos, float(pmz), float(ce))
+            if pred is None:
+                continue
+            p, em = pred
+            sign = 1.0 if pos else -1.0
+            hist: dict[int, float] = {}
+            for e in np.flatnonzero(p > 1e-4):
+                key = int(round(em[e] * 100))
+                hist[key] = hist.get(key, 0.0) + float(p[e])
+            if not hist:
+                vals.append(0.0)
+                continue
+            masses = np.array(list(hist), float) / 100.0
+            probs = np.array(list(hist.values()), float)
+            obs = np.zeros(len(masses))
+            mz = np.asarray(mz)
+            it = np.asarray(it)
+            for i, m0 in enumerate(masses):
+                best = 0.0
+                for h in range(-2, 3):
+                    target = m0 + sign * M_PROTON + h * M_H
+                    tol = max(target * self.ppm * 1e-6, self.min_da)
+                    j = np.searchsorted(mz, target - tol)
+                    k = np.searchsorted(mz, target + tol, side="right")
+                    if k > j:
+                        best = max(best, float(it[j:k].max()))
+                obs[i] = best
+            if obs.sum() <= 0:
+                vals.append(0.0)
+                continue
+            a, b = np.sqrt(probs), np.sqrt(obs / obs.sum())
+            vals.append(float((a * b).sum() / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)))
+        return float(np.mean(vals)) if vals else np.nan
+
+
 __all__ = [
     "BondTable",
+    "ForwardScorer",
     "CleavageConfig",
     "CleavageModel",
     "MAX_PAIRS",
