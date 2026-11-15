@@ -41,6 +41,8 @@ UPLOAD = [  # relative to the repo root; competition-derived -> never on a persi
     "artifacts/train/info.json",
 ]
 REMOTE = "/workspace/casmi"
+POLL_FAILURES = 10  # consecutive failed 60 s polls tolerated (network blips) before aborting
+SALVAGE_SECONDS = 900  # keep retrying the final download this long before terminating
 
 
 def log(msg: str) -> None:
@@ -79,7 +81,7 @@ class Pod:
     def terminate(self) -> None:
         if not self.id:
             return
-        for _ in range(5):
+        for _ in range(30):  # 5 min: outlast a network blip, the pod costs money meanwhile
             try:
                 runpod.terminate_pod(self.id)
                 log(f"terminated pod {self.id}")
@@ -232,41 +234,65 @@ def main() -> None:
         pod.ssh(cmd)
         log(f"training started (cap {train_minutes:.0f} min)")
 
-        seen = 0
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        seen, failures = 0, 0
         while True:
             time.sleep(60)
             pod.check_deadline()
-            r = pod.ssh(
-                f"cd {REMOTE} && grep -v Warning train.log; "
-                # never `pgrep -f`: it matches the ssh shell that runs this very check
-                "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING"
-            )
+            try:
+                r = pod.ssh(
+                    f"cd {REMOTE} && grep -v Warning train.log; "
+                    # never `pgrep -f`: it matches the ssh shell that runs this very check
+                    "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING"
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                # transient network trouble (ours or theirs) must not kill a finished run
+                failures += 1
+                log(f"poll failed ({failures}/{POLL_FAILURES}): {str(e)[:120]}")
+                if failures >= POLL_FAILURES:
+                    raise
+                continue
+            failures = 0
             lines = r.stdout.rstrip("\n").split("\n")
             running = lines and lines[-1] == "RUNNING"
             if any(ln.startswith("done in ") for ln in lines):
                 running = False
             body = lines[:-1] if running else lines
-            for ln in body[seen:]:
+            new = body[seen:]
+            for ln in new:
                 log("  " + ln[:300])
             seen = len(body)
             if not running:
                 break
-        Path(args.out).mkdir(parents=True, exist_ok=True)
+            if any(ln.startswith('{"step"') for ln in new):
+                # pull every checkpoint as it appears: a lost pod then costs one eval interval
+                try:
+                    pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
+                except Exception as e:
+                    log(f"checkpoint pull failed: {str(e)[:120]}")
         pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
         pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
         log(f"downloaded to {args.out} ({time.time() - t0:.0f}s total)")
     except BaseException as e:
         log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
         if pod.ip and not args.probe:
-            try:  # salvage whatever checkpoint exists, with its own grace period
-                pod.deadline = time.time() + 600
-                Path(args.out).mkdir(parents=True, exist_ok=True)
-                pod.ssh(f"cd {REMOTE} && kill $(cat train.pid) 2>/dev/null; sleep 2", check=False)
-                pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
-                pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
-                log("salvaged partial output")
-            except Exception as e2:
-                log(f"salvage failed: {str(e2)[:200]}")
+            # salvage whatever checkpoint exists; keep trying through a network outage
+            pod.deadline = time.time() + SALVAGE_SECONDS
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            while True:
+                try:
+                    stop = f"cd {REMOTE} && kill $(cat train.pid) 2>/dev/null; sleep 2"
+                    pod.ssh(stop, check=False)
+                    pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
+                    pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
+                    log("salvaged partial output")
+                    break
+                except Exception as e2:
+                    log(f"salvage attempt failed: {str(e2)[:160]}")
+                    if time.time() > pod.deadline:
+                        log("salvage gave up")
+                        break
+                    time.sleep(30)
         if not isinstance(e, Exception):
             raise
         sys.exit(1)
