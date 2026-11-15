@@ -489,3 +489,11 @@ np_holdout 0.763 (no further gain). NP-database depositor flag +1: 0.785 / 0.488
 nplib's expense). Spectral 3 + NP 1: 0.787 / 0.478. + log substance/synonym counts 0.2: 0.790 /
 0.453. Counts alone 0.3: 0.766 / 0.418. Verdict: ship the spectral depositor flag at weight 1
 only; the record counts and the NP flag reward fame beyond what the test rewards, as nplib shows.
+
+**Per-spectrum aggregation (2026-11-15, local, gpu3 + prior 0.1 + spectral flag 1, c2):** the
+ranker's per-spectrum candidate similarities were combined by a peak-count weighted mean instead
+of the plain mean (`LearnedConfig.agg`; `aggregate()` also offers max, entropy weighting, soft
+max and reciprocal-rank fusion). np_tune / nplib_holdout: mean **0.774 / 0.513**, peak-count
+weighted 0.773 / 0.518 — within noise, not shipped. The max variant died (laptop RAM) and the
+rest were cut; the remaining question is joint reasoning over a molecule's CE series, not the
+combination rule.

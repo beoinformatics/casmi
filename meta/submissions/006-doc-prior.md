@@ -2,14 +2,14 @@
 
 - **Date:** 2026-11-15
 - **Status:** pending
-- **Git commit:** COMMIT (branch `phase-3-baseline`)
+- **Git commit:** `f8ffa3c` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `bindewald/casmi26-artifacts` v4 (DB, library, `db/cid_meta.parquet`),
   `bindewald/casmi26-models` v2, `bindewald/casmi26-code` v5
 - **Kaggle notebook:** `bindewald/casmi26-inference` v8
 - **Config:** 005's `{"ranker": "learned", "model": "models/gpu3", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v3", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 30, "rerank_adducts": ["[M+H]+", "[M-H]-"]}` plus `"w_spectral": 1.0`
-  AGGLINE
+  (per-spectrum aggregation stays the plain mean)
 
 ## What changed vs 005
 
@@ -21,7 +21,8 @@
   is the most direct public trace of exactly that.
 - Rejected in the same sweep (EXPERIMENTS.md 2026-11-15): NP-database depositor flag, substance
   and synonym counts — each lifts np_tune but lowers nplib_holdout.
-- AGGNOTE
+- Peak-count weighted aggregation of the per-spectrum similarities was measured in the same
+  session (0.773 / 0.518 vs 0.774 / 0.513) and left out as noise-level.
 
 ## Validation (MRR@25, c2)
 
