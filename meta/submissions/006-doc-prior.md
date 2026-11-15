@@ -1,16 +1,17 @@
 # 006 · 005 + spectral-library depositor flag in the documentation prior
 
 - **Date:** 2026-11-15
-- **Status:** pending
+- **Status:** submitted 2026-11-15 22:39 CET (ref 58402205), awaiting score
 - **Git commit:** `f8ffa3c` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `bindewald/casmi26-artifacts` v4 (DB, library, `db/cid_meta.parquet`),
   `bindewald/casmi26-models` v2, `bindewald/casmi26-code` v5
-- **Kaggle notebook:** `bindewald/casmi26-inference` v9 (v8 errored: it ran the 14:22 code dataset,
+- **Kaggle notebook:** `bindewald/casmi26-inference` v10 (v9 = same without `agg`; v8 errored: it ran the 14:22 code dataset,
   which did not yet pass `w_spectral` through to the learned ranker)
 - **Config:** 005's `{"ranker": "learned", "model": "models/gpu3", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v3", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 30, "rerank_adducts": ["[M+H]+", "[M-H]-"]}` plus `"w_spectral": 1.0`
-  (per-spectrum aggregation stays the plain mean)
+  and `"agg": "npeaks"` (per-spectrum similarities averaged with peak-count weights; the user's
+  call, noise-level in validation)
 
 ## What changed vs 005
 
@@ -22,8 +23,9 @@
   is the most direct public trace of exactly that.
 - Rejected in the same sweep (EXPERIMENTS.md 2026-11-15): NP-database depositor flag, substance
   and synonym counts — each lifts np_tune but lowers nplib_holdout.
-- Peak-count weighted aggregation of the per-spectrum similarities was measured in the same
-  session (0.773 / 0.518 vs 0.774 / 0.513) and left out as noise-level.
+- Peak-count weighted aggregation of the per-spectrum similarities (0.773 / 0.518 vs 0.774 /
+  0.513 for the plain mean, np_tune / nplib) — included at the user's request; the LB delta vs
+  005 is therefore the flag plus this noise-level change.
 
 ## Validation (MRR@25, c2)
 
@@ -40,8 +42,8 @@ evaluation); the rerank's own effect is +0.01 / +0.03 (pod calibration, 005 page
 
 - **Public LB:** –
 - **Rank:** –
-- **Notebook runtime:** –
-- **Submission message:** "006 = 005 + spectral-library depositor flag (w 1.0) in the prior"
+- **Notebook runtime:** 933 s total; 400 molecules in 904 s (2.26 s/molecule)
+- **Submission message:** "006 = 005 + spectral-library depositor flag (w 1.0) in the prior, peak-count weighted aggregation"
 
 ## Notes
 
