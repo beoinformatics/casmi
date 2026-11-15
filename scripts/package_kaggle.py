@@ -46,7 +46,18 @@ code_dir = os.path.join(os.path.dirname(code[0]), "code") if code else os.path.j
 sys.path.insert(0, code_dir)
 dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
 db_path = os.path.join(os.path.dirname(dbf[0]), "db", "candidates.parquet") if dbf else None
-print("code:", code_dir, "| db:", db_path or "artifacts default")
+models = glob.glob("/kaggle/input/**/casmi_models.json", recursive=True)
+if models:  # separate (small, fast to version) models dataset: merge it into one artifacts tree
+    merged = "/kaggle/working/artifacts"
+    os.makedirs(merged, exist_ok=True)
+    for name in os.listdir(root):
+        if name != "models" and not os.path.exists(os.path.join(merged, name)):
+            os.symlink(os.path.join(root, name), os.path.join(merged, name))
+    mdir = os.path.join(os.path.dirname(models[0]), "models")
+    if not os.path.exists(os.path.join(merged, "models")):
+        os.symlink(mdir, os.path.join(merged, "models"))
+    root = merged
+print("code:", code_dir, "| db:", db_path or "artifacts default", "| models:", bool(models))
 import json
 from casmi import pipeline
 CFG = json.loads('__CFG__')   # {"ranker": "learned", "model": "models/gpu1", "prior_weight": 0.2}
@@ -80,6 +91,11 @@ def main() -> None:
     ap.add_argument("--cfg", default="{}", help="pipeline cfg dict (JSON) baked into the notebook")
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
+    ap.add_argument(
+        "--models-dataset",
+        action="store_true",
+        help="ship models in the separate small dataset casmi26-models (fast to version)",
+    )
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
     art, out = Path(args.artifacts), Path(args.out)
@@ -137,8 +153,31 @@ def main() -> None:
             indent=2,
         )
     )
-    # full candidate DB dataset (optional)
+    # models dataset (optional, small): models/<name>/{model.pt, config.json} (+ fusion)
     sources = [f"{args.user}/{args.dataset}", f"{args.user}/casmi26-code", RDKIT_WHEEL_DS]
+    if args.models_dataset:
+        md = out / "kaggle_models"
+        if md.exists():
+            shutil.rmtree(md)
+        for m in args.models:
+            for f in ("model.pt", "config.json"):
+                link_or_copy(art / "models" / m / f, md / "models" / m / f)
+        for f in ("models/fusion/model.txt", "models/fusion/fusion.json"):
+            if (art / f).exists():
+                link_or_copy(art / f, md / f)
+        (md / "casmi_models.json").write_text(json.dumps({"marker": "casmi26 models"}))
+        (md / "dataset-metadata.json").write_text(
+            json.dumps(
+                {
+                    "title": "casmi26-models",
+                    "id": f"{args.user}/casmi26-models",
+                    "licenses": [{"name": "other"}],
+                    "isPrivate": True,
+                },
+                indent=2,
+            )
+        )
+        sources.append(f"{args.user}/casmi26-models")
     if args.db_full:
         dd = out / "kaggle_db_full"
         link_or_copy(Path(args.db_full), dd / "db" / "candidates.parquet")
