@@ -1,7 +1,7 @@
 # 005 · gpu3 + forward-model (cleavage GNN v3) rerank of the top 30
 
 - **Date:** 2026-11-15
-- **Status:** pending
+- **Status:** submitted 2026-11-15 20:12 CET (ref 58397963), awaiting score
 - **Git commit:** `f67e0c4` (branch `phase-3-baseline`)
 - **Kaggle datasets:**
   - `bindewald/casmi26-artifacts` v4 (DB, library, cid_meta; 5 MB models folder superseded)
@@ -55,7 +55,7 @@ MRR 0.433 / 0.321 (np_tune / nplib), static share 0.390 / 0.311, combined 0.493 
 
 - **Public LB:** –
 - **Rank:** –
-- **Notebook runtime:** –
+- **Notebook runtime:** 983 s total; 400 molecules in 952 s (2.38 s/molecule, CPU; 004: 0.8 s/molecule)
 - **Submission message:** "005 gpu3 + forward-model rerank (cleavage GNN v3, <=30 heavy), prior 0.1"
 
 ## Notes
