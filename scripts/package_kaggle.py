@@ -47,8 +47,9 @@ code = glob.glob("/kaggle/input/**/casmi_code.json", recursive=True)
 code_dir = os.path.join(os.path.dirname(code[0]), "code") if code else os.path.join(root, "code")
 sys.path.insert(0, code_dir)
 dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
+fpf = glob.glob("/kaggle/input/**/casmi_fp_full.json", recursive=True)
 models = glob.glob("/kaggle/input/**/casmi_models.json", recursive=True)
-if models or dbf:  # separate datasets (models; full DB + fingerprints): one merged artifacts tree
+if models or dbf:  # separate datasets (models; full DB; its fingerprints): one merged tree
     merged = "/kaggle/working/artifacts"
     os.makedirs(merged, exist_ok=True)
     for name in os.listdir(root):
@@ -58,8 +59,15 @@ if models or dbf:  # separate datasets (models; full DB + fingerprints): one mer
         mdir = os.path.join(os.path.dirname(models[0]), "models")
         if not os.path.exists(os.path.join(merged, "models")):
             os.symlink(mdir, os.path.join(merged, "models"))
-    if dbf and not os.path.exists(os.path.join(merged, "db_full")):
-        os.symlink(os.path.join(os.path.dirname(dbf[0]), "db"), os.path.join(merged, "db_full"))
+    if dbf:
+        dfull = os.path.join(merged, "db_full")
+        os.makedirs(dfull, exist_ok=True)
+        ddir = os.path.join(os.path.dirname(dbf[0]), "db")
+        for f in os.listdir(ddir):
+            if not os.path.exists(os.path.join(dfull, f)):
+                os.symlink(os.path.join(ddir, f), os.path.join(dfull, f))
+        if fpf and not os.path.exists(os.path.join(dfull, "fp_morgan2_2048_zst")):
+            os.symlink(os.path.dirname(fpf[0]), os.path.join(dfull, "fp_morgan2_2048_zst"))
     root = merged
 import json
 from casmi import pipeline
@@ -218,9 +226,28 @@ def main() -> None:
         for f in ("candidates.parquet", "cid_meta.parquet"):
             if (src / f).exists():
                 link_or_copy(src / f, dd / "db" / f)
-        for f in (src / "fp_morgan2_2048_zst").glob("*"):  # chunked store (fpstore.ChunkedFP)
-            link_or_copy(f, dd / "db" / "fp_morgan2_2048_zst" / f.name)
         (dd / "casmi_db_full.json").write_text(json.dumps({"marker": "casmi26 db full"}))
+        # the chunked fingerprint store (fpstore.ChunkedFP) is its own flat dataset, so a DB
+        # update doesn't re-upload 4.4 GB of fingerprints and vice versa (upload with
+        # --dir-mode skip; the notebook links the dataset dir as db_full/fp_morgan2_2048_zst)
+        fd = out / "kaggle_fp_full"
+        if fd.exists():
+            shutil.rmtree(fd)
+        for f in (src / "fp_morgan2_2048_zst").glob("*"):
+            link_or_copy(f, fd / f.name)
+        (fd / "casmi_fp_full.json").write_text(json.dumps({"marker": "casmi26 fp full"}))
+        (fd / "dataset-metadata.json").write_text(
+            json.dumps(
+                {
+                    "title": "casmi26-fp-full",
+                    "id": f"{args.user}/casmi26-fp-full",
+                    "licenses": [{"name": "other"}],
+                    "isPrivate": True,
+                },
+                indent=2,
+            )
+        )
+        sources.append(f"{args.user}/casmi26-fp-full")
         (dd / "dataset-metadata.json").write_text(
             json.dumps(
                 {
