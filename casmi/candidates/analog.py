@@ -23,6 +23,8 @@ import scipy.sparse as sp
 from rdkit import Chem, DataStructs
 from rdkit.Chem import rdFingerprintGenerator
 
+from casmi.models.featurize import instrument_family
+
 MODES = ("positive", "negative")
 
 
@@ -38,6 +40,11 @@ class AnalogConfig:
     # exact modified-cosine re-scoring of the best proxy rows per query spectrum (0 = proxy only)
     exact_top_rows: int = 0
     exact_tol: float = 0.01
+    # comparability of the reference spectrum to the query: similarity is multiplied by
+    # (1 - w_inst) when the instrument families differ and by exp(-|dCE| / ce_tau) when both
+    # collision energies are known (0 = off); needs an index built with --ce-inst
+    w_inst: float = 0.0
+    ce_tau: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -60,7 +67,21 @@ def _vec(idx: np.ndarray, w: np.ndarray, n: int):
     return u, (s / nrm if nrm > 0 else s)
 
 
-def build_index(lib, cfg: AnalogConfig = AnalogConfig(), seed: int = 0) -> dict:
+def comparability(fam_rows, ce_rows, fam_q: str, ce_q: float, cfg: AnalogConfig) -> np.ndarray:
+    """Multiplicative factor per reference row (see AnalogConfig.w_inst / ce_tau)."""
+    f = np.ones(len(fam_rows), np.float32)
+    if cfg.w_inst > 0:
+        f *= np.where(np.asarray(fam_rows) == fam_q, 1.0, 1.0 - cfg.w_inst).astype(np.float32)
+    if cfg.ce_tau > 0 and ce_q is not None and ce_q >= 0:
+        ce = np.asarray(ce_rows, np.float32)
+        known = ce >= 0
+        f[known] *= np.exp(-np.abs(ce[known] - ce_q) / cfg.ce_tau).astype(np.float32)
+    return f
+
+
+def build_index(lib, cfg: AnalogConfig = AnalogConfig(), seed: int = 0, ce=None, fam=None) -> dict:
+    """``ce`` / ``fam``: optional per-library-row collision energy (eV, -1 unknown) and
+    instrument family (casmi.models.featurize.instrument_family), stored per index row."""
     meta = lib.meta
     ok = np.flatnonzero(lib.n > 0)
     rng = np.random.default_rng(seed)
@@ -97,6 +118,8 @@ def build_index(lib, cfg: AnalogConfig = AnalogConfig(), seed: int = 0) -> dict:
         "ik14": key.ik.to_numpy(),
         "n_lib_rows": len(meta),
         "n_main": lib.n_main,
+        "ce": None if ce is None else np.asarray(ce, np.float32)[rows],
+        "fam": None if fam is None else np.asarray(fam, dtype=object)[rows],
         **mats,
     }
 
@@ -106,9 +129,11 @@ def save_index(index: dict, path: str) -> None:
     p.mkdir(parents=True, exist_ok=True)
     sp.save_npz(p / "frag.npz", index["frag"])
     sp.save_npz(p / "nl.npz", index["nl"])
-    pd.DataFrame({k: index[k] for k in ("rows", "mode_i", "mass", "ik14")}).to_parquet(
-        p / "rows.parquet", index=False
-    )
+    cols = {k: index[k] for k in ("rows", "mode_i", "mass", "ik14")}
+    for k in ("ce", "fam"):
+        if index.get(k) is not None:
+            cols[k] = index[k]
+    pd.DataFrame(cols).to_parquet(p / "rows.parquet", index=False)
     (p / "layout.json").write_text(
         json.dumps({"n_lib_rows": int(index["n_lib_rows"]), "n_main": int(index["n_main"])})
     )
@@ -128,6 +153,8 @@ class AnalogIndex:
         r = pd.read_parquet(p / "rows.parquet")
         self.rows, self.mode_i = r.rows.to_numpy(), r.mode_i.to_numpy()
         self.mass, self.ik14 = r.mass.to_numpy(), r.ik14.to_numpy()
+        self.ce = r.ce.to_numpy(np.float32) if "ce" in r else None
+        self.fam = r.fam.to_numpy(dtype=object) if "fam" in r else None
         lay = p / "layout.json"
         layout = json.loads(lay.read_text()) if lay.exists() else {}
         # rows >= n_main belong to external libraries (SpectralLibrary(extra=...) layout)
@@ -193,7 +220,9 @@ class AnalogIndex:
         s[~self.allowed[lo:hi]] = 0
         return lo, s
 
-    def analogs(self, spectra, precursor_mz, modes, mass: float, lib=None) -> pd.Series:
+    def analogs(
+        self, spectra, precursor_mz, modes, mass: float, lib=None, ces=None, instruments=None
+    ) -> pd.Series:
         """Best similarity per analog structure (ik14), top_k, sorted descending.
 
         With ``lib`` (the SpectralLibrary the index was built over) and ``cfg.exact_top_rows``
@@ -203,10 +232,16 @@ class AnalogIndex:
         cfg = self.cfg
         best: dict[str, float] = {}
         lib_prec = lib.meta.precursor_mz.to_numpy() if lib is not None else None
-        for (mz, it), p, m in zip(spectra, precursor_mz, modes, strict=True):
+        weigh = (cfg.w_inst > 0 or cfg.ce_tau > 0) and self.fam is not None
+        for qi, ((mz, it), p, m) in enumerate(zip(spectra, precursor_mz, modes, strict=True)):
             lo, s = self._proxy(mz, it, p, m, mass)
             if not len(s):
                 continue
+            if weigh:
+                fam_q = instrument_family(instruments[qi]) if instruments is not None else "other"
+                ce_q = float(ces[qi]) if ces is not None else -1.0
+                hi = lo + len(s)
+                s = s * comparability(self.fam[lo:hi], self.ce[lo:hi], fam_q, ce_q, cfg)
             keep = np.flatnonzero(s >= cfg.min_sim)
             cap = cfg.exact_top_rows if (lib is not None and cfg.exact_top_rows) else 10 * cfg.top_k
             if len(keep) > cap:  # only the best spectra can make the top-k
@@ -217,6 +252,10 @@ class AnalogIndex:
                     row = self.rows[lo + i]
                     lmz, lit = lib.spectrum(row)
                     s[i] = modified_cosine(qmz, qit, lmz, lit, p - lib_prec[row], cfg.exact_tol)
+                if weigh:
+                    s[keep] *= comparability(
+                        self.fam[lo + keep], self.ce[lo + keep], fam_q, ce_q, cfg
+                    )
                 keep = keep[s[keep] >= cfg.min_sim]
             for i in keep:
                 k = self.ik14[lo + i]

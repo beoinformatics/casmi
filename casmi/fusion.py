@@ -95,6 +95,8 @@ class FusionConfig:
     formula_max_spectra: int = 8
     analog_power: float = 4.0  # analog weights = similarity ** power
     analog_exact_rows: int = 0  # exact modified-cosine re-scoring of the best proxy rows (0 = off)
+    analog_w_inst: float = 0.0  # AnalogConfig.w_inst (instrument-family comparability)
+    analog_ce_tau: float = 0.0  # AnalogConfig.ce_tau (collision-energy comparability)
     generate: bool = False  # analog-derived candidates (casmi.candidates.generate) join the window
     # documentation prior added to the booster's score at ranking time (the 003 rule:
     # in_coconut + log1p(n_pmid) / 5), so a fusion trained without documentation features can
@@ -128,8 +130,13 @@ class FusionFeaturizer:
         self.learned, self.cfg = learned, cfg
         self.base = learned.base
         self.analog = analog
-        if analog is not None and cfg.analog_exact_rows:
-            analog.cfg = replace(analog.cfg, exact_top_rows=cfg.analog_exact_rows)
+        if analog is not None:
+            analog.cfg = replace(
+                analog.cfg,
+                exact_top_rows=cfg.analog_exact_rows,
+                w_inst=cfg.analog_w_inst,
+                ce_tau=cfg.analog_ce_tau,
+            )
         self.formula = formula or FormulaScorer()
         self.fragment = fragment or FragmentScorer()
 
@@ -155,7 +162,9 @@ class FusionFeaturizer:
         an, asmi = pd.Series(dtype=float), []
         if self.analog is not None:
             lib = base.lib if cfg.analog_exact_rows else None
-            an = self.analog.analogs(spectra, precursor_mz, modes, m, lib=lib)
+            an = self.analog.analogs(
+                spectra, precursor_mz, modes, m, lib=lib, ces=ces, instruments=instruments
+            )
             asmi = [base.smiles_of.get(k) for k in an.index]
             ok = [j for j, x in enumerate(asmi) if x]
             an, asmi = an.iloc[ok], [asmi[j] for j in ok]

@@ -88,7 +88,7 @@ class _Analog:
         self.cfg = AnalogConfig()
         self.mass_of_ik = {"QUERC": chem.monoisotopic_mass(QUERCETIN)}
 
-    def analogs(self, spectra, precursor_mz, modes, mass, lib=None):
+    def analogs(self, spectra, precursor_mz, modes, mass, lib=None, **kw):
         return pd.Series({"QUERC": 0.85})
 
 

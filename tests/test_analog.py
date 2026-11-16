@@ -33,3 +33,16 @@ def test_set_mask_pads_external_rows_and_excludes_structures():
     assert idx.allowed.tolist() == [True, False, True, True]
     idx.set_mask(np.array([True, True, True, True]), exclude_ik14={"K1"})
     assert idx.allowed.tolist() == [False, True, True, False]
+
+
+def test_comparability_weights():
+    from casmi.candidates.analog import AnalogConfig, comparability
+
+    fam = np.array(["qtof", "orbitrap", "qtof"], dtype=object)
+    ce = np.array([20.0, 20.0, -1.0], np.float32)
+    off = comparability(fam, ce, "qtof", 20.0, AnalogConfig())
+    assert off.tolist() == [1.0, 1.0, 1.0]
+    w = comparability(fam, ce, "qtof", 40.0, AnalogConfig(w_inst=0.5, ce_tau=20.0))
+    assert abs(w[0] - np.exp(-1.0)) < 1e-6  # same family, 20 eV off
+    assert abs(w[1] - 0.5 * np.exp(-1.0)) < 1e-6  # other family, 20 eV off
+    assert w[2] == 1.0  # unknown CE: no CE penalty, same family
