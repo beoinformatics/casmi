@@ -418,6 +418,9 @@ def evaluate(
         for q in queries:
             flag = q.doc_poor if cond == "c2h" else q.ik14 in has_ref
             results.setdefault(q.split, {}).setdefault(cond, []).append((rr[q.qid], flag))
+            results.setdefault("_flags", {}).setdefault(q.split, {}).setdefault(cond, []).append(
+                bool(flag)
+            )
         results.setdefault("_timing", {})[cond] = {"prepare_s": t_prep, "s_per_query": t_pred}
         by_split = {}
         for q in queries:
@@ -550,6 +553,7 @@ def main() -> None:
         "timing": res["_timing"],
         "workers": args.workers,
         "ranks": res.get("_ranks", {}),
+        "flags": res.get("_flags", {}),  # per query: in the scored subset (c1/c1s/c1x/c2h)
     }
     payload["cfg"] = kw
     (out / f"{args.predictor}{args.tag}.json").write_text(

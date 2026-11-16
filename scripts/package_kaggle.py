@@ -49,7 +49,8 @@ sys.path.insert(0, code_dir)
 dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
 fpf = glob.glob("/kaggle/input/**/casmi_fp_full.json", recursive=True)
 models = glob.glob("/kaggle/input/**/casmi_models.json", recursive=True)
-if models or dbf:  # separate datasets (models; full DB; its fingerprints): one merged tree
+libx = glob.glob("/kaggle/input/**/casmi_libext.json", recursive=True)
+if models or dbf or libx:  # separate datasets (models; full DB; libraries): one merged tree
     merged = "/kaggle/working/artifacts"
     os.makedirs(merged, exist_ok=True)
     for name in os.listdir(root):
@@ -59,6 +60,10 @@ if models or dbf:  # separate datasets (models; full DB; its fingerprints): one 
         mdir = os.path.join(os.path.dirname(models[0]), "models")
         if not os.path.exists(os.path.join(merged, "models")):
             os.symlink(mdir, os.path.join(merged, "models"))
+    for x in libx:  # external spectral libraries: library_ext_<name>/ dirs
+        for name in os.listdir(os.path.dirname(x)):
+            if name.startswith("library_ext") and not os.path.exists(os.path.join(merged, name)):
+                os.symlink(os.path.join(os.path.dirname(x), name), os.path.join(merged, name))
     if dbf:
         dfull = os.path.join(merged, "db_full")
         os.makedirs(dfull, exist_ok=True)
@@ -108,6 +113,13 @@ def main() -> None:
         " cid_meta.parquet) -> dataset casmi26-db-full, mounted as artifacts/db_full",
     )
     ap.add_argument("--cfg", default="{}", help="pipeline cfg dict (JSON) baked into the notebook")
+    ap.add_argument(
+        "--library-extra",
+        nargs="*",
+        default=[],
+        help="artifacts/<dir> external library indexes (scripts/build_external_library.py) ->"
+        " small dataset casmi26-libext; pair with cfg library_extra",
+    )
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
     ap.add_argument(
@@ -218,6 +230,26 @@ def main() -> None:
             )
         )
         sources.append(f"{args.user}/casmi26-models")
+    if args.library_extra:
+        ld = out / "kaggle_libext"
+        if ld.exists():
+            shutil.rmtree(ld)
+        for d in args.library_extra:
+            for f in ("peaks.npz", "meta.parquet", "structures.parquet", "config.json"):
+                link_or_copy(art / d / f, ld / d / f)
+        (ld / "casmi_libext.json").write_text(json.dumps({"marker": "casmi26 external libraries"}))
+        (ld / "dataset-metadata.json").write_text(
+            json.dumps(
+                {
+                    "title": "casmi26-libext",
+                    "id": f"{args.user}/casmi26-libext",
+                    "licenses": [{"name": "other"}],
+                    "isPrivate": True,
+                },
+                indent=2,
+            )
+        )
+        sources.append(f"{args.user}/casmi26-libext")
     if args.db_full:
         dd = out / "kaggle_db_full"
         if dd.exists():
