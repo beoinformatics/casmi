@@ -1,7 +1,7 @@
 # 008 · external spectral libraries (MassBank 2026.11 + GNPS) as class-1 references
 
 - **Date:** 2026-11-16
-- **Status:** pending
+- **Status:** scored (ref 58425114, submitted 2026-11-16 10:29 CET) — **+0.004 vs 005, inside noise**
 - **Git commit:** `5612447`+ (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` v4, `casmi26-code` (versioned 2026-11-16, with
   `SpectralLibrary(extra=...)`), `casmi26-models` v2 (gpu3, cleavage_v3), **new**
@@ -52,12 +52,21 @@ Threshold 0.5/0.6 was tested and rejected (class-2 losses).
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** – of – teams
-- **Notebook runtime:** –
+- **Public LB:** **0.247** (005: 0.243, 006: 0.240, 007: 0.225)
+- **Rank:** ~4,000s of ~5,350 teams (CLI shows only the first page)
+- **Notebook runtime:** 12 min (1,005,327 external spectra loaded; 1.74 s/molecule, 400 molecules)
 - **Submission message:** "008 = 005 + external spectral libraries (MassBank 2026.11, GNPS) as class-1 references"
 
 ## Notes
+
+- **Outcome:** +0.004. The direct-hit route that is worth +0.16 / +0.38 on covered validation
+  structures moved the LB by noise. Either the current MassBank/GNPS dumps hold spectra for very
+  few hidden-test molecules, or the organisers' class 1 means "has reference spectra *in train*"
+  (other libraries/instruments of the same molecule), which our train-library search already
+  handles. Both readings say the external libraries are not where the 0.24 → 0.48 gap sits.
+- Next: a diagnostics run of the notebook (per-molecule library-hit count, best cosine, window
+  size) and one LB probe (predictions kept only for molecules with a library hit) to decompose
+  the 0.247 into class-1 and class-2 parts before any further modelling.
 
 - What validation cannot tell: how many hidden-test molecules have spectra in these dumps.
   Decision rule: inside the 0.22–0.24 band → the class-1 hypothesis is wrong or the external

@@ -660,3 +660,14 @@ GNPS covers every np_tune structure and three quarters of nplib. The external hi
 +0.16 / +0.38 on covered structures; c2 is unchanged (the 3.5M-spectrum library does not add
 false hits above 0.7 at a rate that matters: Δc2 within ±0.01). Query time 44 → 113 ms (c2),
 300 → 765 ms (c1x). Shipped as **008** = 005 config + `library_extra` (dataset casmi26-libext).
+
+**008 on the LB: 0.247** (005: 0.243). The class-1 route that gives +0.16 / +0.38 on covered
+validation structures is worth +0.004 on the LB: inside noise, sixth submission in the
+0.22–0.25 band. Two readings, both saying the external dumps are not where the gap is: (a) the
+hidden-test molecules' spectra are not in current MassBank/GNPS beyond what train already
+ingested; (b) "has public reference spectra" means spectra *in train* (our c1), which the
+train-library search already serves. The validation ↔ LB mismatch is now the central problem:
+nothing short of the learned ranker (003) has moved the LB, while validation has moved by 0.1–0.4.
+Next: decompose the LB score with the notebook's own per-molecule diagnostics (library-hit count,
+best cosine, window size, adduct, peak count) and one probe submission (predictions kept only
+for molecules with a library hit) → class-1 share and per-class MRR on the hidden test.
