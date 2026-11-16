@@ -41,25 +41,71 @@ def cosine_greedy(mz1, it1, mz2, it2, tol: float = 0.01) -> float:
     return float(score / (np.linalg.norm(it1) * np.linalg.norm(it2)))
 
 
+META_COLS = [
+    "ik14",
+    "mass",
+    "adduct",
+    "ionization_mode",
+    "precursor_mz",
+    "ingest_lib",
+    "start",
+    "n",
+]
+
+
+def load_structures(path: str = "artifacts/library", extra: tuple[str, ...] | list[str] = ()):
+    """structures.parquet of the main library followed by those of the extra libraries
+    (ik14, smiles, std_ik14); the main library's SMILES wins for a shared structure."""
+    parts = [pd.read_parquet(Path(x) / "structures.parquet") for x in (path, *extra)]
+    return pd.concat(parts, ignore_index=True).drop_duplicates(["ik14", "std_ik14"])
+
+
 class SpectralLibrary:
-    def __init__(self, path: str = "artifacts/library"):
-        p = Path(path)
-        peaks = np.load(p / "peaks.npz")
-        self.mz, self.it = peaks["mz"], peaks["intensity"]
-        self.meta = pd.read_parquet(p / "meta.parquet")
+    """The train peak index, optionally followed by external libraries in the same layout
+    (scripts/build_external_library.py). Rows [0, n_main) are the train spectra, so a mask over
+    train rows (scripts/evaluate.py) still applies; extra rows are searchable unless excluded."""
+
+    def __init__(self, path: str = "artifacts/library", extra: tuple[str, ...] | list[str] = ()):
+        metas, mzs, its, offset = [], [], [], 0
+        for i, x in enumerate((path, *extra)):
+            p = Path(x)
+            peaks = np.load(p / "peaks.npz")
+            meta = pd.read_parquet(p / "meta.parquet")[META_COLS]
+            meta["start"] = meta.start.to_numpy() + offset
+            meta["extra"] = i > 0
+            offset += len(peaks["mz"])
+            metas.append(meta)
+            mzs.append(peaks["mz"])
+            its.append(peaks["intensity"])
+            if i == 0:
+                self.n_main = len(meta)
+        self.mz, self.it = np.concatenate(mzs), np.concatenate(its)
+        self.meta = pd.concat(metas, ignore_index=True)
         self.start = self.meta.start.to_numpy()
         self.n = self.meta.n.to_numpy()
         self.mode = self.meta.ionization_mode.to_numpy()
         self.ik14_arr = self.meta.ik14.to_numpy(dtype=object)
         self.mass_arr = self.meta.mass.to_numpy()
+        self.src = self.meta.ingest_lib.to_numpy(dtype=object)
+        self.is_extra = self.meta.extra.to_numpy()
         self.set_mask(np.ones(len(self.meta), bool))
 
     def spectrum(self, row: int):
         s, n = self.start[row], self.n[row]
         return self.mz[s : s + n], self.it[s : s + n]
 
-    def set_mask(self, mask: np.ndarray) -> None:
-        """Restrict the searchable library to rows where mask is True (e.g. per condition)."""
+    def set_mask(self, mask: np.ndarray, exclude_extra_ik14=None) -> None:
+        """Restrict the searchable library to rows where mask is True (e.g. per condition).
+        A mask over the main library only is padded with True for the extra rows;
+        ``exclude_extra_ik14`` additionally drops extra rows of those structures (validation:
+        a held-out structure's public spectra)."""
+        mask = np.asarray(mask, bool)
+        if len(mask) == self.n_main and len(self.meta) > self.n_main:
+            mask = np.concatenate([mask, np.ones(len(self.meta) - self.n_main, bool)])
+        if exclude_extra_ik14:
+            mask = mask & ~(
+                self.is_extra & pd.Series(self.ik14_arr).isin(exclude_extra_ik14).to_numpy()
+            )
         rows = np.flatnonzero(mask & (self.n > 0))
         order = np.argsort(self.mass_arr[rows], kind="stable")
         self.rows = rows[order]

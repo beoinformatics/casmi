@@ -38,7 +38,10 @@ CONDITIONS = ("c1", "c2", "c3")
 #        hidden-test class-2 compounds are not in train, so the train safety net is removed for
 #        the held-out structures (2026-11-16; on the 2.84M DB 47 % of nplib truths were train-only)
 HARD_CONDITIONS = ("c1s", "c2h", "c3")
-ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h", "c2e")
+#   c1x  hidden-test class 1: no train spectra of the structure in the library (as c2), but its
+#        spectra in the *external* libraries (predictor cfg library_extra) stay; scored on the
+#        structures that have such spectra
+ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h", "c2e", "c1x")
 CONTEXT_OF = {"c2h": "c2"}  # c2h reuses c2 predictions; only the scored subset differs
 SPARSE_REFS = 2
 PROGRESS_EVERY = 250
@@ -173,14 +176,21 @@ class Baseline:
     validation structures (all their standard IK14s) are removed from the DB."""
 
     def __init__(
-        self, db: str = "artifacts/db/candidates.parquet", library: str = "artifacts/library", **cfg
+        self,
+        db: str = "artifacts/db/candidates.parquet",
+        library: str = "artifacts/library",
+        library_extra=(),
+        **cfg,
     ):
+        """``library_extra``: external library dirs (scripts/build_external_library.py) searched
+        next to the train library; their spectra of held-out structures are removed under every
+        condition except c1/c1s/c1x."""
         from casmi.candidates.baseline import BaselineConfig, BaselineRanker
         from casmi.candidates.db import CandidateDB
-        from casmi.candidates.library import SpectralLibrary
+        from casmi.candidates.library import SpectralLibrary, load_structures
 
-        self.lib = SpectralLibrary(library)
-        st = pd.read_parquet(Path(library) / "structures.parquet")
+        self.lib = SpectralLibrary(library, extra=tuple(library_extra))
+        st = load_structures(library, tuple(library_extra))
         self.ranker = BaselineRanker(self.lib, CandidateDB(db), st, BaselineConfig(**cfg))
 
     def external_std(self, std_ik14s: set[str]) -> set[str]:
@@ -195,7 +205,8 @@ class Baseline:
         return set(t.ik14[t.in_pubchem | t.in_coconut])
 
     def prepare(self, ctx: Context) -> None:
-        self.lib.set_mask(ctx.library)
+        public = ctx.condition in ("c1", "c1s", "c1x")
+        self.lib.set_mask(ctx.library, exclude_extra_ik14=None if public else ctx.extra["val_ik14"])
         ex, mask = set(), set()
         val_std = {s for k in ctx.extra["val_ik14"] for s in self.ranker.std_of.get(k, [])}
         ext = self.external_std(val_std) if ctx.condition == "c2e" else set()
@@ -205,7 +216,7 @@ class Baseline:
                 ex.update(std)
             if ctx.condition == "c2e":  # keep the truth only where an external source has it
                 ex.update(s for s in std if s not in ext)
-            if ctx.condition not in ("c1", "c1s"):  # no public spectra -> no deposit flags
+            if not public:  # no public spectra -> no deposit flags
                 mask.update(std)
         self.ranker.exclude_std = ex
         self.ranker.mask_spectral_std = mask
@@ -230,10 +241,11 @@ class Learned(Baseline):
         train: str = "data/raw/train.parquet",
         db: str = "artifacts/db/candidates.parquet",
         library: str = "artifacts/library",
+        library_extra=(),
         **cfg,
     ):
         """``fp`` defaults to the fingerprints next to ``db`` (chunked store or .npy)."""
-        super().__init__(db=db, library=library)
+        super().__init__(db=db, library=library, library_extra=library_extra)
         from casmi.candidates.fpstore import fp_path, load_fp
         from casmi.candidates.learned import (
             LearnedConfig,
@@ -399,6 +411,10 @@ def evaluate(
             )
         # c1 is only meaningful where the structure actually has reference spectra
         has_ref = set(rows.ik14[ctx.library & (assign.split.to_numpy() != 0)])
+        if cond == "c1x":  # scored where an external library has spectra of the structure
+            lib = getattr(predictor, "lib", None)
+            has_ref = set(lib.ik14_arr[lib.is_extra]) if lib is not None else set()
+            has_ref &= ctx.extra["val_ik14"]
         for q in queries:
             flag = q.doc_poor if cond == "c2h" else q.ik14 in has_ref
             results.setdefault(q.split, {}).setdefault(cond, []).append((rr[q.qid], flag))
@@ -450,7 +466,7 @@ def summarise(results) -> pd.DataFrame:
             rr = np.array([v[0] for v in vals])
             ref = np.array([v[1] for v in vals])
             rec["n"] = len(rr)
-            if cond in ("c1", "c1s", "c2h"):  # scored on the flagged subset only
+            if cond in ("c1", "c1s", "c1x", "c2h"):  # scored on the flagged subset only
                 rec[cond] = rr[ref].mean() if ref.any() else np.nan
                 rec[f"{cond}_n"] = int(ref.sum())
             else:

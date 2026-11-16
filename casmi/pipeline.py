@@ -31,7 +31,7 @@ import pandas as pd
 from casmi import chem, io
 from casmi.candidates.baseline import BaselineConfig, BaselineRanker
 from casmi.candidates.db import CandidateDB
-from casmi.candidates.library import SpectralLibrary
+from casmi.candidates.library import SpectralLibrary, load_structures
 
 FALLBACK_PPM = (10.0, 30.0, 100.0)
 
@@ -133,14 +133,19 @@ def run(
         db_path = None
     t0 = time.time()
     art = Path(artifacts)
-    lib = SpectralLibrary(str(art / "library"))
+    # cfg "library_extra": external library dirs under artifacts/ (MassBank, GNPS ...) searched
+    # next to the train library; their structures can be emitted as hits like train structures
+    lib_extra = [str(art / x) for x in cfg.pop("library_extra", [])]
+    lib = SpectralLibrary(str(art / "library"), extra=lib_extra)
     lib.set_mask(~library_junk(lib.meta))
+    if lib_extra:
+        print(f"external libraries: {lib_extra} ({int(lib.is_extra.sum()):,} spectra)", flush=True)
     pcfg = io.PreprocessConfig(
         **json.loads((art / "library/config.json").read_text())["preprocess"]
     )
     db = CandidateDB(db_path or str(art / db_dir / "candidates.parquet"))
     print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/' + db_dir})", flush=True)
-    st = pd.read_parquet(art / "library/structures.parquet")
+    st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
     base_cfg = ranker.cfg
