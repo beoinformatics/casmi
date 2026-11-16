@@ -340,10 +340,14 @@ def main() -> None:
             )
         else:
             train_cmd = f"python {args.script} --out {args.out} {args.script_args}"
+        # per-pod log/pid names: REMOTE lives on the shared network volume, and two pods using
+        # plain train.log/train.pid made one runner see the other's pid, declare its own job
+        # STOPPED and terminate a pod mid-training (2026-11-16, cleavage v4)
+        logname, pidname = f"train_{pod.id}.log", f"train_{pod.id}.pid"
         cmd = (
             # (cmd &) in a subshell: nothing keeps the ssh session's fds open, so ssh returns
             f"cd {REMOTE} && (setsid nohup {train_cmd} "
-            "> train.log 2>&1 < /dev/null & echo $! > train.pid) "
+            f"> {logname} 2>&1 < /dev/null & echo $! > {pidname}) "
             "&& echo started"
         )
         pod.ssh(cmd)
@@ -357,10 +361,10 @@ def main() -> None:
             pod.check_deadline()
             try:
                 r = pod.ssh(
-                    f"cd {REMOTE} && grep -v Warning train.log; "
+                    f"cd {REMOTE} && grep -v Warning {logname}; "
                     # never `pgrep -f`: it matches the ssh shell that runs this very check
                     # always exit 0: a finished job must not look like a failed poll
-                    "kill -0 $(cat train.pid) 2>/dev/null && echo RUNNING || echo STOPPED"
+                    f"kill -0 $(cat {pidname}) 2>/dev/null && echo RUNNING || echo STOPPED"
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                 # transient network trouble (ours or theirs) must not kill a finished run
@@ -388,7 +392,7 @@ def main() -> None:
                 except Exception as e:
                     log(f"checkpoint pull failed: {str(e)[:120]}")
         pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
-        pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
+        pod.rsync([f"{REMOTE}/{logname}"], args.out + "/train.log", up=False)
         log(f"downloaded to {args.out} ({time.time() - t0:.0f}s total)")
     except BaseException as e:
         log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
@@ -400,10 +404,10 @@ def main() -> None:
             Path(args.out).mkdir(parents=True, exist_ok=True)
             while True:
                 try:
-                    stop = f"cd {REMOTE} && kill $(cat train.pid) 2>/dev/null; sleep 2"
+                    stop = f"cd {REMOTE} && kill $(cat {pidname}) 2>/dev/null; sleep 2"
                     pod.ssh(stop, check=False)
                     pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
-                    pod.rsync([f"{REMOTE}/train.log"], args.out + "/train.log", up=False)
+                    pod.rsync([f"{REMOTE}/{logname}"], args.out + "/train.log", up=False)
                     log("salvaged partial output")
                     break
                 except Exception as e2:
