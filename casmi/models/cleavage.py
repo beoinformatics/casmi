@@ -277,7 +277,7 @@ def molecule_tensors(smiles: str, cond: np.ndarray):
 
 
 class ForwardScorer:
-    MAX_CACHE = 20_000
+    MAX_CACHE = 2_000
 
     def __init__(self, path: str, ppm: float = 15.0, min_da: float = 0.003):
         cfg = json.loads((Path(path) / "config.json").read_text())["model"]

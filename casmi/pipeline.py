@@ -123,7 +123,10 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     if frag_weight > 0:
         from casmi.fragment import FragmentScorer
 
-        frag = FragmentScorer()
+        # small cache: the default 50k tables (0.1-4 MB each) grew by ~100 MB per molecule and
+        # killed the Kaggle kernel at ~270 molecules (009 v16); structures recur only within a
+        # molecule (learned reranker + fusion), so a few hundred entries are enough
+        frag = FragmentScorer(cache_size=256)
     learned = LearnedRanker(base, fp, net, lcfg, fwd=fwd, frag=frag)
     if kind == "learned":
         return learned
