@@ -308,7 +308,10 @@ def main() -> None:
     ap.add_argument("--max-records", type=int, default=0, help="per file, for tests")
     args = ap.parse_args()
     t0 = time.time()
+    cfg_d = json.loads((Path(args.train_library) / "config.json").read_text())
+    cfg = io.PreprocessConfig(**cfg_d["preprocess"])
 
+    # records keep only preprocessed float32 peaks (raw Python tuples of 1M GNPS spectra don't fit)
     recs = []
     for spec, it, mk in ((args.msp, iter_msp, msp_record), (args.mgf, iter_mgf, mgf_record)):
         for item in spec:
@@ -318,6 +321,11 @@ def main() -> None:
                 n_raw += 1
                 x = mk(r, lib)
                 if x is not None and x["peaks"]:
+                    pk = np.array(x.pop("peaks"), dtype=np.float64)
+                    mz, inten = io.preprocess(pk[:, 0], pk[:, 1], x["precursor_mz"], cfg)
+                    if len(mz) == 0:
+                        continue
+                    x["mz"], x["it"] = mz, inten
                     recs.append(x)
                     n_keep += 1
                 if args.max_records and n_raw >= args.max_records:
@@ -340,8 +348,6 @@ def main() -> None:
         f"{len(uniq):,} distinct SMILES, {n_bad:,} unparsable ({time.time() - t0:.0f}s)", flush=True
     )
 
-    cfg_d = json.loads((Path(args.train_library) / "config.json").read_text())
-    cfg = io.PreprocessConfig(**cfg_d["preprocess"])
     train_ik = set(pq.read_table(args.train_ik14, columns=["ik14"]).column(0).to_pylist())
 
     rows, mz_parts, it_parts = [], [], []
@@ -352,10 +358,7 @@ def main() -> None:
         ik, std_ik, smi, mass = s
         if mass is None or not (100 <= mass <= 1500):
             continue
-        pk = np.array(r["peaks"], dtype=np.float64)
-        mz, it = io.preprocess(pk[:, 0], pk[:, 1], r["precursor_mz"], cfg)
-        if len(mz) == 0:
-            continue
+        mz, it = r["mz"], r["it"]
         adduct, ppm = resolve_adduct(r["adduct_raw"], mass, r["precursor_mz"], r["mode"])
         mode = r["mode"] or (
             "negative" if adduct.endswith("-") else "positive" if adduct != "?" else None
