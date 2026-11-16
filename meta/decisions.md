@@ -5,6 +5,30 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 — coverage first: the 90M full-PubChem DB becomes the candidate DB
+
+**Decision:** the learned pipeline runs on the full-PubChem DB (90.2M structures, built
+2026-11-14 for submission 002 and kept) instead of the 2.84M literature/COCONUT/train DB, and
+coverage and prior changes are judged on the new honest condition **c2e** (nplib_holdout), where
+a held-out structure stays in the DB only if an external source has it.
+
+**Why:** 47 % of the nplib truths sit in the 2.84M DB only as training structures, which no
+hidden-test class-2 compound is; c2 hid this and reported 0.52 where the LB paid 0.24. Under c2e
+the full DB scores 0.363 against 0.276 for the small one (gpu3, prior 0.1, no rerank), the
+dilution cost being 0.02–0.05. The 0.48 public pipelines all screen a ~106M PubChem tier; their
+documentation prior matters because it ranks that tier, which is why ours showed nothing inside
+a DB already filtered to documented compounds.
+
+**Consequences:** fingerprints are served from a chunked zstd store (4.4 GB, own Kaggle dataset
+casmi26-fp-full); the notebook config carries `"db": "db_full"`; the documentation prior
+(PMID, COCONUT, substance/synonym counts, NP-source flags — never spectral-deposit flags) is
+re-tuned on the full DB under c2e. The fork-a-leading-notebook route was considered and declined
+(CC BY-NC-SA assets, no offline validation, the median is that fork).
+
+**What would change it:** 007 on the LB below 005 (0.243) by more than noise (~0.005).
+
+---
+
 ## 2026-11-15 (late) — spectral-deposit flags leak class-1 membership into class-2 validation
 
 **Decision:** features derived from the existence of public spectra (PubChem depositor flags for

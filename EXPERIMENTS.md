@@ -527,3 +527,42 @@ held-out structures' spectral-deposit flags masked under c2, gpu3 + prior 0.1: b
 masked simulation overstates the damage (it turns the flag off for every truth, whereas on the LB
 class-1 truths keep it and are mostly caught by the library anyway; LB −0.003), but the sign is
 settled: weight 0.
+
+## 2026-11-16 · Coverage: the full-PubChem DB under the learned ranker, honest class-2 condition
+
+**Why the LB barely moved (0.239 → 0.243 over 003–006):** every change reordered candidates
+inside a DB that, for test-like chemistry, often lacks the answer. In the 2.84M DB only 53 % of
+the nplib truths are present through an external source (PubChem-with-literature or COCONUT);
+47 % are there only as training structures, and hidden-test class-2 compounds are never in
+train. c2 keeps the truth in the DB regardless, so validation never showed it. The 0.48 public
+pipelines screen a 105.9M PubChem tier (plus LOTUS/ChEBI/LIPID MAPS/PubChemLite) and report 78 %
+recall of the answer in their 25 slots; full PubChem gives 80 % on nplib (BACKLOG, 2026-11-14).
+
+**New condition c2e** (`scripts/evaluate.py`): like c2, but a held-out structure stays in the
+DB only if PubChem/COCONUT has it (the train safety net is removed). 807 / 2,250 validation
+structures have an external source in the 2.84M DB, 2,024 / 2,250 in the 90.2M DB.
+
+**Fingerprints for the 90.2M DB** (`scripts/build_fingerprints.py --chunked`,
+`casmi.candidates.fpstore.ChunkedFP`): Morgan-2048 is 2 % dense, so one zstd chunk per DB row
+group gives 4.41 GB instead of a 23 GB .npy (4.8×), 24 ms per 5k-row window. Built locally in
+29 min on 6 cores (0.07 ms/structure; 14,376 unparsable SMILES, 0.016 %). The pipeline picks the
+DB with cfg `"db": "db_full"`. Candidates per query at ±10 ppm: nplib median 54 → 1,030
+(p90 500 → 11,218), np_tune 191 → 5,347 (p90 602 → 13,175).
+
+**Learned ranker gpu3 + prior 0.1, no rerank, 300 nplib / 125 np_tune queries:**
+
+| DB | np_tune c2 | np_tune c2e | nplib c2 | nplib c2e |
+|---|---:|---:|---:|---:|
+| 2.84M | 0.724 | 0.719 | 0.475 | **0.276** |
+| 90.2M | 0.701 | 0.701 | 0.423 | **0.363** |
+
+Reading: dilution by 20× more candidates costs 0.02 (np_tune) / 0.05 (nplib c2); coverage
+returns +0.09 on the honest nplib number (+32 % relative). The ranker separates the truth from
+thousands of undocumented isomers far better than the popularity prior did in 002 (which gained
+only +0.006 on the LB from the same DB). The honest small-DB number (0.276) is also the first
+validation figure in the LB's range (0.243), so c2e on nplib becomes the decision metric for
+coverage and prior changes. Baseline (popularity) ranker for reference, 40 queries: nplib c2
+0.217 → c2e 0.158.
+
+**Shipped as submission 007** (005 config + `db_full`); the prior-weight sweep on the full DB
+(0.2, 0.3, c2e) runs next, since the documentation prior should matter more in the big tier.
