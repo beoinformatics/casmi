@@ -671,3 +671,11 @@ nothing short of the learned ranker (003) has moved the LB, while validation has
 Next: decompose the LB score with the notebook's own per-molecule diagnostics (library-hit count,
 best cosine, window size, adduct, peak count) and one probe submission (predictions kept only
 for molecules with a library hit) → class-1 share and per-class MRR on the hidden test.
+
+**LB decomposition (2026-11-16, after 008).** Notebook v13 wrote per-molecule diagnostics, which
+turned out to describe the public stand-in test (all 400 molecules cosine-1.0 enveda-180 hits):
+Kaggle's hidden-test rerun is never visible, so the hidden test can only be probed through LB
+scores. Pipeline cfg `"probe": "hits"` blanks every molecule without a library hit (dummy "C");
+`"nohits"` the complement. Probe A = 008 + `probe: hits` (v14). Reading: score_A is the class-1
+contribution to 0.247; with validation class-1 MRR 0.85–0.95 the hit share is ≈ score_A / 0.9;
+the rest, 0.247 − score_A, is what the ranker earns on molecules without public spectra.

@@ -64,9 +64,13 @@ Threshold 0.5/0.6 was tested and rejected (class-2 losses).
   few hidden-test molecules, or the organisers' class 1 means "has reference spectra *in train*"
   (other libraries/instruments of the same molecule), which our train-library search already
   handles. Both readings say the external libraries are not where the 0.24 → 0.48 gap sits.
-- Next: a diagnostics run of the notebook (per-molecule library-hit count, best cosine, window
-  size) and one LB probe (predictions kept only for molecules with a library hit) to decompose
-  the 0.247 into class-1 and class-2 parts before any further modelling.
+- **Lesson (v13):** a notebook's saved output comes from the run on the public stand-in
+  `test.parquet` (enveda-180 copies: every molecule a cosine-1.0 hit, masses ≤ 439 Da); Kaggle's
+  rerun on the hidden test is scored but never shown. Per-molecule diagnostics of the hidden
+  test are therefore unobtainable; the only channel is the LB score of a notebook whose logic
+  blanks part of its own predictions (pipeline cfg `"probe": "hits" | "nohits"`).
+- **Probe A** (notebook v14, 008 config + `probe: hits`): predictions kept only for molecules with
+  a library hit ≥ 0.7. score_A = share_hit × MRR_hit; 0.247 − score_A = class-2/3 contribution.
 
 - What validation cannot tell: how many hidden-test molecules have spectra in these dumps.
   Decision rule: inside the 0.22–0.24 band → the class-1 hypothesis is wrong or the external
