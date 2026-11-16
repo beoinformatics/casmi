@@ -213,6 +213,20 @@ class LearnedRanker:
         scores = base.lib.score_structures(spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol)
         hits = scores[scores >= cfg.hit_threshold]
         out, seen_ik, used_std = [], set(), set()
+        info = {
+            "mass": m,
+            "n_hits": len(hits),
+            "n_lib": len(scores),
+            "best_cos": float(scores.iloc[0]) if len(scores) else float("nan"),
+            "hit_src": "",
+            "n_window": 0,
+            "top_score": float("nan"),
+            "score_gap": float("nan"),
+        }
+        if len(hits):
+            rows = base.lib.window_rows(m, cfg.ppm)
+            src = base.lib.src[rows[base.lib.ik14_arr[rows] == hits.index[0]]]
+            info["hit_src"] = ",".join(sorted(set(src.tolist())))
 
         def add(smi):
             k = chem.inchikey14(smi)
@@ -241,11 +255,16 @@ class LearnedRanker:
                 sim = aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
-                for smi in win.sort_values("score", ascending=False, kind="stable").smiles:
+                win = win.sort_values("score", ascending=False, kind="stable")
+                sc = win.score.to_numpy()
+                info["n_window"] = len(win)
+                info["top_score"] = float(sc[0])
+                info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
+                for smi in win.smiles:
                     if len(out) >= cfg.n_out:
                         break
                     add(smi)
-        return out, {"mass": m, "n_hits": len(hits)}
+        return out, info
 
 
 def ce_instrument_columns(

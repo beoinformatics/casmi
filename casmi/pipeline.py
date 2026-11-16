@@ -155,23 +155,40 @@ def run(
     groups = list(test.groupby("molecule_id", sort=False))
     if limit:
         groups = groups[:limit]
-    rows, t1 = [], time.time()
+    rows, diag, t1 = [], [], time.time()
     for mid, g in groups:
         spectra = io.preprocess_frame(g, pcfg)
         modes = g.ionization_mode.to_numpy()
         extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
-        out = []
+        out, info = [], {}
         for ppm in FALLBACK_PPM:  # widen the window only if nothing was found
             ranker.cfg = replace(base_cfg, ppm=ppm)
-            out, _ = ranker.rank(
+            out, info = ranker.rank(
                 g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
             )
             if out:
                 break
         rows.append((mid, ";".join(out) if out else "C"))
+        # per-molecule diagnostics (what the test looks like to the pipeline; no labels involved)
+        diag.append(
+            {
+                "molecule_id": mid,
+                "n_spectra": len(g),
+                "n_peaks": int(sum(len(mz) for mz, _ in spectra)),
+                "mode": "".join(sorted({m[0] for m in modes})),
+                "adducts": ",".join(sorted(set(g.adduct.tolist()))),
+                "precursor_mz": float(g.precursor_mz.median()),
+                "ppm": ppm,
+                "n_out": len(out),
+                **{k: v for k, v in info.items() if k != "fusion"},
+            }
+        )
     ranker.cfg = base_cfg
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
+    diag_path = Path(out_path).with_name("diagnostics.csv")
+    pd.DataFrame(diag).to_csv(diag_path, index=False)
+    print(f"diagnostics -> {diag_path}", flush=True)
     dt = time.time() - t1
     print(
         f"{len(sub)} molecules in {dt:.0f}s ({dt / max(len(sub), 1):.2f} s/molecule); "
