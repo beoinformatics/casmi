@@ -5,6 +5,22 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (evening) — the public LB is 124 molecules: every move since 003 was noise
+
+**Decision:** LB differences below ~0.05 are not evidence. The two "the LB tracks the np split"
+inferences (004, 007) are withdrawn; the reversal of the full DB stands on validation grounds
+(np_tune −0.02, the "holds on both splits" rule), not on the LB. Submissions are reserved for
+changes whose expected effect is ≥ 0.1 and for probes that decompose the score.
+
+**Why:** the LB page states 31 % of the test data ≈ 124 molecules. SE of an MRR near 0.25 is
+≈ 0.035 (one rank-1 hit = 0.008). 004–008 span 0.223–0.247 (< 1 SE). Only 001 → 003 (0.175 →
+0.239) was real.
+
+**Consequences:** probe A (008 + `probe: hits`) decomposes 0.247 into class-1 and class-2/3
+contributions; a result ≥ 0.15 or ≤ 0.05 is interpretable, anything in between is not.
+
+---
+
 ## 2026-11-16 (later) — reversal: back to the 2.84M DB; the LB tracks the np splits, not nplib
 
 **Decision:** submission 007 (full 90.2M DB under the learned ranker) scored 0.225 against

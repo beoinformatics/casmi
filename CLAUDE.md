@@ -115,6 +115,10 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
 - **The local `test.parquet` is a stand-in.** All 1,213 spectra are exact copies of `enveda-180`
   train spectra, and Kaggle swaps in the hidden test at scoring. Use it only to check format and
   runtime; local "accuracy" on it is meaningless, because every molecule gets a cosine-1.0 hit.
+- **Public LB = 31 % of the test** (user pasted the LB page, 2026-11-16): ≈ 124 of ~400
+  molecules; one rank-1 hit is worth 0.008, and the standard error of a score near 0.25 is
+  ≈ 0.035. Differences below ~0.05 between submissions are noise; the final ranking uses the
+  other 69 %. Judge changes on validation and design LB probes for effects ≥ 0.1.
 - First LB score: **0.175**, against a validation np_holdout blend of 0.530. The validation
   splits are optimistic for the hidden test (see meta/submissions/001-baseline.md).
 - The Kaggle image has no RDKit. Attach the public dataset `metric/rdkit-2026-3-3-wheel` and
