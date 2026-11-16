@@ -151,7 +151,14 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
                 f" {len(lib.meta):,} (cfg library_extra must match the index build)"
             )
         print(f"analog index: {analog} ({len(aidx.rows):,} spectra)", flush=True)
-    ranker = FusionRanker.load(FusionFeaturizer(learned, fcfg, analog=aidx), str(art / fusion))
+    # the featurizer does the fusion path's fragment scoring: share the small-cache scorer (its
+    # own default FragmentScorer() kept 50k tables -> the v18 memory growth)
+    if frag is None:
+        from casmi.fragment import FragmentScorer
+
+        frag = FragmentScorer(cache_size=256)
+    fz = FusionFeaturizer(learned, fcfg, fragment=frag, analog=aidx)
+    ranker = FusionRanker.load(fz, str(art / fusion))
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
     return ranker
 
