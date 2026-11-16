@@ -846,3 +846,23 @@ unrelated, so the vote has to be learned (gated on `an_max_tan`-like evidence), 
 np_holdout: 0.808 → 0.821 with the vote. Cost: 209 s for 425 queries (0.5 s/query) at 3 threads.
 Decision: exact re-scoring on for every analog feature build from here; comparability weights
 (`w_inst`, `ce_tau`) being swept next.
+
+**Comparability weights (Step 2 sweep, pod, `artifacts/pod_an1/diag_{winst05,cetau20,w03_t40}`,
+exact 300, index with CE / instrument family):** documented nplib c2 vote alone 0.309 → **0.357**
+with w_inst 0.5 (0.355 with w_inst 0.3 + ce_tau 40; ce_tau 20 alone 0.310), but np_holdout vote
+0.379 → **0.137** (0.229 / 0.409): the only timsTOF references are the drug-like e180 spectra, so
+penalising other instruments removes the NP relatives exactly for timsTOF queries — the hidden
+test's instrument. Combos unchanged (0.557 → 0.556 / 0.561 / 0.562). **Comparability weights stay
+off**; the instrument-family match could become a fusion feature later, never a hard weight.
+
+**Fusion variants on the pod query set (`artifacts/pod_an1/eval/`):** `fusion_mono` (all 1,125
+queries, monotone documentation + library features): np_holdout 0.854 / 0.860 / 0.852, nplib
+0.598 / 0.603 / 0.270 — the nplib c2 gain sits on undocumented answers (0.442 → 0.719; the
+prior, which costs them 0.14 in the base, is down-weighted) while **documented answers stay at
+0.504 (base 0.500) and documented c1 drops to 0.492 (base 0.634)**. `fusion_nodoc` + ranking-time
+prior 0.3: np_holdout c2 0.518, nplib documented c2 0.470. Neither ships. Scoreboard on the
+test-like subset (documented nplib c2, 163 queries): base 0.500, **v4 rerank 0.532**, fusion_doc
+0.441, fusion_nosid 0.458, fusion_mono 0.504, nodoc + prior 0.470, old combined 0.403. Every
+fusion trained on np_tune + e180 fails there: the training queries are either prior-decided
+(np_tune) or drug-like and undocumented (e180). A fusion needs training windows that look like
+documented NP-like class-2 queries.
