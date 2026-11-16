@@ -866,3 +866,18 @@ test-like subset (documented nplib c2, 163 queries): base 0.500, **v4 rerank 0.5
 fusion trained on np_tune + e180 fails there: the training queries are either prior-decided
 (np_tune) or drug-like and undocumented (e180). A fusion needs training windows that look like
 documented NP-like class-2 queries.
+
+**Fusion recipe change (2026-11-16, evening): test-like training windows.** `scripts/build_fusion_pool.py`
+builds fusion rows from train structures in no validation split that look like hidden-test
+class 2: documented (PubChem literature or COCONUT), NP-score ≥ the splits' threshold (0.45),
+spectra from the non-timsTOF NP libraries, test adducts; under c2 their spectra leave the library
+and their depositor flags are masked, under c1 the non-query spectra stay. Caveat: gpu3 trained
+on these structures, so its similarity features are optimistic for the answer — the judge
+(documented nplib, never seen by gpu3 or the fusion) will show whether the fusion over-trusts
+them. New fusion feature `fwd_cos`: the cleavage model's cosine for the fragment-scored rows
+([M±H] spectra, ≤ 45 heavy atoms; v4 is the one validated class-2 gain, +0.03 on documented
+nplib). Pod job `artifacts/pod_an2`: analog index over train + external libraries → pool (800
+structures, c2 + c1) and np_tune (c1 + c2) rows with exact analogs (300 re-scored rows),
+analog-derived candidates and fwd_cos → `fusion_pool_mono` (monotone documentation) and
+`fusion_pool_nodoc` (+ ranking-time prior 0.3) → evaluation on np_holdout + nplib with the
+same featurizer settings.
