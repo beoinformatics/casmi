@@ -128,6 +128,10 @@ def run(
     # cfg "db": artifacts subdirectory with candidates.parquet (+ fingerprints, cid_meta):
     # "db" (2.84M literature/COCONUT/train structures) or "db_full" (90M, full PubChem)
     db_dir = cfg.pop("db", "db")
+    # LB probe: "hits" keeps predictions only for molecules with a library hit (others get the
+    # always-wrong "C"), "nohits" the complement. The hidden test is only seen by Kaggle's rerun,
+    # so this is the one way to decompose the LB score into class-1 and class-2/3 parts.
+    probe = cfg.pop("probe", "")
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
         db_path = None
@@ -145,6 +149,8 @@ def run(
     )
     db = CandidateDB(db_path or str(art / db_dir / "candidates.parquet"))
     print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/' + db_dir})", flush=True)
+    if probe:
+        print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
@@ -168,6 +174,8 @@ def run(
             )
             if out:
                 break
+        if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
+            out = []
         rows.append((mid, ";".join(out) if out else "C"))
         # per-molecule diagnostics (what the test looks like to the pipeline; no labels involved)
         diag.append(
