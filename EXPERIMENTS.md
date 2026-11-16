@@ -881,3 +881,20 @@ structures, c2 + c1) and np_tune (c1 + c2) rows with exact analogs (300 re-score
 analog-derived candidates and fwd_cos → `fusion_pool_mono` (monotone documentation) and
 `fusion_pool_nodoc` (+ ranking-time prior 0.3) → evaluation on np_holdout + nplib with the
 same featurizer settings.
+
+**Analog features in the fusion training data (pod 1 result, 2026-11-16 19:45;
+`artifacts/pod_an1/fusion/train.parquet`, np_tune + e180, c1 / c1s / c2, proxy similarity,
+index over train + MassBank + GNPS, 2.1 s/query):** the strongest new feature is **`an_max_tan`**
+— the candidate's maximum Tanimoto to any of the 50 spectral neighbours — answer median 0.62 vs
+decoy 0.22 (np_tune c2), 0.58 vs 0.22 (e180 c2); the weighted vote itself separates far less
+(0.17 vs 0.12). Retrained fusions, 5-fold OOF np_tune c2: documented-only **0.911** (0.891 without
+analog features; 003 score 0.739), importances sim_gap 0.29, `an_max_tan` 0.22, log_n_pmid 0.15;
+monotone-doc **0.862** (0.818 before), sim_gap 0.72, `an_max_tan` 0.05. `dep_spectral` on c2
+answers is 0 (mask verified). Models `artifacts/models/fusion_an_{doc,mono}`; evaluated on pod 2
+alongside the pool-trained variants. Pod 1 cost ≈ $5.6 (2.66 h A100) — CPU work; see the
+compute note below.
+
+**Compute (2026-11-16):** none of the evaluation / feature-build jobs use the GPU (models load on
+CPU); the two A100 pods bought CPU time at $2.1/h. From here: Kaggle CPU notebooks (free, 4 cores,
+30 GB, 12 h) or RunPod CPU pods with the volume for evaluations and builds; GPU pods only for
+training. RunPod balance ≈ $6.5 at 19:20.
