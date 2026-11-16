@@ -926,3 +926,11 @@ generated candidates, the forward model. Caveat: the pool answers were seen by g
 fusion may over-trust `sim_*` on unseen chemistry — the nplib numbers above are the clean check
 and say it still gains. `fusion_an_doc` (analogs, but np_tune + e180 training) confirms the
 recipe matters: +0.02 on documented nplib against +0.126.
+
+**Pod 2 remaining variants (2026-11-16 20:47; pod terminated 20:53, 2.0 h RTX PRO 4500 ≈ $1.4):**
+`fusion_pool_nodoc` + ranking-time prior 0.3: np_holdout c2 / c2e 0.588 / 0.579, nplib 0.605 /
+0.355 — the pool-trained spectral-only fusion keeps the class-3 gain but loses 0.26 on np_holdout
+against `fusion_pool_mono`; documentation must be a learned (monotone) feature, not an add-on.
+`fusion_an_mono` (np_tune + e180 training, proxy analog features): np_holdout c2 0.884, nplib
+c2 0.656, c2e unfinished (pod ended) — without the documented split it cannot be read; the
+earlier `fusion_mono` pattern (gain on undocumented answers only) makes it suspect.
