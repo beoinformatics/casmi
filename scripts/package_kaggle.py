@@ -47,22 +47,26 @@ code = glob.glob("/kaggle/input/**/casmi_code.json", recursive=True)
 code_dir = os.path.join(os.path.dirname(code[0]), "code") if code else os.path.join(root, "code")
 sys.path.insert(0, code_dir)
 dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
-db_path = os.path.join(os.path.dirname(dbf[0]), "db", "candidates.parquet") if dbf else None
 models = glob.glob("/kaggle/input/**/casmi_models.json", recursive=True)
-if models:  # separate (small, fast to version) models dataset: merge it into one artifacts tree
+if models or dbf:  # separate datasets (models; full DB + fingerprints): one merged artifacts tree
     merged = "/kaggle/working/artifacts"
     os.makedirs(merged, exist_ok=True)
     for name in os.listdir(root):
         if name != "models" and not os.path.exists(os.path.join(merged, name)):
             os.symlink(os.path.join(root, name), os.path.join(merged, name))
-    mdir = os.path.join(os.path.dirname(models[0]), "models")
-    if not os.path.exists(os.path.join(merged, "models")):
-        os.symlink(mdir, os.path.join(merged, "models"))
+    if models:
+        mdir = os.path.join(os.path.dirname(models[0]), "models")
+        if not os.path.exists(os.path.join(merged, "models")):
+            os.symlink(mdir, os.path.join(merged, "models"))
+    if dbf and not os.path.exists(os.path.join(merged, "db_full")):
+        os.symlink(os.path.join(os.path.dirname(dbf[0]), "db"), os.path.join(merged, "db_full"))
     root = merged
-print("code:", code_dir, "| db:", db_path or "artifacts default", "| models:", bool(models))
 import json
 from casmi import pipeline
 CFG = json.loads('__CFG__')   # {"ranker": "learned", "model": "models/gpu1", "prior_weight": 0.2}
+# cfg "db" selects artifacts/<db> (db or db_full); the legacy --db path is only for the baseline
+db_path = os.path.join(root, "db_full", "candidates.parquet") if dbf and "db" not in CFG else None
+print("code:", code_dir, "| db:", CFG.get("db", db_path or "db"), "| models:", bool(models))
 
 # 3. run
 test = find("/kaggle/input/**/test.parquet")
@@ -89,7 +93,12 @@ def main() -> None:
     ap.add_argument("--kernel", default="casmi26-inference")
     ap.add_argument("--artifacts", default="artifacts")
     ap.add_argument("--out", default="build")
-    ap.add_argument("--db-full", default="", help="path to a full candidate DB parquet")
+    ap.add_argument(
+        "--db-full",
+        default="",
+        help="directory with the full candidate DB (candidates.parquet, fp_morgan2_2048_zst/,"
+        " cid_meta.parquet) -> dataset casmi26-db-full, mounted as artifacts/db_full",
+    )
     ap.add_argument("--cfg", default="{}", help="pipeline cfg dict (JSON) baked into the notebook")
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
@@ -203,7 +212,14 @@ def main() -> None:
         sources.append(f"{args.user}/casmi26-models")
     if args.db_full:
         dd = out / "kaggle_db_full"
-        link_or_copy(Path(args.db_full), dd / "db" / "candidates.parquet")
+        if dd.exists():
+            shutil.rmtree(dd)
+        src = Path(args.db_full)
+        for f in ("candidates.parquet", "cid_meta.parquet"):
+            if (src / f).exists():
+                link_or_copy(src / f, dd / "db" / f)
+        for f in (src / "fp_morgan2_2048_zst").glob("*"):  # chunked store (fpstore.ChunkedFP)
+            link_or_copy(f, dd / "db" / "fp_morgan2_2048_zst" / f.name)
         (dd / "casmi_db_full.json").write_text(json.dumps({"marker": "casmi26 db full"}))
         (dd / "dataset-metadata.json").write_text(
             json.dumps(
