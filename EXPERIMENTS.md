@@ -805,3 +805,32 @@ the loaded library). `scripts/analog_diag.py` measures the ceiling (how similar 
 structure is to the analogs found; truth rank by model / prior / vote / model + w · vote). Pod job
 `artifacts/pod_an1`: diagnostic + the 2026-11-14 `combined` ranker on 300 nplib / 125 np_holdout,
 then the index over train + MassBank + GNPS and the fusion training data with analog features.
+
+**Cleavage v4 rerank, same 300 nplib / 125 np_holdout queries (2026-11-16, A100 pod,
+`artifacts/pod_fusion2c/eval/learned_pod_fwd4.json`):** gpu3 + prior 0.1 + v4 (fwd 0.15, frag 0.1,
+≤ 45 heavy atoms, [M±H]): np_holdout c1 / c2 / c2e **0.880 / 0.727 / 0.719** (base 0.870 /
+0.707 / 0.699; v3 0.874 / 0.715 / 0.707), nplib **0.577 / 0.511 / 0.291** (base 0.548 / 0.474 /
+0.274; v3 0.559 / 0.490 / 0.280). On nplib by answer documentation (163 documented / 137
+train-only): c2 documented 0.500 → 0.512 (v3) → **0.532 (v4)**, undocumented 0.442 → 0.463 →
+0.486. Holds on both splits and on the test-like subset: **v4 replaces v3 in the next shipped
+config** (`rerank_max_heavy` 45). Expected size: +0.02–0.04 on class-2 ranking, i.e. ≈ +0.02 on
+the LB — not a submission on its own. `fusion_doc_nosid` (no n_sid / n_syn / n_cids): np_holdout
+0.834 / 0.826, nplib 0.466 / 0.249 — still below base on nplib (documented c2 0.458 vs 0.500).
+
+**Analog propagation, Step 0 ceiling diagnostic (2026-11-16, A100 pod, `artifacts/pod_an1/diag/`,
+train-only index, proxy similarity, c2, 300 nplib / 125 np_holdout queries):** every query finds
+the full 50 analogs (min proxy sim 0.3; median best proxy sim 0.88). Documented nplib answers
+(163): an analog with Tanimoto ≥ 0.5 to the truth is among the 50 for **54 %** (≥ 0.7: 37 %), so
+the ceiling passes the plan's 30 % gate — but the proxy does not rank them: the Tanimoto of the
+*best-scoring* analog to the truth has median 0.19 and **corr(proxy sim, Tanimoto to truth) =
+−0.10**. Truth MRR@25 in the window: model 0.442, model + 0.1 prior 0.518, vote alone 0.258,
+prior alone 0.304, model + prior + 0.5 · vote **0.532** (+0.014). Where a ≥ 0.7 analog exists
+(60 queries) the vote reaches 0.406 and the combo 0.598 vs 0.583; without one (75) the vote is
+0.10. np_holdout (124 documented): model 0.295, prior alone **0.811**, model + prior 0.808, with
+vote 0.814 — the np split is decided by documentation alone, which confirms it cannot judge
+class-2 ranking. The 2026-11-14 `combined` ranker (vote + 0.1 prior, library hits first):
+np_holdout 0.882 / 0.749 / 0.741, nplib 0.733 (c1_n 110) / **0.375 / 0.219** vs base 0.474 /
+0.274 — the vote is not a ranker. Reading: the signal is there (half the queries have a close
+relative in the library) and the proxy similarity (fragment / neutral-loss bins) is what loses
+it; the exact modified cosine (Step 2) is the fix to test first, then the fusion learns how much
+to trust `an_top1_tan` / `an_vote` from `q_an_max_sim`.
