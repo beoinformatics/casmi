@@ -5,6 +5,24 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (night) — probe A: the LB is 0.09 class 1 + 0.16 class 2/3; class-2 ranking is the gap
+
+**Decision:** all effort goes to class-2 ranking on hidden-test-like chemistry: the fusion
+reranker (data built on a RunPod pod; the laptop OOMs at 5.6 GB), then model training against
+the failure the fusion features expose. nplib c2e and its doc-poor subset are the decision
+metrics; np_tune c2 (0.72) is known to be unrepresentative of the test. No further
+external-library or candidate-tier work; no submission below a validated +0.08.
+
+**Why:** probe A scored 0.091 (hits only) against 0.247 for the full 008. Direct public spectra
+cover ~10–15 % of the public-LB molecules; on the rest we score ≈ 0.18, the documentation prior
+alone ≈ 0.10 (001), and the 0.48 pipelines ≈ 0.4. Candidate coverage is not the visible
+problem (007's 90M DB: −0.02 ± 0.03), so it is ordering inside the window.
+
+**What would change it:** a probe showing the 0.156 is dominated by a few lucky molecules, or a
+validation split whose c2 reproduces ≈ 0.18 (then that split becomes the judge).
+
+---
+
 ## 2026-11-16 (evening) — the public LB is 124 molecules: every move since 003 was noise
 
 **Decision:** LB differences below ~0.05 are not evidence. The two "the LB tracks the np split"

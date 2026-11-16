@@ -69,8 +69,9 @@ Threshold 0.5/0.6 was tested and rejected (class-2 losses).
   rerun on the hidden test is scored but never shown. Per-molecule diagnostics of the hidden
   test are therefore unobtainable; the only channel is the LB score of a notebook whose logic
   blanks part of its own predictions (pipeline cfg `"probe": "hits" | "nohits"`).
-- **Probe A** (notebook v14, 008 config + `probe: hits`): predictions kept only for molecules with
-  a library hit ≥ 0.7. score_A = share_hit × MRR_hit; 0.247 − score_A = class-2/3 contribution.
+- **Probe A** (notebook v14, 008 config + `probe: hits`, ref 58427290): **0.091**. Class-1 route
+  = 0.091 of 0.247; molecules without a hit = 0.156 (≈ 0.18 MRR on ~88 % of the LB molecules).
+  The hidden test is almost entirely class 2/3 for us; the gap to 0.48 is class-2 ranking.
 
 - What validation cannot tell: how many hidden-test molecules have spectra in these dumps.
   Decision rule: inside the 0.22–0.24 band → the class-1 hypothesis is wrong or the external

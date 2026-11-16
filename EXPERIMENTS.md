@@ -679,3 +679,15 @@ scores. Pipeline cfg `"probe": "hits"` blanks every molecule without a library h
 `"nohits"` the complement. Probe A = 008 + `probe: hits` (v14). Reading: score_A is the class-1
 contribution to 0.247; with validation class-1 MRR 0.85–0.95 the hit share is ≈ score_A / 0.9;
 the rest, 0.247 − score_A, is what the ranker earns on molecules without public spectra.
+
+**Probe A: 0.091** (ref 58427290; 008's predictions kept only for molecules with a library hit
+≥ 0.7, dummy elsewhere; the public LB is ~124 molecules, SE ≈ 0.03). Decomposition of 008's 0.247:
+class-1 route (direct hits, train + MassBank + GNPS) = **0.091**; molecules without any hit =
+**0.156**. With class-1 MRR 0.85–0.95 on validation, ~10–15 % of the public-LB molecules have a
+public spectrum; on the other 85–90 % the ranker + prior earn ≈ 0.18 MRR, against np_tune c2
+0.72, nplib c2 0.47, nplib c2e 0.28–0.36. 001/003 history (0.175 → 0.239, both including the
+~0.09 hit part) puts the documentation prior alone at ≈ 0.10 on those molecules and the model at
+≈ 0.18. If the 0.48 pipelines get the same ~0.1 from hits, they earn ≈ 0.4 on the no-hit
+molecules: the whole gap is class-2 ranking on hidden-test chemistry, which none of our splits
+reproduces (nplib c2e / c2h come closest). The hit share also says the external libraries could
+never have moved the LB much (008 +0.004 is consistent).
