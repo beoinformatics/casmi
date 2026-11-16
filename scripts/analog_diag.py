@@ -31,7 +31,7 @@ from evaluate import Learned, build_context, build_queries  # noqa: E402
 from rdkit import DataStructs  # noqa: E402
 
 from casmi import splits  # noqa: E402
-from casmi.candidates.analog import AnalogIndex, _fps, vote  # noqa: E402
+from casmi.candidates.analog import AnalogConfig, AnalogIndex, _fps, vote  # noqa: E402
 from casmi.candidates.baseline import query_mass  # noqa: E402
 from casmi.candidates.combined import prior  # noqa: E402
 from casmi.models import featurize as F  # noqa: E402
@@ -65,6 +65,9 @@ def main() -> None:
     ap.add_argument("--analog", default="artifacts/analog")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--ppm", type=float, default=10.0)
+    ap.add_argument("--exact", type=int, default=0, help="modified-cosine re-scored rows (0 = off)")
+    ap.add_argument("--w-inst", type=float, default=0.0, help="AnalogConfig.w_inst")
+    ap.add_argument("--ce-tau", type=float, default=0.0, help="AnalogConfig.ce_tau")
     ap.add_argument("--out", default="artifacts/analog_diag")
     args = ap.parse_args()
     t0 = time.time()
@@ -86,7 +89,11 @@ def main() -> None:
 
     pred = Learned(model=args.model, db=args.db, prior_weight=0.1)
     base, learned = pred.ranker, pred.learned
-    aidx = AnalogIndex(args.analog)
+    aidx = AnalogIndex(
+        args.analog, AnalogConfig(exact_top_rows=args.exact, w_inst=args.w_inst, ce_tau=args.ce_tau)
+    )
+    if aidx.n_lib_rows != len(pred.lib.meta) and aidx.n_lib_rows > len(pred.lib.meta):
+        raise SystemExit("analog index covers more library rows than the loaded library")
     an_mass = dict(zip(aidx.ik14, aidx.mass, strict=True))  # structure mass per analog ik14
     # documented answer: PubChem literature or COCONUT (train-only DB entries are a validation
     # artefact; hidden-test class-2 answers are documented by definition)
@@ -123,7 +130,15 @@ def main() -> None:
                 "truth_in_window": bool(win.ik14.isin(truth_std[q.qid]).any()),
             }
             # ---- analogs and the ceiling
-            an = aidx.analogs(spectra, q.precursor_mz, modes, m)
+            an = aidx.analogs(
+                spectra,
+                q.precursor_mz,
+                modes,
+                m,
+                lib=pred.lib if args.exact else None,
+                ces=pred.ce[q.rows],
+                instruments=pred.inst[q.rows],
+            )
             asmi = [base.smiles_of.get(k) for k in an.index]
             ok = [j for j, s in enumerate(asmi) if s]
             an, asmi = an.iloc[ok], [asmi[j] for j in ok]
