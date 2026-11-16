@@ -635,3 +635,10 @@ validated effect since the learned ranker. Even with the spectrum present, a qua
 np_tune cases miss rank 1 (hit below 0.7, or a false hit above the truth) → threshold sweep
 and per-source calibration next. How much of the hidden test it covers is unknown until
 submitted (MassBank alone adds 367 structures; GNPS follows).
+
+**Hit threshold with MassBank attached** (same setup, c1x / c2 on all 125 + 300 queries):
+0.7 → np_tune 0.804 / 0.724, nplib 0.531 / 0.475; 0.6 → 0.807 / (c2 run OOM-killed next to the
+GNPS build); 0.5 → 0.849 / **0.593**, 0.865 / **0.433**. Lowering the cutoff gains ≤ 0.01 on the
+covered class-1 structures and loses 0.04–0.13 on class 2, because wrong train-library structures
+at 0.5–0.7 displace the model's ranking. The cutoff stays at 0.7; the remaining class-1 misses
+need a calibrated hit score (source, peak count, CE), not a lower bar.
