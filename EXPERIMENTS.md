@@ -592,3 +592,46 @@ np_tune recall@25 is 0.93 (small DB 0.97) and the full DB only adds decoys above
 **Decision reversed:** the 2.84M DB stays the shipped candidate DB; the full DB and the c2e
 condition remain as the honest coverage diagnostic. Candidate-tier changes are judged on
 np_tune/np_holdout first, like prior changes, and nplib c2e is reported alongside.
+
+## 2026-11-16 · External spectral libraries (class-1 route) and per-source library calibration
+
+**Why:** after 007 (LB 0.225) every change since 003 sits inside the LB's noise band (five
+submissions between 0.223 and 0.243). The organisers' class 1 is "has public reference
+spectra", train already contains GNPS/MassBank/MoNA ingests, so class-1 test molecules must
+have been removed from train while their spectra remain in the current public dumps. The 0.48
+public pipelines match 751 test spectra directly that way. We had no such route.
+
+**Per-source separability of the cosine search** (c1, 125 np_tune + 300 nplib queries, every
+library spectrum in the ±10 ppm window scored against the query; `artifacts/eval/lib_source_diag.*`):
+the true structure's best reference matches a timsTOF query at a median cosine of 0.88–0.90
+whether it comes from gnps, mona, riken, pluskal_ms2 or massbank (Orbitrap/QTOF), 0.83 msdial,
+0.79 drug_plus, 0.51 masaryk (low resolution). True ≥ 0.7 in 84–96 % of queries for the big
+sources; but a *wrong* structure also scores ≥ 0.7 in 23–38 % of the windows, and hits are
+ordered by raw cosine. Cross-instrument matching transfers; the weak point is false hits,
+which only a calibrated hit probability (source, peak count, CE distance) fused with the model
+score and documentation can resolve.
+
+**Ingestion** (`scripts/build_external_library.py`): MassBank 2026.11 (CC BY, GitHub release,
+144,692 records) and GNPS ALL_GNPS_NO_PROPOGATED (CC0, 2.2 GB) → `artifacts/library_ext_*`
+in the train-library layout (largest fragment + uncharge, metric IK14, train preprocessing
+config, adduct from the record when it fits the precursor within 0.02 Da else inferred).
+MassBank: 121,719 MS2 spectra, 9,908 structures, **367 structures in the test mass range not
+in train** (5,210 spectra). MoNA's bulk export needs an account (401 anonymous); deferred.
+`SpectralLibrary(path, extra=[...])` concatenates indexes; `set_mask(..., exclude_extra_ik14)`
+removes a held-out structure's public spectra under c2/c3 (otherwise the external library
+leaks the answer). Pipeline cfg `"library_extra": ["library_ext_massbank", ...]`.
+
+**New condition c1x** (hidden-test class 1): the structure's train spectra leave the library as
+in c2, its external-library spectra stay; scored on structures that have such spectra.
+Learned gpu3, prior 0.1, 2.84M DB, threshold 0.7:
+
+| split (n with MassBank spectra) | c2 | c1x | recall@1 c2 → c1x |
+|---|---:|---:|---:|
+| np_tune (107 / 125) | 0.750 | **0.843** | 0.61 → 0.76 |
+| nplib_holdout (52 / 300) | 0.534 | **0.855** | 0.42 → 0.81 |
+
+The direct external hit is worth +0.09 / +0.32 on the structures it covers, the largest
+validated effect since the learned ranker. Even with the spectrum present, a quarter of the
+np_tune cases miss rank 1 (hit below 0.7, or a false hit above the truth) → threshold sweep
+and per-source calibration next. How much of the hidden test it covers is unknown until
+submitted (MassBank alone adds 367 structures; GNPS follows).
