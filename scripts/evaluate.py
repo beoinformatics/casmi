@@ -290,12 +290,32 @@ class Learned(Baseline):
 class Fusion(Learned):
     """Phase 5: LightGBM reranker over library + model + documentation + fragmentation features."""
 
-    def __init__(self, fusion: str = "artifacts/models/fusion", frag_top_k: int = 20, **kw):
+    def __init__(
+        self, fusion: str = "artifacts/models/fusion", frag_top_k: int = 20, analog: str = "", **kw
+    ):
+        """``analog``: AnalogIndex dir built over this predictor's library layout (train + the
+        same ``library_extra``); its spectra are masked per condition like the library."""
         super().__init__(**kw)
         from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
 
-        fz = FusionFeaturizer(self.learned, FusionConfig(frag_top_k=frag_top_k))
+        self.aidx = None
+        if analog:
+            from casmi.candidates.analog import AnalogIndex
+
+            self.aidx = AnalogIndex(analog)
+            if self.aidx.n_lib_rows != len(self.lib.meta):
+                raise ValueError(
+                    f"analog index covers {self.aidx.n_lib_rows:,} library rows, the library has"
+                    f" {len(self.lib.meta):,}: build it with the same --extra libraries"
+                )
+        fz = FusionFeaturizer(self.learned, FusionConfig(frag_top_k=frag_top_k), analog=self.aidx)
         self.fusion = FusionRanker.load(fz, fusion)
+
+    def prepare(self, ctx: Context) -> None:
+        super().prepare(ctx)
+        if self.aidx is not None:
+            public = ctx.condition in ("c1", "c1s", "c1x")
+            self.aidx.set_mask(ctx.library, None if public else ctx.extra["val_ik14"])
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]

@@ -28,6 +28,17 @@ import pandas as pd
 
 from casmi.fusion import FEATURES
 
+DOC_FEATURES = (
+    "in_coconut",
+    "log_n_pmid",
+    "log_n_cids",
+    "coconut_np",
+    "dep_spectral",
+    "dep_np",
+    "log_n_sid",
+    "log_n_syn",
+)
+
 PARAMS = {
     "objective": "lambdarank",
     "metric": "ndcg",
@@ -90,6 +101,12 @@ def main() -> None:
     ap.add_argument("--data", default="artifacts/fusion/train.parquet")
     ap.add_argument("--out", default="artifacts/models/fusion")
     ap.add_argument("--features", nargs="*", default=None, help="subset of casmi.fusion.FEATURES")
+    ap.add_argument(
+        "--no-doc",
+        action="store_true",
+        help="drop the documentation features (in_coconut, n_pmid, n_cids, coconut_np, dep_*, "
+        "n_sid, n_syn): a spectral-only fusion; add the prior at ranking time instead",
+    )
     ap.add_argument("--rounds", type=int, default=2000)
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--folds", type=int, default=0, help="query-level K-fold (0 = one holdout)")
@@ -107,6 +124,8 @@ def main() -> None:
 
     df = pd.read_parquet(args.data)
     feats = args.features or [f for f in FEATURES if f in df.columns]
+    if args.no_doc:
+        feats = [f for f in feats if f not in DOC_FEATURES]
     missing = [f for f in FEATURES if f not in df.columns]
     if missing:
         print(f"features not in data (skipped): {missing}", flush=True)
@@ -177,6 +196,7 @@ def main() -> None:
                 "best_iteration": best,
                 "folds": args.folds,
                 "documented_only": args.documented_only,
+                "no_doc": args.no_doc,
                 "data": args.data,
                 "n_rows": len(df),
                 "n_queries": int(len(qids)),

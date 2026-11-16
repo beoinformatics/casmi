@@ -9,8 +9,9 @@ Artifacts layout (what scripts/package_kaggle.py bundles):
                                                   or fp_morgan2_2048_zst/, the chunked store)
     <artifacts>/models/<name>/{model.pt, config.json}
 
-``cfg`` is a dict: ``{"ranker": "baseline" | "learned", "model": "models/gpu1",
-"prior_weight": 0.2, ...}``; the remaining keys configure BaselineConfig (ppm, hit_threshold, ...).
+``cfg`` is a dict: ``{"ranker": "baseline" | "learned" | "fusion", "model": "models/gpu1",
+"prior_weight": 0.2, "fusion": "models/fusion", "analog": "analog", ...}``; the remaining keys
+configure BaselineConfig (ppm, hit_threshold, ...).
 
 The library is every train spectrum except bad labels (physical |ppm| > 100 for its labelled
 structure). Spectra are preprocessed with the config stored in library/config.json, so test and
@@ -59,6 +60,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
     fusion = cfg.pop("fusion", "models/fusion")
+    analog = cfg.pop("analog", "")  # AnalogIndex dir under artifacts/ (fusion an_* features)
     fwd_model = cfg.pop("fwd_model", "")
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
@@ -109,7 +111,18 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
 
     fcfg = FusionConfig(ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold)
-    ranker = FusionRanker.load(FusionFeaturizer(learned, fcfg), str(art / fusion))
+    aidx = None
+    if analog:
+        from casmi.candidates.analog import AnalogIndex
+
+        aidx = AnalogIndex(str(art / analog))
+        if aidx.n_lib_rows != len(lib.meta):
+            raise ValueError(
+                f"analog index {analog} covers {aidx.n_lib_rows:,} library rows, the library has"
+                f" {len(lib.meta):,} (cfg library_extra must match the index build)"
+            )
+        print(f"analog index: {analog} ({len(aidx.rows):,} spectra)", flush=True)
+    ranker = FusionRanker.load(FusionFeaturizer(learned, fcfg, analog=aidx), str(art / fusion))
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
     return ranker
 

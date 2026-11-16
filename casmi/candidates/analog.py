@@ -13,6 +13,7 @@ top-k analog structures a.
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -91,6 +92,8 @@ def build_index(lib, cfg: AnalogConfig = AnalogConfig(), seed: int = 0) -> dict:
         "mode_i": key.mode_i.to_numpy().astype(np.int8),
         "mass": key.mass.to_numpy(),
         "ik14": key.ik.to_numpy(),
+        "n_lib_rows": len(meta),
+        "n_main": lib.n_main,
         **mats,
     }
 
@@ -102,6 +105,9 @@ def save_index(index: dict, path: str) -> None:
     sp.save_npz(p / "nl.npz", index["nl"])
     pd.DataFrame({k: index[k] for k in ("rows", "mode_i", "mass", "ik14")}).to_parquet(
         p / "rows.parquet", index=False
+    )
+    (p / "layout.json").write_text(
+        json.dumps({"n_lib_rows": int(index["n_lib_rows"]), "n_main": int(index["n_main"])})
     )
 
 
@@ -119,6 +125,12 @@ class AnalogIndex:
         r = pd.read_parquet(p / "rows.parquet")
         self.rows, self.mode_i = r.rows.to_numpy(), r.mode_i.to_numpy()
         self.mass, self.ik14 = r.mass.to_numpy(), r.ik14.to_numpy()
+        lay = p / "layout.json"
+        layout = json.loads(lay.read_text()) if lay.exists() else {}
+        # rows >= n_main belong to external libraries (SpectralLibrary(extra=...) layout)
+        self.n_main = int(layout.get("n_main", self.rows.max() + 1))
+        self.n_lib_rows = int(layout.get("n_lib_rows", self.rows.max() + 1))
+        self.mass_of_ik: dict[str, float] = dict(zip(self.ik14, self.mass, strict=True))
         # contiguous [start, end) per mode
         self.mode_span = {
             m: (
@@ -129,9 +141,18 @@ class AnalogIndex:
         }
         self.allowed = np.ones(len(self.rows), bool)
 
-    def set_mask(self, lib_mask: np.ndarray) -> None:
-        """lib_mask over library rows (e.g. ctx.library): only those spectra may vote."""
-        self.allowed = lib_mask[self.rows]
+    def set_mask(self, lib_mask: np.ndarray, exclude_ik14=None) -> None:
+        """``lib_mask`` over library rows (e.g. ctx.library): only those spectra may vote. A mask
+        over the main (train) library only is padded with True for external-library rows;
+        ``exclude_ik14`` additionally silences every spectrum of those structures (validation:
+        a held-out structure's public spectra must not vote for it)."""
+        lib_mask = np.asarray(lib_mask, bool)
+        if len(lib_mask) < self.n_lib_rows:
+            lib_mask = np.concatenate([lib_mask, np.ones(self.n_lib_rows - len(lib_mask), bool)])
+        allowed = lib_mask[self.rows]
+        if exclude_ik14:
+            allowed &= ~pd.Series(self.ik14).isin(exclude_ik14).to_numpy()
+        self.allowed = allowed
 
     def analogs(self, spectra, precursor_mz, modes, mass: float) -> pd.Series:
         """Best similarity per analog structure (ik14), top_k, sorted descending."""
@@ -190,23 +211,33 @@ def _fps(smiles):
     return out
 
 
-def vote(candidate_smiles, analog_sims: pd.Series, analog_smiles, power: float = 4.0):
-    """Weighted mean Tanimoto of each candidate to the analog structures."""
+def vote_features(candidate_smiles, analog_sims: pd.Series, analog_smiles, power: float = 4.0):
+    """Per candidate: (weighted mean Tanimoto to the analog structures, Tanimoto to the single
+    best analog, max Tanimoto over the analogs). Weights are sim ** power; analogs are expected
+    sorted by similarity, best first. Zeros when there are no analogs."""
     n = len(candidate_smiles)
+    zero = np.zeros(n)
     if n == 0 or len(analog_sims) == 0:
-        return np.zeros(n)
+        return zero, zero.copy(), zero.copy()
     afp = _fps(analog_smiles)
     keep = [i for i, f in enumerate(afp) if f is not None]
     if not keep:
-        return np.zeros(n)
+        return zero, zero.copy(), zero.copy()
     afp = [afp[i] for i in keep]
     w = analog_sims.to_numpy()[keep] ** power
     cfp = _fps(candidate_smiles)
-    score = np.zeros(n)
+    valid = [i for i, f in enumerate(cfp) if f is not None]
+    vfp = [cfp[i] for i in valid]
+    score, top1, tmax = np.zeros(n), np.zeros(n), np.zeros(n)
     for j, (fa, wa) in enumerate(zip(afp, w, strict=True)):
-        valid = [i for i, f in enumerate(cfp) if f is not None]
-        if j == 0:
-            vfp = [cfp[i] for i in valid]
         t = np.array(DataStructs.BulkTanimotoSimilarity(fa, vfp))
         score[valid] += wa * t
-    return score / w.sum()
+        tmax[valid] = np.maximum(tmax[valid], t)
+        if j == 0:
+            top1[valid] = t
+    return score / w.sum(), top1, tmax
+
+
+def vote(candidate_smiles, analog_sims: pd.Series, analog_smiles, power: float = 4.0):
+    """Weighted mean Tanimoto of each candidate to the analog structures."""
+    return vote_features(candidate_smiles, analog_sims, analog_smiles, power)[0]

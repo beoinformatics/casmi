@@ -30,6 +30,7 @@ import pandas as pd
 import torch
 
 from casmi import chem
+from casmi.candidates.analog import AnalogIndex, vote_features
 from casmi.candidates.baseline import query_mass
 from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker
 from casmi.formula import FormulaScorer
@@ -67,7 +68,18 @@ FEATURES = [
     "n_spectra",
     "log_mass",
     "positive",
+    # analog propagation (casmi.candidates.analog): spectral neighbours within +-200 Da vote
+    # by structural similarity; zeros when no analog index is attached
+    "an_vote",
+    "an_vote_rank",
+    "an_vote_gap",
+    "an_top1_tan",
+    "an_max_tan",
+    "q_an_max_sim",
+    "q_an_n",
+    "q_an_shift",
 ]
+ANALOG_FEATURES = [f for f in FEATURES if f.startswith(("an_", "q_an_"))]
 
 
 @dataclass(frozen=True)
@@ -79,6 +91,11 @@ class FusionConfig:
     frag_top_k: int = 20  # fragment-score the top-K by model score (+ library hits)
     frag_max_spectra: int = 4
     formula_max_spectra: int = 8
+    analog_power: float = 4.0  # analog weights = similarity ** power
+    # documentation prior added to the booster's score at ranking time (the 003 rule:
+    # in_coconut + log1p(n_pmid) / 5), so a fusion trained without documentation features can
+    # still be combined with it, with a weight tuned separately
+    prior_weight: float = 0.0
     n_out: int = 25
 
     def to_dict(self) -> dict:
@@ -100,9 +117,13 @@ class FusionFeaturizer:
         cfg: FusionConfig = FusionConfig(),
         formula: FormulaScorer | None = None,
         fragment: FragmentScorer | None = None,
+        analog: AnalogIndex | None = None,
     ):
+        """``analog``: an AnalogIndex built over the same library layout (train, then the same
+        external libraries) as ``learned.base.lib``; without it the an_* features are zero."""
         self.learned, self.cfg = learned, cfg
         self.base = learned.base
+        self.analog = analog
         self.formula = formula or FormulaScorer()
         self.fragment = fragment or FragmentScorer()
 
@@ -189,18 +210,37 @@ class FusionFeaturizer:
         ).to_numpy()
 
         # ---- structure-level fragmentation for the top-K by model score and library hits
+        smiles = win.smiles.to_numpy()
         kq = cfg.frag_max_spectra
         sel = np.zeros(n, dtype=bool)
         sel[np.argsort(-sim_mean, kind="stable")[: cfg.frag_top_k]] = True
         sel |= lib_cos > 0
         fs = {k: np.full(n, np.nan) for k in ("share", "share_w", "n_frac", "comp")}
-        smiles = win.smiles.to_numpy()
         for i in np.flatnonzero(sel):
             r = self.fragment.score(smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq])
             for k in fs:
                 fs[k][i] = r[k]
         feat["frag_share"], feat["frag_share_w"] = fs["share"], fs["share_w"]
         feat["frag_n_frac"], feat["frag_comp"] = fs["n_frac"], fs["comp"]
+
+        # ---- analog propagation
+        an_vote = top1 = tmax = np.zeros(n)
+        an_max_sim = an_n = an_shift = 0.0
+        if self.analog is not None:
+            an = self.analog.analogs(spectra, precursor_mz, modes, m)
+            asmi = [base.smiles_of.get(k) for k in an.index]
+            ok = [j for j, x in enumerate(asmi) if x]
+            an, asmi = an.iloc[ok], [asmi[j] for j in ok]
+            if len(an):
+                an_vote, top1, tmax = vote_features(smiles, an, asmi, cfg.analog_power)
+                an_max_sim, an_n = float(an.iloc[0]), float(len(an))
+                an_shift = abs(m - self.analog.mass_of_ik.get(an.index[0], m))
+        feat["an_vote"], feat["an_top1_tan"], feat["an_max_tan"] = an_vote, top1, tmax
+        feat["an_vote_rank"] = _rank_desc(an_vote).astype(float)
+        feat["an_vote_gap"] = an_vote.max() - an_vote
+        feat["q_an_max_sim"] = np.full(n, an_max_sim)
+        feat["q_an_n"] = np.full(n, an_n)
+        feat["q_an_shift"] = np.full(n, an_shift)
 
         # ---- query-level
         feat["n_spectra"] = np.full(n, float(len(spectra)))
@@ -243,6 +283,9 @@ class FusionRanker:
             )
             return out, {**info, "fusion": False}
         score = self.booster.predict(cand[self.features].to_numpy(np.float32))
+        if self.fz.cfg.prior_weight:
+            prior = cand.in_coconut.to_numpy(float) + cand.log_n_pmid.to_numpy(float) / 5
+            score = score + self.fz.cfg.prior_weight * prior
         order = np.argsort(-score, kind="stable")
         out, seen = [], set()
         for i in order:
@@ -255,4 +298,4 @@ class FusionRanker:
         return out, {"n_candidates": len(cand), "fusion": True}
 
 
-__all__ = ["FEATURES", "FusionConfig", "FusionFeaturizer", "FusionRanker"]
+__all__ = ["ANALOG_FEATURES", "FEATURES", "FusionConfig", "FusionFeaturizer", "FusionRanker"]

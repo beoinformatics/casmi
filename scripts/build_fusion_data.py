@@ -43,6 +43,10 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=0, help="queries per split (0 = all)")
     ap.add_argument("--model", default="artifacts/models/gpu3")
     ap.add_argument("--frag-top-k", type=int, default=20)
+    ap.add_argument("--analog", default="", help="AnalogIndex dir (adds the an_* features)")
+    ap.add_argument(
+        "--library-extra", nargs="*", default=[], help="external library dirs (as in the pipeline)"
+    )
     ap.add_argument("--drop-unanswerable", action="store_true")
     ap.add_argument("--train", default="data/raw/train.parquet")
     ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
@@ -65,8 +69,15 @@ def main() -> None:
                 qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
             keep += qs
         queries = keep
-    pred = Learned(model=args.model)
-    fz = FusionFeaturizer(pred.learned, FusionConfig(frag_top_k=args.frag_top_k))
+    pred = Learned(model=args.model, library_extra=tuple(args.library_extra))
+    aidx = None
+    if args.analog:
+        from casmi.candidates.analog import AnalogIndex
+
+        aidx = AnalogIndex(args.analog)
+        if aidx.n_lib_rows != len(pred.lib.meta):
+            raise SystemExit("analog index / library layout mismatch (same --library-extra?)")
+    fz = FusionFeaturizer(pred.learned, FusionConfig(frag_top_k=args.frag_top_k), analog=aidx)
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     out = Path(args.out)
@@ -86,6 +97,9 @@ def main() -> None:
     for cond in args.conditions:
         ctx = build_context(cond, rows, assign)
         pred.prepare(ctx)
+        if aidx is not None:  # held-out structures' spectra (train and external) may not vote
+            public = cond in ("c1", "c1s", "c1x")
+            aidx.set_mask(ctx.library, None if public else ctx.extra["val_ik14"])
         t1, n_pos = time.time(), 0
         for i, q in enumerate(queries, 1):
             spectra = [pred.lib.spectrum(r) for r in q.rows]
