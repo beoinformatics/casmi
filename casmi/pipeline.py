@@ -61,6 +61,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
     fusion = cfg.pop("fusion", "models/fusion")
     analog = cfg.pop("analog", "")  # AnalogIndex dir under artifacts/ (fusion an_* features)
+    fusion_prior = cfg.pop("fusion_prior", 0.0)  # documentation prior added to the fusion score
     fwd_model = cfg.pop("fwd_model", "")
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
@@ -110,7 +111,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
 
-    fcfg = FusionConfig(ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold)
+    fcfg = FusionConfig(
+        ppm=bcfg.ppm, tol=bcfg.tol, hit_threshold=bcfg.hit_threshold, prior_weight=fusion_prior
+    )
     aidx = None
     if analog:
         from casmi.candidates.analog import AnalogIndex

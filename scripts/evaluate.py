@@ -291,7 +291,12 @@ class Fusion(Learned):
     """Phase 5: LightGBM reranker over library + model + documentation + fragmentation features."""
 
     def __init__(
-        self, fusion: str = "artifacts/models/fusion", frag_top_k: int = 20, analog: str = "", **kw
+        self,
+        fusion: str = "artifacts/models/fusion",
+        frag_top_k: int = 20,
+        analog: str = "",
+        fusion_prior: float = 0.0,
+        **kw,
     ):
         """``analog``: AnalogIndex dir built over this predictor's library layout (train + the
         same ``library_extra``); its spectra are masked per condition like the library."""
@@ -308,7 +313,8 @@ class Fusion(Learned):
                     f"analog index covers {self.aidx.n_lib_rows:,} library rows, the library has"
                     f" {len(self.lib.meta):,}: build it with the same --extra libraries"
                 )
-        fz = FusionFeaturizer(self.learned, FusionConfig(frag_top_k=frag_top_k), analog=self.aidx)
+        fcfg = FusionConfig(frag_top_k=frag_top_k, prior_weight=fusion_prior)
+        fz = FusionFeaturizer(self.learned, fcfg, analog=self.aidx)
         self.fusion = FusionRanker.load(fz, fusion)
 
     def prepare(self, ctx: Context) -> None:

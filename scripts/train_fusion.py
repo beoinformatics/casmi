@@ -26,7 +26,9 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from casmi.fusion import FEATURES
+from casmi.fusion import FEATURES, with_prior
+
+PRIOR_GRID = (0.1, 0.3, 0.6)
 
 DOC_FEATURES = (
     "in_coconut",
@@ -75,7 +77,9 @@ def mrr25(df: pd.DataFrame, score: np.ndarray) -> dict[str, float]:
 
 
 def fit(params: dict, tr: pd.DataFrame, va: pd.DataFrame, feats: list[str], rounds: int):
-    dtr = lgb.Dataset(tr[feats].to_numpy(np.float32), tr.label.to_numpy(), group=groups_of(tr))
+    dtr = lgb.Dataset(
+        tr[feats].to_numpy(np.float32), tr.label.to_numpy(), group=groups_of(tr), weight=tr.w
+    )
     dva = lgb.Dataset(va[feats].to_numpy(np.float32), va.label.to_numpy(), group=groups_of(va))
     booster = lgb.train(
         params,
@@ -117,6 +121,11 @@ def main() -> None:
         action="store_true",
         help="drop queries whose answer has no PubChem literature / COCONUT entry (see docstring)",
     )
+    ap.add_argument(
+        "--balance-splits",
+        action="store_true",
+        help="row weight 1 / (queries in the row's split): np_tune counts as much as e180",
+    )
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     t0 = time.time()
@@ -139,6 +148,11 @@ def main() -> None:
         df = df[df.qid.isin(doc_q)].reset_index(drop=True)
         by_split = df.drop_duplicates("qid").groupby("split").size().to_dict()
         print(f"documented-only: {len(doc_q)}/{n_all} queries kept {by_split}", flush=True)
+    df["w"] = 1.0
+    if args.balance_splits and "split" in df:
+        nq = df.drop_duplicates("qid").groupby("split").size()
+        df["w"] = (nq.max() / df.split.map(nq)).to_numpy(float)
+        print(f"split weights: {(nq.max() / nq).round(2).to_dict()}", flush=True)
     qids = df.qid.unique()
     rng = np.random.default_rng(args.seed)
     print(
@@ -175,6 +189,17 @@ def main() -> None:
         print(f"  {name:12s} {mrr25(va, sc)}")
     fusion_mrr = mrr25(va, va_score)
     print(f"  {'fusion':12s} {fusion_mrr}")
+    # fusion score standardised per query + w * documentation prior (casmi.fusion.with_prior)
+    prior_mrr = {}
+    for w in PRIOR_GRID:
+        sc = np.zeros(len(va))
+        for _, idx in va.groupby(["condition", "qid"], sort=False).indices.items():
+            sc[idx] = with_prior(va_score[idx], va.iloc[idx], w)
+        prior_mrr[w] = mrr25(va, sc)
+        print(f"  {'fusion+' + str(w) + 'prior':12s} {prior_mrr[w]}")
+        if "split" in va:
+            for s_, g in va.groupby("split"):
+                print(f"    {s_:14s} {mrr25(g, sc[g.index.to_numpy()])}")
     if "split" in va:
         for s, g in va.groupby("split"):
             print(f"    {s:14s} 003 {mrr25(g, reference_scores(g)['003 score'])}")
@@ -183,7 +208,9 @@ def main() -> None:
     imp = (imp / imp.sum()).sort_values(ascending=False)
     print("gain importance:\n" + imp.round(3).to_string())
 
-    dall = lgb.Dataset(df[feats].to_numpy(np.float32), df.label.to_numpy(), group=groups_of(df))
+    dall = lgb.Dataset(
+        df[feats].to_numpy(np.float32), df.label.to_numpy(), group=groups_of(df), weight=df.w
+    )
     final = lgb.train(params, dall, num_boost_round=best)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -197,10 +224,12 @@ def main() -> None:
                 "folds": args.folds,
                 "documented_only": args.documented_only,
                 "no_doc": args.no_doc,
+                "balance_splits": args.balance_splits,
                 "data": args.data,
                 "n_rows": len(df),
                 "n_queries": int(len(qids)),
                 "holdout_mrr": fusion_mrr,
+                "holdout_mrr_with_prior": {str(k): v for k, v in prior_mrr.items()},
                 "importance_gain": imp.round(4).to_dict(),
             },
             indent=1,

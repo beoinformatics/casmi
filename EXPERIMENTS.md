@@ -773,3 +773,35 @@ the LB class-2 level (≈ 0.18) says the hidden-test compounds are far less docu
 np_tune. `fusion_doc_nosid` (without n_sid / n_syn / n_cids): OOF c2 0.871. Honest judge: the
 documented nplib subset and np_holdout, both running on a pod
 (`artifacts/pod_fusion2/eval/*`), together with the v4 rerank on the same 300 queries.
+
+**Leak-free fusion evaluated (2026-11-16, A100 pod without the volume, 2 GB of inputs uploaded in
+81 s; `artifacts/pod_fusion2c/eval/fusion_pod_fusion_doc.json`):** `fusion_doc` (documented
+answers only, flags masked), gpu3 + prior 0.1, 300 nplib / 125 np_holdout:
+np_holdout c1 / c2 / c2e **0.886 / 0.827 / 0.819** (base 0.870 / 0.707 / 0.699);
+nplib **0.551 / 0.453 / 0.239** (base 0.548 / 0.474 / 0.274). The gain on the np split is the
+documentation prior weighted up (the OOF check showed the PMID count alone reaches 0.75 there);
+on nplib the same weighting **loses 0.02 (c2) / 0.035 (c2e)**. Fails the "holds on both splits"
+rule; not shipped. Lesson: a fusion trained on np_tune learns how documented np_tune compounds
+are, and that does not transfer to doc-poor chemistry.
+
+**Spectral-only fusion (`scripts/train_fusion.py --no-doc`, 22 features, all 1,125 queries, 5-fold
+OOF):** c1 / c1s / c2 0.897 / 0.877 / 0.884 overall, but by split e180 0.92 / 0.93 / 0.94 vs
+np_tune **0.70 / 0.49 / 0.41** (003 score 0.90 / 0.78 / 0.72; model alone ≈ 0.33 on np_tune c2).
+Adding the documentation prior at ranking time (`casmi.fusion.with_prior`: z-scored booster
+score + w · prior, `FusionConfig.prior_weight`) recovers np_tune c2 to 0.45 / 0.53 / 0.65 at
+w = 0.1 / 0.3 / 0.6, still below 003's 0.72; `--balance-splits` (np_tune rows weighted ×8) changes
+nothing (0.456 at w 0.1). Reading: the spectral features (sim_gap 0.74 of the gain) explain the
+e180 answers but not np_tune's; on timsTOF NP spectra the model margin is weak and documentation
+carries the split. Analog features are the next spectral signal to add (plan Step 1).
+
+**Analog propagation (`meta/analog_plan.md`, approved 2026-11-16, all steps):** `AnalogIndex` now
+records its library layout (`layout.json`), pads masks for external-library rows and takes
+`exclude_ik14` (held-out structures' public spectra may not vote); `vote_features()` returns the
+weighted Tanimoto, the Tanimoto to the best analog and the max over analogs. `FusionFeaturizer`
+gained `an_vote`, `an_vote_rank`, `an_vote_gap`, `an_top1_tan`, `an_max_tan`, `q_an_max_sim`,
+`q_an_n`, `q_an_shift` (zero without an index); the evaluator's `fusion` predictor,
+`build_fusion_data.py` and `pipeline.build_ranker` take an `analog` dir (layout check against
+the loaded library). `scripts/analog_diag.py` measures the ceiling (how similar the true
+structure is to the analogs found; truth rank by model / prior / vote / model + w · vote). Pod job
+`artifacts/pod_an1`: diagnostic + the 2026-11-14 `combined` ranker on 300 nplib / 125 np_holdout,
+then the index over train + MassBank + GNPS and the fusion training data with analog features.

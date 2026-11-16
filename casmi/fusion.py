@@ -253,6 +253,15 @@ class FusionFeaturizer:
         return out
 
 
+def with_prior(score: np.ndarray, cand: pd.DataFrame, weight: float) -> np.ndarray:
+    """z(score within the window) + weight * (in_coconut + log1p(n_pmid) / 5): the booster's
+    lambdarank scores have no fixed scale, so they are standardised per query first."""
+    sd = score.std()
+    z = (score - score.mean()) / sd if sd > 1e-9 else np.zeros_like(score)
+    prior = cand.in_coconut.to_numpy(float) + cand.log_n_pmid.to_numpy(float) / 5
+    return z + weight * prior
+
+
 class FusionRanker:
     def __init__(self, featurizer: FusionFeaturizer, booster, features: list[str] | None = None):
         self.fz, self.booster = featurizer, booster
@@ -284,8 +293,7 @@ class FusionRanker:
             return out, {**info, "fusion": False}
         score = self.booster.predict(cand[self.features].to_numpy(np.float32))
         if self.fz.cfg.prior_weight:
-            prior = cand.in_coconut.to_numpy(float) + cand.log_n_pmid.to_numpy(float) / 5
-            score = score + self.fz.cfg.prior_weight * prior
+            score = with_prior(score, cand, self.fz.cfg.prior_weight)
         order = np.argsort(-score, kind="stable")
         out, seen = [], set()
         for i in order:
@@ -298,4 +306,11 @@ class FusionRanker:
         return out, {"n_candidates": len(cand), "fusion": True}
 
 
-__all__ = ["ANALOG_FEATURES", "FEATURES", "FusionConfig", "FusionFeaturizer", "FusionRanker"]
+__all__ = [
+    "ANALOG_FEATURES",
+    "FEATURES",
+    "FusionConfig",
+    "FusionFeaturizer",
+    "FusionRanker",
+    "with_prior",
+]
