@@ -1,8 +1,30 @@
 # Analog propagation: plan (2026-11-16)
 
-Status: **draft for approval**. Scope source: AGENTS.md Phase 5 ("analog vote" fusion feature)
-and Phase 6 (analog generation); approved in principle 2026-11-15 (decisions.md "Next: analog
-propagation"). What exists, what is missing, and the order of work.
+Status: **approved 2026-11-16 (all steps, no per-step check-ins)**. Scope source: AGENTS.md
+Phase 5 ("analog vote" fusion feature) and Phase 6 (analog generation). What exists, what is
+missing, and the order of work.
+
+## Implementation status (2026-11-16, evening)
+
+- Step 0: `scripts/analog_diag.py` written (ceiling + truth ranks by model / prior / vote /
+  combos; `--exact`, `--w-inst`, `--ce-tau` sweeps). Running on pod `artifacts/pod_an1` with the
+  2026-11-14 `combined` ranker evaluation.
+- Step 1: done in code. `FusionFeaturizer` an_* features, `AnalogIndex` layout/mask/exclude,
+  `build_analog_index.py --extra` (train + MassBank + GNPS), evaluator / data builder / pipeline
+  `analog` option, packager `--analog`. The index and the fusion training data with analog
+  features are being built on the same pod. Training recipe still open: the documented-only
+  fusion lost on nplib (c2 −0.02, c2e −0.035) and a spectral-only fusion is e180-dominated, so
+  the an_* features will first be judged by the diagnostic and by `fusion_doc`-style and
+  `--no-doc` retrains on the new data.
+- Step 2: done in code, off by default. Exact modified cosine (`modified_cosine`,
+  `AnalogConfig.exact_top_rows`), comparability weights (`w_inst`, `ce_tau`; index built with
+  `--ce-inst` carries CE and instrument family per row). Settings to be swept with the diagnostic.
+- Step 3: done in code (`casmi/candidates/generate.py`, 33 biotransformations; generated rows
+  join the window with `an_generated = 1`, metric IK14, on-the-fly fingerprints;
+  `FusionConfig.generate`). Unit-tested (quercetin → isorhamnetin, apigenin glucoside → apigenin).
+  Not yet in any pod run.
+- Step 4: packager ready (`--analog`, `--fusion`); pipeline cfg `analog`, `generate`,
+  `analog_exact`, `fusion_prior`. No submission until the gates are met.
 
 ## What we already have (built 2026-11-14, never evaluated on the hard splits)
 
