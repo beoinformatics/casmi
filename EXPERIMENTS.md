@@ -566,3 +566,17 @@ coverage and prior changes. Baseline (popularity) ranker for reference, 40 queri
 
 **Shipped as submission 007** (005 config + `db_full`); the prior-weight sweep on the full DB
 (0.2, 0.3, c2e) runs next, since the documentation prior should matter more in the big tier.
+
+**Prior weight on the full DB (2026-11-16, gpu3, no rerank, c2e, 125 np_tune / 300 nplib):**
+
+| prior_weight | np_tune c2e | nplib c2e |
+|---:|---:|---:|
+| 0.05 | 0.560 | 0.358 |
+| **0.1** | 0.701 | **0.363** |
+| 0.2 | 0.736 | 0.327 |
+| 0.3 | 0.753 | 0.304 |
+
+The same split the prior has always produced: np_tune (famous compounds) keeps rewarding
+documentation, nplib peaks at 0.1 and loses 0.06 by 0.3. Under the "holds on both" rule 0.1
+stays. Richer prior terms (NP-source flags, substance counts) need `cid_meta` for the 90M DB,
+which doesn't exist yet (the 2.84M one is row-aligned to the small DB).
