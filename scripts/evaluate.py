@@ -296,6 +296,8 @@ class Fusion(Learned):
         frag_top_k: int = 20,
         analog: str = "",
         fusion_prior: float = 0.0,
+        analog_exact: int = 0,
+        generate: bool = False,
         **kw,
     ):
         """``analog``: AnalogIndex dir built over this predictor's library layout (train + the
@@ -313,7 +315,12 @@ class Fusion(Learned):
                     f"analog index covers {self.aidx.n_lib_rows:,} library rows, the library has"
                     f" {len(self.lib.meta):,}: build it with the same --extra libraries"
                 )
-        fcfg = FusionConfig(frag_top_k=frag_top_k, prior_weight=fusion_prior)
+        fcfg = FusionConfig(
+            frag_top_k=frag_top_k,
+            prior_weight=fusion_prior,
+            analog_exact_rows=analog_exact,
+            generate=generate,
+        )
         fz = FusionFeaturizer(self.learned, fcfg, analog=self.aidx)
         self.fusion = FusionRanker.load(fz, fusion)
 

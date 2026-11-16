@@ -22,7 +22,7 @@ the evidence rather than by a global weight.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +32,7 @@ import torch
 from casmi import chem
 from casmi.candidates.analog import AnalogIndex, vote_features
 from casmi.candidates.baseline import query_mass
+from casmi.candidates.generate import GenerateConfig, generate_candidates
 from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker
 from casmi.formula import FormulaScorer
 from casmi.fragment import FragmentScorer
@@ -78,6 +79,7 @@ FEATURES = [
     "q_an_max_sim",
     "q_an_n",
     "q_an_shift",
+    "an_generated",
 ]
 ANALOG_FEATURES = [f for f in FEATURES if f.startswith(("an_", "q_an_"))]
 
@@ -92,6 +94,8 @@ class FusionConfig:
     frag_max_spectra: int = 4
     formula_max_spectra: int = 8
     analog_power: float = 4.0  # analog weights = similarity ** power
+    analog_exact_rows: int = 0  # exact modified-cosine re-scoring of the best proxy rows (0 = off)
+    generate: bool = False  # analog-derived candidates (casmi.candidates.generate) join the window
     # documentation prior added to the booster's score at ranking time (the 003 rule:
     # in_coconut + log1p(n_pmid) / 5), so a fusion trained without documentation features can
     # still be combined with it, with a weight tuned separately
@@ -124,6 +128,8 @@ class FusionFeaturizer:
         self.learned, self.cfg = learned, cfg
         self.base = learned.base
         self.analog = analog
+        if analog is not None and cfg.analog_exact_rows:
+            analog.cfg = replace(analog.cfg, exact_top_rows=cfg.analog_exact_rows)
         self.formula = formula or FormulaScorer()
         self.fragment = fragment or FragmentScorer()
 
@@ -145,9 +151,30 @@ class FusionFeaturizer:
             win = win.assign(
                 **{c: np.where(mk, 0, win[c].to_numpy()) for c in SPECTRAL_FLAGS if c in win}
             )
+        # ---- analogs (spectral neighbours within +-window Da; held-out structures are masked)
+        an, asmi = pd.Series(dtype=float), []
+        if self.analog is not None:
+            lib = base.lib if cfg.analog_exact_rows else None
+            an = self.analog.analogs(spectra, precursor_mz, modes, m, lib=lib)
+            asmi = [base.smiles_of.get(k) for k in an.index]
+            ok = [j for j, x in enumerate(asmi) if x]
+            an, asmi = an.iloc[ok], [asmi[j] for j in ok]
+        # ---- analog-derived candidates: biotransformations of strong analogs whose mass shift
+        # to the query matches a known modification; metric ik14, no documentation, index < 0
+        if cfg.generate and len(an):
+            amass = [self.analog.mass_of_ik.get(k, np.nan) for k in an.index]
+            gen = generate_candidates(asmi, an.to_numpy(), amass, m, GenerateConfig(ppm=cfg.ppm))
+            if len(gen):
+                gen = gen[~gen.smiles.isin(set(win.smiles))]
+            if len(gen):
+                keep = ("ik14", "smiles", "formula", "mass")
+                gen = gen[list(keep)].assign(**{c: 0 for c in win.columns if c not in keep})
+                gen.index = -np.arange(1, len(gen) + 1)
+                win = pd.concat([win, gen.astype({c: win[c].dtype for c in win.columns})])
         if not len(win):
             return pd.DataFrame(columns=["ik14", "smiles", *FEATURES])
         n = len(win)
+        is_gen = win.index.to_numpy() < 0
         feat: dict[str, np.ndarray] = {}
 
         # ---- library evidence, mapped metric ik14 -> standard ik14 rows
@@ -168,7 +195,13 @@ class FusionFeaturizer:
 
         # ---- contrastive model
         s = self.learned.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
-        bits = torch.from_numpy(F.unpack(np.asarray(self.learned.fp[win.index.to_numpy()])))
+        packed = np.zeros((n, self.learned.fp.shape[1]), np.uint8)
+        packed[~is_gen] = np.asarray(self.learned.fp[win.index.to_numpy()[~is_gen]])
+        for i in np.flatnonzero(is_gen):
+            fp = F.fingerprint(win.smiles.iat[i])
+            if fp is not None:
+                packed[i] = fp
+        bits = torch.from_numpy(F.unpack(packed))
         mol = self.learned.model.mol(bits.to(self.learned.device))
         sim = (s @ mol.T).cpu().numpy()  # (S, W)
         sim_mean, sim_max = sim.mean(0), sim.max(0)
@@ -226,15 +259,11 @@ class FusionFeaturizer:
         # ---- analog propagation
         an_vote = top1 = tmax = np.zeros(n)
         an_max_sim = an_n = an_shift = 0.0
-        if self.analog is not None:
-            an = self.analog.analogs(spectra, precursor_mz, modes, m)
-            asmi = [base.smiles_of.get(k) for k in an.index]
-            ok = [j for j, x in enumerate(asmi) if x]
-            an, asmi = an.iloc[ok], [asmi[j] for j in ok]
-            if len(an):
-                an_vote, top1, tmax = vote_features(smiles, an, asmi, cfg.analog_power)
-                an_max_sim, an_n = float(an.iloc[0]), float(len(an))
-                an_shift = abs(m - self.analog.mass_of_ik.get(an.index[0], m))
+        if len(an):
+            an_vote, top1, tmax = vote_features(smiles, an, asmi, cfg.analog_power)
+            an_max_sim, an_n = float(an.iloc[0]), float(len(an))
+            an_shift = abs(m - self.analog.mass_of_ik.get(an.index[0], m))
+        feat["an_generated"] = is_gen.astype(float)
         feat["an_vote"], feat["an_top1_tan"], feat["an_max_tan"] = an_vote, top1, tmax
         feat["an_vote_rank"] = _rank_desc(an_vote).astype(float)
         feat["an_vote_gap"] = an_vote.max() - an_vote

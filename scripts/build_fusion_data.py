@@ -44,6 +44,8 @@ def main() -> None:
     ap.add_argument("--model", default="artifacts/models/gpu3")
     ap.add_argument("--frag-top-k", type=int, default=20)
     ap.add_argument("--analog", default="", help="AnalogIndex dir (adds the an_* features)")
+    ap.add_argument("--analog-exact", type=int, default=0, help="modified-cosine re-scored rows")
+    ap.add_argument("--generate", action="store_true", help="analog-derived candidates")
     ap.add_argument(
         "--library-extra", nargs="*", default=[], help="external library dirs (as in the pipeline)"
     )
@@ -77,7 +79,10 @@ def main() -> None:
         aidx = AnalogIndex(args.analog)
         if aidx.n_lib_rows != len(pred.lib.meta):
             raise SystemExit("analog index / library layout mismatch (same --library-extra?)")
-    fz = FusionFeaturizer(pred.learned, FusionConfig(frag_top_k=args.frag_top_k), analog=aidx)
+    fcfg = FusionConfig(
+        frag_top_k=args.frag_top_k, analog_exact_rows=args.analog_exact, generate=args.generate
+    )
+    fz = FusionFeaturizer(pred.learned, fcfg, analog=aidx)
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     out = Path(args.out)
@@ -113,7 +118,8 @@ def main() -> None:
             )
             if not len(cand):
                 continue
-            answer = set(pred.ranker.std_of.get(q.ik14, []))
+            # DB rows carry standard IK14s, generated rows the metric IK14
+            answer = set(pred.ranker.std_of.get(q.ik14, [])) | {q.ik14}
             label = cand.ik14.isin(answer).to_numpy()
             if args.drop_unanswerable and not label.any():
                 continue
