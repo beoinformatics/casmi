@@ -40,8 +40,15 @@ have such spectra; c2 on the same structures is the control. Learned gpu3, prior
 | np_tune (107 / 125) | 0.750 | **0.843** | 0.61 → 0.76 |
 | nplib_holdout (52 / 300) | 0.534 | **0.855** | 0.42 → 0.81 |
 
-MassBank + GNPS: see EXPERIMENTS.md (2026-11-16, external libraries). Threshold 0.5/0.6 was
-tested and rejected (class-2 losses).
+MassBank + GNPS attached (GNPS covers all 125 np_tune structures, 224 / 300 nplib):
+
+| covered structures | c2 | c1x | recall@1 |
+|---|---:|---:|---:|
+| np_tune (125) | 0.731 | **0.895** | 0.60 → 0.85 |
+| nplib_holdout (224) | 0.471 | **0.849** | 0.33 → 0.84 |
+
+c2 on all queries is unchanged by attaching the libraries (0.724 → 0.731, 0.475 → 0.471).
+Threshold 0.5/0.6 was tested and rejected (class-2 losses).
 
 ## Kaggle result
 

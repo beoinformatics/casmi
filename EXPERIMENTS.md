@@ -642,3 +642,21 @@ GNPS build); 0.5 → 0.849 / **0.593**, 0.865 / **0.433**. Lowering the cutoff g
 covered class-1 structures and loses 0.04–0.13 on class 2, because wrong train-library structures
 at 0.5–0.7 displace the model's ranking. The cutoff stays at 0.7; the remaining class-1 misses
 need a calibrated hit score (source, peak count, CE), not a lower bar.
+
+**GNPS index** (`artifacts/library_ext_gnps`, 55 min on 3 workers: 92,019 distinct SMILES, the
+tautomer canonicalisation dominates): 883,608 MS2 spectra, 66,262 structures, **1,030 in-range
+structures not in train** (2,372 spectra; adducts resolved for 96 %). The first download was
+truncated at 1.84 GB by the server; `curl -C -` completed it.
+
+**MassBank + GNPS attached, c1x / c2** (gpu3, prior 0.1, 2.84M DB, threshold 0.7, 125 + 300
+queries; `artifacts/eval/learnedext_both.json`):
+
+| split | covered (has external spectra) | c2 covered | c1x covered | recall@1 c2 → c1x | c2 all (before → with libs) |
+|---|---:|---:|---:|---:|---:|
+| np_tune | 125 / 125 | 0.731 | **0.895** | 0.60 → 0.85 | 0.724 → 0.731 |
+| nplib_holdout | 224 / 300 | 0.471 | **0.849** | 0.33 → 0.84 | 0.475 → 0.471 |
+
+GNPS covers every np_tune structure and three quarters of nplib. The external hit is worth
++0.16 / +0.38 on covered structures; c2 is unchanged (the 3.5M-spectrum library does not add
+false hits above 0.7 at a rate that matters: Δc2 within ±0.01). Query time 44 → 113 ms (c2),
+300 → 765 ms (c1x). Shipped as **008** = 005 config + `library_extra` (dataset casmi26-libext).
