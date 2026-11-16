@@ -1,0 +1,56 @@
+# 009 · pool-trained fusion with analog propagation, generated candidates and cleavage v4
+
+- **Date:** 2026-11-16
+- **Status:** pending
+- **Git commit:** `3f8f2b0`+ (branch `phase-3-baseline`)
+- **Kaggle datasets:** `casmi26-artifacts` v4, `casmi26-code` (versioned 2026-11-16 night),
+  `casmi26-models` v3 (gpu3, cleavage_v4, fusion_pool_mono), `casmi26-libext` v2
+  (`library_ext_massbank/`, `library_ext_gnps/`, **`analog_ext/`**: analog index over train +
+  MassBank + GNPS, 1,305,407 spectra, 0.5 GB)
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version 15
+- **Config:** `{"ranker": "fusion", "model": "models/gpu3", "prior_weight": 0.1,
+  "fwd_model": "models/cleavage_v4", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
+  "rerank_max_heavy": 45, "rerank_adducts": ["[M+H]+", "[M-H]-"],
+  "library_extra": ["library_ext_massbank", "library_ext_gnps"],
+  "fusion": "models/fusion_pool_mono", "analog": "analog_ext", "analog_exact": 300,
+  "generate": true}`; 2.84M DB.
+
+## What changed vs previous submission (008)
+
+- **Fusion ranker** (`casmi/fusion.py`, LightGBM lambdarank, 40 features) replaces the additive
+  learned score: contrastive model (sim_*), library cosine, documentation (monotone), formula and
+  fragment explanation, **cleavage v4 cosine** (`fwd_cos`), **analog propagation** (`an_max_tan`,
+  `an_vote`, ...: spectral neighbours within ±200 Da found by a bin proxy and re-scored with the
+  exact modified cosine, voting by Tanimoto to the candidates), **analog-derived candidates**
+  (`casmi/candidates/generate.py`: 33 biotransformations applied to strong analogs whose mass
+  shift matches, mass-filtered, joining the window with `an_generated = 1`).
+- **Training data:** 800 "pool" windows from documented, NP-like, non-timsTOF train structures
+  outside every validation split (c2 + c1) plus np_tune (c1 + c2); depositor flags masked,
+  undocumented-answer leak excluded by construction, monotone documentation constraints.
+- **Cleavage v4** (≤ 45 heavy atoms) replaces v3 inside the learned ranker.
+- External libraries (008) and the 2.84M DB unchanged.
+
+## Validation (MRR@25, 300 nplib / 125 np_holdout pod queries)
+
+| | np_holdout c1 / c2 / c2e | nplib c1 / c2 / c2e | documented nplib c1 / c2 (163) | undoc. nplib c2e (137) |
+|---|---|---|---|---|
+| 008 config (base + v3) | 0.874 / 0.715 / 0.707 | 0.559 / 0.490 / 0.280 | 0.636 / 0.512 | 0.004 |
+| **009** | 0.858 / 0.844 / 0.836 | 0.858 / 0.600 / 0.408 | **0.868 / 0.626** | **0.159** |
+
+Documented nplib c2 is the decision metric (the test-like subset): +0.114 over 008, +0.126 over
+base. Class 3 exists for the first time (undocumented c2e: the answer is not in the DB and is
+generated from an analog).
+
+## Kaggle result
+
+- **Public LB:** –
+- **Rank:** –
+- **Notebook runtime:** – (pod smoke: 12 stand-in molecules; evaluation 2.9 s/query at 3 threads)
+- **Submission message:** "009 = fusion (pool-trained) + analog propagation + generated candidates + cleavage v4 + external libraries"
+
+## Notes
+
+- Expected LB effect +0.03 to +0.1 (decisions.md 2026-11-16 night): the probe-A class-2 level
+  (0.18) says the hidden test is harder than documented nplib (0.50 base), so the relative gain
+  may shrink. Anything inside noise (< 0.05) does not refute the validation; a loss would mean
+  the fusion over-trusts the contrastive model on the pool structures gpu3 was trained on.

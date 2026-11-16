@@ -23,8 +23,10 @@ missing, and the order of work.
   join the window with `an_generated = 1`, metric IK14, on-the-fly fingerprints;
   `FusionConfig.generate`). Unit-tested (quercetin → isorhamnetin, apigenin glucoside → apigenin).
   Not yet in any pod run.
-- Step 4: packager ready (`--analog`, `--fusion`); pipeline cfg `analog`, `generate`,
-  `analog_exact`, `fusion_prior`. No submission until the gates are met.
+- Step 4: **gates met (2026-11-16 night)** — documented nplib c2 0.500 → 0.626 with the
+  pool-trained fusion (`fusion_pool_mono`, exact analogs, generated candidates, v4), no np_holdout
+  loss. Shipped as submission 009 (notebook v15; casmi26-models v3, casmi26-libext v2 with
+  `analog_ext`). See `meta/submissions/009-analog-fusion.md`.
 
 ## What we already have (built 2026-11-14, never evaluated on the hard splits)
 
