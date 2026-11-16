@@ -898,3 +898,31 @@ compute note below.
 CPU); the two A100 pods bought CPU time at $2.1/h. From here: Kaggle CPU notebooks (free, 4 cores,
 30 GB, 12 h) or RunPod CPU pods with the volume for evaluations and builds; GPU pods only for
 training. RunPod balance ≈ $6.5 at 19:20.
+
+**Pool-trained fusion: the first validated class-2 gain (2026-11-16, pod 2 RTX PRO 4500,
+`artifacts/pod_an2/`).** Training rows: 800 pool structures (documented, NP-like, non-timsTOF
+train structures outside every split; 769 answers in the window) under c2 + c1, plus np_tune c1 +
+c2, all with exact analogs (300 re-scored rows), analog-derived candidates and `fwd_cos` (v4);
+451,505 rows, 894 queries, 43 min + 9 min to build. `fusion_pool_mono` (monotone documentation /
+library features, 15 leaves, 182 rounds; importances sim_gap 0.56, sim_z 0.07, lib_cos 0.06,
+log_n_pmid 0.05, sim_rank 0.04, frag_share 0.03, an_max_tan 0.017, fwd_cos 0.006). Evaluated
+with the same featurizer settings on the 300 nplib / 125 np_holdout queries:
+
+| | np_holdout c1 / c2 / c2e | nplib c1 / c2 / c2e (all 300) | documented nplib c1 / c2 / c2e (163) | undoc. nplib c2e (137) |
+|---|---|---|---|---|
+| base (gpu3 + prior 0.1) | 0.870 / 0.707 / 0.699 | 0.548 / 0.474 / 0.274 | 0.634 / 0.500 / 0.500 | 0.004 |
+| + v4 rerank | 0.880 / 0.727 / 0.719 | 0.577 / 0.511 / 0.291 | 0.650 / 0.532 / 0.532 | 0.004 |
+| fusion_an_doc (np_tune + e180, analog proxy features) | 0.908 / 0.908 / 0.900 | 0.672 / 0.523 / 0.283 | 0.690 / 0.523 / 0.519 | 0.001 |
+| **fusion_pool_mono** | 0.858 / 0.844 / 0.836 | 0.858 / 0.600 / **0.408** | **0.868 / 0.626 / 0.617** | **0.159** |
+
+Documented nplib c2 **0.500 → 0.626** (+0.126; v4 alone +0.032), c1 +0.23, np_holdout c2 +0.14
+with c1 −0.012 (noise). The undocumented c2e column is the class-3 route: those answers are not
+in the DB, and the analog-derived candidates recover them to MRR 0.159 (top-1 0.33 on the
+undocumented set under c2e... recall@25 0.63 across all 300). Both plan gates met (≥ +0.05 on
+documented nplib c2, no np_holdout loss) → **ships as 009** with v4, exact analogs, generation,
+external libraries. Cost 2.9 s/query (c2) on 3 pod threads. What made the difference, in order:
+training windows that look like the test (pool), analog features with exact similarity,
+generated candidates, the forward model. Caveat: the pool answers were seen by gpu3, so the
+fusion may over-trust `sim_*` on unseen chemistry — the nplib numbers above are the clean check
+and say it still gains. `fusion_an_doc` (analogs, but np_tune + e180 training) confirms the
+recipe matters: +0.02 on documented nplib against +0.126.

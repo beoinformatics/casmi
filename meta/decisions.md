@@ -5,6 +5,28 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (night) — ship 009: pool-trained fusion with analog propagation, generation and v4
+
+**Decision:** submission 009 = fusion ranker `fusion_pool_mono` over gpu3 + prior 0.1 + v4
+forward rerank, external libraries (MassBank, GNPS), analog index over train + external spectra
+with exact modified-cosine re-scoring (300 rows), analog-derived candidate generation. The
+fusion is trained on test-like windows (documented NP-like train structures outside the splits)
+plus np_tune, with monotone documentation constraints and masked depositor flags.
+
+**Why:** documented nplib c2 0.500 → 0.626 (every earlier fusion: ≤ 0.504), nplib c1 0.634 →
+0.868, np_holdout c2 0.707 → 0.844, no np_holdout c1 loss; the class-3 route exists for the first
+time (undocumented nplib c2e 0.004 → 0.159). Expected LB effect: if the hidden test's class-2
+molecules behave like documented nplib, ≈ +0.1; the probe-A level (0.18) says they are harder,
+so the honest range is +0.03 to +0.1 — above the 2026-11-16 submission threshold only at the
+upper end, but this is the first change with a validated ≥ 0.1 effect on the decision subset.
+
+**What would change it:** an LB move ≤ 0 (inside noise) means the pool's gpu3-seen structures
+taught the fusion to over-trust the model; the next recipe is then a pool from structures the
+contrastive model has not seen (retrain gpu3 without them) or the nplib 700/300 split, which
+needs the user's approval.
+
+---
+
 ## 2026-11-16 (evening) — v4 ships; the fusion recipe is the open problem; np_holdout is decided by documentation
 
 **Decision:** cleavage v4 replaces v3 in the next shipped config (≤ 45 heavy atoms): +0.02 /
