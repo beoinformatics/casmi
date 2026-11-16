@@ -834,3 +834,15 @@ np_holdout 0.882 / 0.749 / 0.741, nplib 0.733 (c1_n 110) / **0.375 / 0.219** vs 
 relative in the library) and the proxy similarity (fragment / neutral-loss bins) is what loses
 it; the exact modified cosine (Step 2) is the fix to test first, then the fusion learns how much
 to trust `an_top1_tan` / `an_vote` from `q_an_max_sim`.
+
+**Step 2, exact modified cosine (`analog_diag.py --exact 300`, same queries, run on the pod
+alongside the build; `artifacts/pod_an1/diag_exact/`):** the 300 best proxy rows per query spectrum
+re-scored with the modified cosine (shift = precursor difference). Documented nplib c2 (163):
+vote alone **0.258 → 0.309**, model + prior + 1.0 · vote **0.518 → 0.557** (proxy: 0.525); where
+a ≥ 0.7 relative exists (63) vote 0.484, combo 0.635 vs model + prior 0.588; without one (68)
+unchanged (0.42). Best-analog Tanimoto to the truth median 0.19 → 0.23, corr(sim, Tanimoto)
+−0.10 → +0.03: better, still weak — most top analogs are spectrally similar but structurally
+unrelated, so the vote has to be learned (gated on `an_max_tan`-like evidence), not added.
+np_holdout: 0.808 → 0.821 with the vote. Cost: 209 s for 425 queries (0.5 s/query) at 3 threads.
+Decision: exact re-scoring on for every analog feature build from here; comparability weights
+(`w_inst`, `ce_tau`) being swept next.
