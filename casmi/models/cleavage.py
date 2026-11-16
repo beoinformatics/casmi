@@ -277,6 +277,8 @@ def molecule_tensors(smiles: str, cond: np.ndarray):
 
 
 class ForwardScorer:
+    MAX_CACHE = 20_000
+
     def __init__(self, path: str, ppm: float = 15.0, min_da: float = 0.003):
         cfg = json.loads((Path(path) / "config.json").read_text())["model"]
         self.model = CleavageModel(CleavageConfig(**cfg))
@@ -289,6 +291,8 @@ class ForwardScorer:
     def predict(self, smiles: str, positive: bool, precursor_mz: float, ce: float = -1.0):
         key = (smiles, int(positive), round(float(ce), 1))
         if key not in self._cache:
+            if len(self._cache) >= self.MAX_CACHE:  # bounded: inference runs ~400 molecules
+                self._cache.clear()
             em = event_masses(smiles)
             cond = np.array(
                 [float(positive), ce / 100.0 if ce >= 0 else -1.0, float(np.log(precursor_mz))],

@@ -35,6 +35,22 @@ from casmi.candidates.db import CandidateDB
 from casmi.candidates.library import SpectralLibrary, load_structures
 
 FALLBACK_PPM = (10.0, 30.0, 100.0)
+PROGRESS_EVERY = 20
+
+
+def mem_gb() -> str:
+    """Current and peak resident memory of this process (Linux), e.g. '3.1/3.4 GB'."""
+    try:
+        txt = Path("/proc/self/status").read_text()
+        rss = hwm = 0
+        for line in txt.splitlines():
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1])
+            elif line.startswith("VmHWM:"):
+                hwm = int(line.split()[1])
+        return f"{rss / 1e6:.1f}/{hwm / 1e6:.1f} GB"
+    except OSError:
+        return "?"
 
 
 def library_junk(meta: pd.DataFrame, junk_ppm: float = 100.0) -> np.ndarray:
@@ -155,6 +171,8 @@ def run(
     # always-wrong "C"), "nohits" the complement. The hidden test is only seen by Kaggle's rerun,
     # so this is the one way to decompose the LB score into class-1 and class-2/3 parts.
     probe = cfg.pop("probe", "")
+    # cfg "limit": first N molecules only (diagnostic runs on Kaggle; the CLI --limit wins)
+    limit = limit or cfg.pop("limit", None)
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
         db_path = None
@@ -178,14 +196,21 @@ def run(
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
     base_cfg = ranker.cfg
-    print(f"loaded artifacts in {time.time() - t0:.0f}s", flush=True)
+    print(f"loaded artifacts in {time.time() - t0:.0f}s (memory {mem_gb()})", flush=True)
 
     test = io.load_test(test_path)
     groups = list(test.groupby("molecule_id", sort=False))
     if limit:
         groups = groups[:limit]
     rows, diag, t1 = [], [], time.time()
-    for mid, g in groups:
+    for i, (mid, g) in enumerate(groups, 1):
+        if i % PROGRESS_EVERY == 0 or i == 1:
+            el = time.time() - t1
+            print(
+                f"  {i}/{len(groups)} molecules, {el:.0f}s ({el / max(i - 1, 1):.1f} s/molecule),"
+                f" memory {mem_gb()}, now {mid}",
+                flush=True,
+            )
         spectra = io.preprocess_frame(g, pcfg)
         modes = g.ionization_mode.to_numpy()
         extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()

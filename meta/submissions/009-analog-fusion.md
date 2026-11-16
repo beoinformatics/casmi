@@ -7,7 +7,8 @@
   `casmi26-models` v3 (gpu3, cleavage_v4, fusion_pool_mono), `casmi26-libext` v2
   (`library_ext_massbank/`, `library_ext_gnps/`, **`analog_ext/`**: analog index over train +
   MassBank + GNPS, 1,305,407 spectra, 0.5 GB)
-- **Kaggle notebook:** `bindewald/casmi26-inference`, version 15
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version 17 (v15 errored at start: libext v2
+  not yet processed when attached; v16 died after 63 min with no traceback — see Notes)
 - **Config:** `{"ranker": "fusion", "model": "models/gpu3", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v4", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 45, "rerank_adducts": ["[M+H]+", "[M-H]-"],
@@ -49,6 +50,15 @@ generated from an analog).
 - **Submission message:** "009 = fusion (pool-trained) + analog propagation + generated candidates + cleavage v4 + external libraries"
 
 ## Notes
+
+- **v16 (2026-11-16 22:20 UTC): kernel died** 63 min after loading the artifacts (45 s load),
+  no Python traceback (`DeadKernelError`), i.e. an OOM kill or a native crash. 008 ran at
+  1.74 s/molecule on the same CPU kernel; the pod smoke of 009 was 5.7 s/molecule on many cores,
+  so at 4 cores the run was probably 60–90 % through. The pipeline printed nothing between
+  "loaded artifacts" and the end, so the location is unknown. Fixes before v17: per-20-molecule
+  progress lines with RSS / peak RSS (`pipeline.mem_gb`), a bound on the cleavage model's
+  prediction cache (unbounded before), and a cfg `limit` for a 60-molecule diagnostic kernel
+  (`casmi26-diag`) run in parallel to read the memory slope.
 
 - Expected LB effect +0.03 to +0.1 (decisions.md 2026-11-16 night): the probe-A class-2 level
   (0.18) says the hidden test is harder than documented nplib (0.50 base), so the relative gain
