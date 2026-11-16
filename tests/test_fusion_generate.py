@@ -76,6 +76,7 @@ class _Model:
 class _Learned:
     def __init__(self, base, fp):
         self.base, self.fp, self.model, self.device = base, fp, _Model(), torch.device("cpu")
+        self.fwd = None
 
     def embed_spectra(self, spectra, *a):
         return torch.nn.functional.normalize(torch.ones(len(spectra), 8), dim=1)

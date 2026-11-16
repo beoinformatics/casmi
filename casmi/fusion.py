@@ -28,12 +28,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from rdkit import Chem
 
 from casmi import chem
 from casmi.candidates.analog import AnalogIndex, vote_features
 from casmi.candidates.baseline import query_mass
 from casmi.candidates.generate import GenerateConfig, generate_candidates
-from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker
+from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker, _ce_float
 from casmi.formula import FormulaScorer
 from casmi.fragment import FragmentScorer
 from casmi.models import featurize as F
@@ -80,6 +81,9 @@ FEATURES = [
     "q_an_n",
     "q_an_shift",
     "an_generated",
+    # forward (cleavage) model: cosine of the simulated spectrum, top-K by model score + hits,
+    # [M+-H] spectra only, <= rerank_max_heavy heavy atoms; NaN where not scored or no model
+    "fwd_cos",
 ]
 ANALOG_FEATURES = [f for f in FEATURES if f.startswith(("an_", "q_an_"))]
 
@@ -264,6 +268,31 @@ class FusionFeaturizer:
                 fs[k][i] = r[k]
         feat["frag_share"], feat["frag_share_w"] = fs["share"], fs["share_w"]
         feat["frag_n_frac"], feat["frag_comp"] = fs["n_frac"], fs["comp"]
+
+        # ---- forward model on the same rows (cleavage GNN; casmi.models.cleavage.ForwardScorer)
+        fwd_cos = np.full(n, np.nan)
+        fwd = getattr(self.learned, "fwd", None)
+        if fwd is not None:
+            lcfg = self.learned.cfg
+            fk = ces[:kq] if ces is not None else [-1.0] * len(spectra[:kq])
+            fce = [_ce_float(v) for v in fk]
+            fsel = [
+                i
+                for i in range(len(spectra[:kq]))
+                if not lcfg.rerank_adducts or adducts[i] in lcfg.rerank_adducts
+            ]
+            if fsel:
+                fsp = [spectra[i] for i in fsel]
+                fpm = np.asarray([precursor_mz[i] for i in fsel], float)
+                fad = [adducts[i] for i in fsel]
+                fce = [fce[i] for i in fsel]
+                for i in np.flatnonzero(sel):
+                    if lcfg.rerank_max_heavy:
+                        mol_i = Chem.MolFromSmiles(smiles[i])
+                        if mol_i is None or mol_i.GetNumAtoms() > lcfg.rerank_max_heavy:
+                            continue
+                    fwd_cos[i] = fwd.score(smiles[i], fsp, fpm, fad, fce)
+        feat["fwd_cos"] = fwd_cos
 
         # ---- analog propagation
         an_vote = top1 = tmax = np.zeros(n)

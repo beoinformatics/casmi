@@ -43,6 +43,8 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=0, help="queries per split (0 = all)")
     ap.add_argument("--model", default="artifacts/models/gpu3")
     ap.add_argument("--frag-top-k", type=int, default=20)
+    ap.add_argument("--fwd-model", default="", help="cleavage model dir (fwd_cos feature)")
+    ap.add_argument("--fwd-max-heavy", type=int, default=45)
     ap.add_argument("--analog", default="", help="AnalogIndex dir (adds the an_* features)")
     ap.add_argument("--analog-exact", type=int, default=0, help="modified-cosine re-scored rows")
     ap.add_argument("--generate", action="store_true", help="analog-derived candidates")
@@ -71,7 +73,18 @@ def main() -> None:
                 qs = [qs[i] for i in sorted(rng.choice(len(qs), args.n, replace=False))]
             keep += qs
         queries = keep
-    pred = Learned(model=args.model, library_extra=tuple(args.library_extra))
+    fwd_kw = (
+        {
+            "fwd_model": args.fwd_model,
+            "fwd_weight": 0.15,
+            "frag_weight": 0.1,
+            "rerank_max_heavy": args.fwd_max_heavy,
+            "rerank_adducts": ["[M+H]+", "[M-H]-"],
+        }
+        if args.fwd_model
+        else {}
+    )
+    pred = Learned(model=args.model, library_extra=tuple(args.library_extra), **fwd_kw)
     aidx = None
     if args.analog:
         from casmi.candidates.analog import AnalogIndex

@@ -102,7 +102,9 @@ def reference_scores(va: pd.DataFrame) -> dict[str, np.ndarray]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="artifacts/fusion/train.parquet")
+    ap.add_argument(
+        "--data", nargs="+", default=["artifacts/fusion/train.parquet"], help="feature parquet(s)"
+    )
     ap.add_argument("--out", default="artifacts/models/fusion")
     ap.add_argument("--features", nargs="*", default=None, help="subset of casmi.fusion.FEATURES")
     ap.add_argument(
@@ -137,12 +139,15 @@ def main() -> None:
     t0 = time.time()
     params = {**PARAMS, "num_leaves": args.leaves, "min_data_in_leaf": args.min_leaf}
 
-    df = pd.read_parquet(args.data)
+    df = pd.concat([pd.read_parquet(p) for p in args.data], ignore_index=True)
+    if len(args.data) > 1:
+        print(f"{len(df)} rows from {len(args.data)} files", flush=True)
     feats = args.features or [f for f in FEATURES if f in df.columns]
     if args.no_doc:
         feats = [f for f in feats if f not in DOC_FEATURES]
     if args.monotone_doc:
         mono = {"in_coconut", "log_n_pmid", "log_n_cids", "dep_np", "log_n_sid", "log_n_syn"}
+        mono |= {"lib_cos", "lib_hit"}  # a better library match may never lower the score
         params["monotone_constraints"] = [1 if f in mono else 0 for f in feats]
         params["monotone_constraints_method"] = "advanced"
     missing = [f for f in FEATURES if f not in df.columns]
@@ -236,7 +241,7 @@ def main() -> None:
                 "no_doc": args.no_doc,
                 "monotone_doc": args.monotone_doc,
                 "balance_splits": args.balance_splits,
-                "data": args.data,
+                "data": list(args.data),
                 "n_rows": len(df),
                 "n_queries": int(len(qids)),
                 "holdout_mrr": fusion_mrr,

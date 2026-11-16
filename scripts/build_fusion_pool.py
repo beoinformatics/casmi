@@ -94,6 +94,8 @@ def main() -> None:
     ap.add_argument("--model", default="artifacts/models/gpu3")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--frag-top-k", type=int, default=20)
+    ap.add_argument("--fwd-model", default="", help="cleavage model dir (fwd_cos feature)")
+    ap.add_argument("--fwd-max-heavy", type=int, default=45)
     ap.add_argument("--analog", default="")
     ap.add_argument("--analog-exact", type=int, default=0)
     ap.add_argument("--generate", action="store_true")
@@ -111,7 +113,18 @@ def main() -> None:
     sd = Path(args.split_dir)
     assign = pd.read_parquet(sd / "row_assign.parquet")
     thr = float(pd.read_json(sd / "info.json", typ="series")["np_score_threshold"])
-    pred = Learned(model=args.model, db=args.db, library_extra=tuple(args.library_extra))
+    fwd_kw = (
+        {
+            "fwd_model": args.fwd_model,
+            "fwd_weight": 0.15,
+            "frag_weight": 0.1,
+            "rerank_max_heavy": args.fwd_max_heavy,
+            "rerank_adducts": ["[M+H]+", "[M-H]-"],
+        }
+        if args.fwd_model
+        else {}
+    )
+    pred = Learned(model=args.model, db=args.db, library_extra=tuple(args.library_extra), **fwd_kw)
     std_of = pred.ranker.std_of
     picked, qrows = pick_pool(
         rows, assign, args.db, std_of, args.n, thr, args.seed, args.max_query_spectra
