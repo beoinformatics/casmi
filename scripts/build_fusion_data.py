@@ -22,10 +22,16 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pods report 96 CPUs under a ~8-core quota; dozens of torch threads make one process crawl
+import os  # noqa: E402
+
+import torch  # noqa: E402
 from evaluate import Learned, build_context, build_queries  # noqa: E402
 
 from casmi import splits  # noqa: E402
 from casmi.fusion import FusionConfig, FusionFeaturizer  # noqa: E402
+
+torch.set_num_threads(min(8, os.cpu_count() or 1))
 
 PROGRESS_EVERY = 100
 
