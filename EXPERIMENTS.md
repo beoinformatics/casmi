@@ -713,3 +713,15 @@ depth 2, all library spectra of training structures), hidden 512 × 4 layers tra
 corpus for 12 epochs with CE conditioning, isomer-ranking check on the new ≤ 45 pack
 (`artifacts/packs/small45.parquet`: 1,777 queries, median 24 heavy atoms), then the pipeline
 calibration (base / fwd 0.15 / fwd 0.3 / frag only) on np_tune + nplib under c2 and c2e.
+
+**Pod evaluation, 300 nplib / 125 np_holdout queries (2026-11-16, RTX 4090 pod,
+`artifacts/eval/learned_pod_{base,fwd}.json`):** gpu3 + prior 0.1 on the 2.84M DB.
+
+| config | np_holdout c1 / c2 / c2e | nplib c1 / c2 / c2e |
+|---|---|---|
+| base | 0.870 / 0.707 / 0.699 | 0.712 / 0.474 / 0.274 |
+| + cleavage_v3 rerank (0.15) + static fragmenter (0.1), ≤ 30 heavy, [M±H] | 0.874 / 0.715 / 0.707 | 0.715 / 0.490 / 0.280 |
+
+The shipped forward rerank is worth +0.008 (np_holdout c2) / +0.016 (nplib c2) / +0.006 (nplib
+c2e): real but small, limited by the ≤ 30 heavy-atom gate and v3's capacity — the case for v4.
+The fusion evaluation failed on the pod (`lightgbm` was not a declared dependency); rerun pending.
