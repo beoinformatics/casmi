@@ -5,6 +5,30 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (evening) — v4 ships; the fusion recipe is the open problem; np_holdout is decided by documentation
+
+**Decision:** cleavage v4 replaces v3 in the next shipped config (≤ 45 heavy atoms): +0.02 /
++0.037 / +0.017 on np_holdout c2 / nplib c2 / nplib c2e over base, +0.03 on documented nplib
+answers — holds everywhere, too small to submit alone. No fusion ships yet: the documented-only
+fusion loses on nplib (c2 −0.02, c2e −0.035), a spectral-only one is e180-dominated. The analog
+plan proceeds (ceiling 54 % of documented nplib answers have a Tanimoto ≥ 0.5 relative among
+the 50 analogs) with the exact modified cosine as the first fix, because the proxy similarity
+does not rank true relatives (corr −0.10 with Tanimoto to the truth).
+
+**Why:** the Step 0 diagnostic shows np_holdout c2 is 0.81 from the PMID prior alone and 0.30
+from the model alone, so any np-split gain of a documentation-using fusion says nothing about
+class-2 ranking; documented nplib (163 queries) is the judge. The fusion must be trained so that
+documentation cannot encode "answer" (leaks 1 and 2) and so that spectral features are learned
+on NP-like, not drug-like, chemistry — np_tune (123 documented queries) is too small for the
+latter and e180 teaches the wrong distribution.
+
+**What would change it:** a fusion variant (analog features, monotone documentation, exact
+analog similarity) that beats base by ≥ +0.05 on documented nplib c2 without an np_holdout
+loss → ship as 009 with v4. Otherwise the ranker itself (NP-focused contrastive fine-tuning,
+hard negatives from nplib-like windows) becomes the next line.
+
+---
+
 ## 2026-11-16 (late) — the fusion's validation gain was two leaks; documented-only training, honest judge pending
 
 **Decision:** no fusion ships until it gains on *documented* answers on both np_holdout and the

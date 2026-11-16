@@ -122,6 +122,12 @@ def main() -> None:
         help="drop queries whose answer has no PubChem literature / COCONUT entry (see docstring)",
     )
     ap.add_argument(
+        "--monotone-doc",
+        action="store_true",
+        help="documentation features may only increase the score (LightGBM monotone constraints):"
+        " blocks the 'undocumented = answer' direction while keeping all queries for training",
+    )
+    ap.add_argument(
         "--balance-splits",
         action="store_true",
         help="row weight 1 / (queries in the row's split): np_tune counts as much as e180",
@@ -135,6 +141,10 @@ def main() -> None:
     feats = args.features or [f for f in FEATURES if f in df.columns]
     if args.no_doc:
         feats = [f for f in feats if f not in DOC_FEATURES]
+    if args.monotone_doc:
+        mono = {"in_coconut", "log_n_pmid", "log_n_cids", "dep_np", "log_n_sid", "log_n_syn"}
+        params["monotone_constraints"] = [1 if f in mono else 0 for f in feats]
+        params["monotone_constraints_method"] = "advanced"
     missing = [f for f in FEATURES if f not in df.columns]
     if missing:
         print(f"features not in data (skipped): {missing}", flush=True)
@@ -224,6 +234,7 @@ def main() -> None:
                 "folds": args.folds,
                 "documented_only": args.documented_only,
                 "no_doc": args.no_doc,
+                "monotone_doc": args.monotone_doc,
                 "balance_splits": args.balance_splits,
                 "data": args.data,
                 "n_rows": len(df),
