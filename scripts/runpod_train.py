@@ -70,6 +70,8 @@ class Pod:
         disk_gb: int,
         volume_id: str = "",
         data_center: str = "",
+        min_vcpu: int = 8,
+        min_mem_gb: int = 30,
     ) -> None:
         """``volume_id``: RunPod network volume mounted at /workspace (persistent; needs the
         volume's data center and the secure cloud)."""
@@ -88,8 +90,8 @@ class Pod:
                     cloud_type=cloud,
                     ports="22/tcp",
                     container_disk_in_gb=disk_gb,
-                    min_vcpu_count=8,
-                    min_memory_in_gb=30,
+                    min_vcpu_count=min_vcpu,
+                    min_memory_in_gb=min_mem_gb,
                     env={"PUBLIC_KEY": pub, "JUPYTER_DISABLE_AUTH": "false"},
                     **extra,
                 )
@@ -200,6 +202,8 @@ def main() -> None:
     ap.add_argument("--cloud", default="COMMUNITY", choices=["COMMUNITY", "SECURE", "ALL"])
     ap.add_argument("--image", default=IMAGE)
     ap.add_argument("--disk-gb", type=int, default=40)
+    ap.add_argument("--min-vcpu", type=int, default=8, help="pod CPU minimum (stock filter)")
+    ap.add_argument("--min-mem-gb", type=int, default=30, help="pod RAM minimum (stock filter)")
     ap.add_argument("--max-hours", type=float, default=3.0, help="hard cap for the whole run")
     ap.add_argument("--train-minutes", type=float, default=0, help="passed as --max-minutes")
     ap.add_argument("--steps", type=int, default=30000)
@@ -289,6 +293,8 @@ def main() -> None:
                     args.disk_gb,
                     args.volume_id,
                     args.data_center,
+                    args.min_vcpu,
+                    args.min_mem_gb,
                 )
                 try:
                     pod.wait_ssh()
