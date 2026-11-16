@@ -5,6 +5,32 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (later) — reversal: back to the 2.84M DB; the LB tracks the np splits, not nplib
+
+**Decision:** submission 007 (full 90.2M DB under the learned ranker) scored 0.225 against
+005's 0.243, past the ~0.005 threshold set below, so the 2.84M literature/COCONUT/train DB is
+the shipped candidate DB again. The full DB, its fingerprint store and the c2e condition are
+kept as diagnostics.
+
+**Why:** the LB moved with np_tune (0.724 → 0.701, −0.02) and against nplib c2e (0.276 →
+0.363, +0.09). The same happened in 004 (prior 0.05: nplib up, np_holdout down, LB down). Two
+clean disagreements both resolved in favour of the np split mean the hidden test's class-2
+compounds are documented, well-known natural products like `enveda-np-examples`; for them the
+answer is already in the 2.84M DB and the extra 87M undocumented structures are decoys that
+outrank it. nplib's missing-coverage problem is real for nplib but not for the test.
+
+**Consequences:** candidate-tier changes obey the "holds on both splits" rule like prior
+changes, with np_tune/np_holdout as the first gate; a bigger tier returns only as a
+*documented* middle tier (PubChem structures with synonyms, several depositors or patents) if
+it holds on np_tune. The next lever is ordering inside the 25 slots (recall@25 0.93 on np_tune
+vs recall@1 0.58): the Phase 5 fusion reranker over the top 30–50 and the external spectral
+libraries for class 1.
+
+**What would change it:** a middle tier that holds np_tune c2 ≥ 0.72 while raising nplib c2e,
+or evidence on the LB that class 3 / undocumented compounds are a larger share of the test.
+
+---
+
 ## 2026-11-16 — coverage first: the 90M full-PubChem DB becomes the candidate DB
 
 **Decision:** the learned pipeline runs on the full-PubChem DB (90.2M structures, built

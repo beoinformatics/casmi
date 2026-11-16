@@ -12,4 +12,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 004 | 2026-11-15 | [004-gpu3-pw005](004-gpu3-pw005.md) | 0.489 | 0.223 | (003 remains best) | scored |
 | 005 | 2026-11-15 | [005-forward-rerank](005-forward-rerank.md) | – | **0.243** | ~4032 / 5337 | scored |
 | 006 | 2026-11-15 | [006-doc-prior](006-doc-prior.md) | – | 0.240 | (005 remains best) | scored |
-| 007 | 2026-11-16 | [007-full-db-learned](007-full-db-learned.md) | – | – | full-PubChem DB (90M) under the learned ranker | pending |
+| 007 | 2026-11-16 | [007-full-db-learned](007-full-db-learned.md) | nplib c2e 0.363 | 0.225 | (005 remains best) full-PubChem DB (90M) under the learned ranker | scored |

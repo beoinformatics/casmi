@@ -580,3 +580,15 @@ The same split the prior has always produced: np_tune (famous compounds) keeps r
 documentation, nplib peaks at 0.1 and loses 0.06 by 0.3. Under the "holds on both" rule 0.1
 stays. Richer prior terms (NP-source flags, substance counts) need `cid_meta` for the 90M DB,
 which doesn't exist yet (the 2.84M one is row-aligned to the small DB).
+
+**007 on the LB: 0.225** (005: 0.243). The LB followed np_tune (−0.02), not nplib c2e (+0.09).
+With 004 (prior weight 0.1 → 0.05: nplib +0.016, np_holdout −0.045, LB −0.016) this is the second
+clean case where the two splits disagreed and the LB sided with the np split; the hidden test is
+`enveda-np-examples`-like (documented, well-known natural products, where 87M extra undocumented
+structures are decoys), not nplib-like (library structures whose answers the small DB lacks).
+Recall from the stored ranks (nplib c2e, full DB): @1 0.253, @5 0.497, @25 0.707 — the ranker
+does put 88 % of the reachable answers into the 25 slots, the loss is ordering inside them; on
+np_tune recall@25 is 0.93 (small DB 0.97) and the full DB only adds decoys above the truth.
+**Decision reversed:** the 2.84M DB stays the shipped candidate DB; the full DB and the c2e
+condition remain as the honest coverage diagnostic. Candidate-tier changes are judged on
+np_tune/np_holdout first, like prior changes, and nplib c2e is reported alongside.
