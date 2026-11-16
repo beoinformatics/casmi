@@ -18,6 +18,7 @@ not attached: evaluate.py runs from ``rows_cache.parquet`` when train.parquet is
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -90,7 +91,8 @@ print("artifacts:", sorted(os.listdir(art)))
 print("models:", sorted(os.listdir(os.path.join(art, "models"))))
 print(f"setup {time.time() - t0:.0f}s", flush=True)
 
-JOBS = json.loads('__JOBS__')
+import base64
+JOBS = json.loads(base64.b64decode("__JOBS__").decode())
 env = {**os.environ, "PYTHONPATH": run, "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "4"}
 r = subprocess.run([sys.executable, "scripts/pod_jobs.py", "--out", "out", "--threads", "4",
                     "--tail", "60", "--jobs", json.dumps(JOBS)], cwd=run, env=env)
@@ -168,7 +170,8 @@ def main() -> None:
 
     kd = out / "kaggle_jobs"
     kd.mkdir(parents=True, exist_ok=True)
-    (kd / "jobs.py").write_text(NOTEBOOK_CODE.replace("__JOBS__", json.dumps(jobs)))
+    b64 = base64.b64encode(json.dumps(jobs).encode()).decode()
+    (kd / "jobs.py").write_text(NOTEBOOK_CODE.replace("__JOBS__", b64))
     (kd / "kernel-metadata.json").write_text(
         json.dumps(
             {
