@@ -35,6 +35,9 @@ class AnalogConfig:
     top_k: int = 50
     power: float = 4.0
     min_sim: float = 0.3  # ignore weak analogs
+    # exact modified-cosine re-scoring of the best proxy rows per query spectrum (0 = proxy only)
+    exact_top_rows: int = 0
+    exact_tol: float = 0.01
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -154,50 +157,110 @@ class AnalogIndex:
             allowed &= ~pd.Series(self.ik14).isin(exclude_ik14).to_numpy()
         self.allowed = allowed
 
-    def analogs(self, spectra, precursor_mz, modes, mass: float) -> pd.Series:
-        """Best similarity per analog structure (ik14), top_k, sorted descending."""
+    def _proxy(self, mz, it, p: float, mode: str, mass: float):
+        """Proxy similarity of one query spectrum to every index row within the mass window of
+        its ion mode: (lo, scores) with scores aligned to rows[lo:lo + len(scores)]."""
+        cfg = self.cfg
+        mi = MODES.index(mode) if mode in MODES else 0
+        a, b = self.mode_span[mi]
+        lo = a + int(np.searchsorted(self.mass[a:b], mass - cfg.window_da, "left"))
+        hi = a + int(np.searchsorted(self.mass[a:b], mass + cfg.window_da, "right"))
+        if hi <= lo or len(mz) == 0:
+            return lo, np.zeros(0, np.float32)
+        mz = np.asarray(mz, np.float64)
+        w = np.asarray(it, np.float32)
+        s = np.zeros(hi - lo, np.float32)
+        for name, vals in (("frag", mz), ("nl", p - mz)):
+            u, q = _vec(_bins(vals, cfg), w, self.n_bins)
+            if u.size == 0:
+                continue
+            mat = self.mats[name]
+            rr, cc = [], []
+            for j, qj in zip(u, q, strict=True):
+                c0, c1 = mat.indptr[j], mat.indptr[j + 1]
+                ri = mat.indices[c0:c1]
+                x0, x1 = np.searchsorted(ri, lo), np.searchsorted(ri, hi)
+                rr.append(ri[x0:x1])
+                cc.append(mat.data[c0 + x0 : c0 + x1] * qj)
+            if rr:
+                r = np.concatenate(rr) - lo
+                s = np.maximum(
+                    s,
+                    np.bincount(r, weights=np.concatenate(cc), minlength=hi - lo).astype(
+                        np.float32
+                    ),
+                )
+        s[~self.allowed[lo:hi]] = 0
+        return lo, s
+
+    def analogs(self, spectra, precursor_mz, modes, mass: float, lib=None) -> pd.Series:
+        """Best similarity per analog structure (ik14), top_k, sorted descending.
+
+        With ``lib`` (the SpectralLibrary the index was built over) and ``cfg.exact_top_rows``
+        > 0, the best proxy rows of each query spectrum are re-scored with the exact modified
+        cosine (peak pairs match at equal m/z or shifted by the precursor difference), which
+        removes the proxy's false analogs; the proxy still decides the shortlist."""
         cfg = self.cfg
         best: dict[str, float] = {}
+        lib_prec = lib.meta.precursor_mz.to_numpy() if lib is not None else None
         for (mz, it), p, m in zip(spectra, precursor_mz, modes, strict=True):
-            mi = MODES.index(m) if m in MODES else 0
-            a, b = self.mode_span[mi]
-            lo = a + int(np.searchsorted(self.mass[a:b], mass - cfg.window_da, "left"))
-            hi = a + int(np.searchsorted(self.mass[a:b], mass + cfg.window_da, "right"))
-            if hi <= lo or len(mz) == 0:
+            lo, s = self._proxy(mz, it, p, m, mass)
+            if not len(s):
                 continue
-            mz = np.asarray(mz, np.float64)
-            w = np.asarray(it, np.float32)
-            s = np.zeros(hi - lo, np.float32)
-            for name, vals in (("frag", mz), ("nl", p - mz)):
-                u, q = _vec(_bins(vals, cfg), w, self.n_bins)
-                if u.size == 0:
-                    continue
-                mat = self.mats[name]
-                rr, cc = [], []
-                for j, qj in zip(u, q, strict=True):
-                    c0, c1 = mat.indptr[j], mat.indptr[j + 1]
-                    ri = mat.indices[c0:c1]
-                    x0, x1 = np.searchsorted(ri, lo), np.searchsorted(ri, hi)
-                    rr.append(ri[x0:x1])
-                    cc.append(mat.data[c0 + x0 : c0 + x1] * qj)
-                if rr:
-                    r = np.concatenate(rr) - lo
-                    s = np.maximum(
-                        s,
-                        np.bincount(r, weights=np.concatenate(cc), minlength=hi - lo).astype(
-                            np.float32
-                        ),
-                    )
-            s[~self.allowed[lo:hi]] = 0
             keep = np.flatnonzero(s >= cfg.min_sim)
-            if len(keep) > 10 * cfg.top_k:  # only the best spectra can make the top-k
-                keep = keep[np.argpartition(-s[keep], 10 * cfg.top_k)[: 10 * cfg.top_k]]
+            cap = cfg.exact_top_rows if (lib is not None and cfg.exact_top_rows) else 10 * cfg.top_k
+            if len(keep) > cap:  # only the best spectra can make the top-k
+                keep = keep[np.argpartition(-s[keep], cap)[:cap]]
+            if lib is not None and cfg.exact_top_rows:
+                qmz, qit = np.asarray(mz, np.float64), np.asarray(it, np.float32)
+                for i in keep:
+                    row = self.rows[lo + i]
+                    lmz, lit = lib.spectrum(row)
+                    s[i] = modified_cosine(qmz, qit, lmz, lit, p - lib_prec[row], cfg.exact_tol)
+                keep = keep[s[keep] >= cfg.min_sim]
             for i in keep:
                 k = self.ik14[lo + i]
                 if s[i] > best.get(k, 0.0):
                     best[k] = float(s[i])
         out = pd.Series(best, dtype=float).sort_values(ascending=False)
         return out.head(cfg.top_k)
+
+
+def modified_cosine(mz1, it1, mz2, it2, shift: float, tol: float = 0.01) -> float:
+    """Greedy cosine in which a peak pair matches at equal m/z *or* when the second spectrum's
+    peak shifted by ``shift`` (= precursor1 - precursor2) meets the first; each peak is used at
+    most once, best products first (matchms ModifiedCosine semantics). Arrays m/z-sorted,
+    intensities already transformed."""
+    if len(mz1) == 0 or len(mz2) == 0:
+        return 0.0
+    mz1, mz2 = np.asarray(mz1, np.float64), np.asarray(mz2, np.float64)
+    it1, it2 = np.asarray(it1, np.float32), np.asarray(it2, np.float32)
+    ii, jj = [], []
+    shifts = (0.0,) if abs(shift) < tol else (0.0, shift)
+    for sh in shifts:
+        lo = np.searchsorted(mz2, mz1 - sh - tol, side="left")
+        hi = np.searchsorted(mz2, mz1 - sh + tol, side="right")
+        n = hi - lo
+        if not n.any():
+            continue
+        ii.append(np.repeat(np.arange(len(mz1)), n))
+        jj.append(
+            np.concatenate([np.arange(a, b) for a, b in zip(lo[n > 0], hi[n > 0], strict=True)])
+        )
+    if not ii:
+        return 0.0
+    i, j = np.concatenate(ii), np.concatenate(jj)
+    prod = it1[i] * it2[j]
+    order = np.argsort(-prod, kind="stable")
+    used1 = np.zeros(len(mz1), bool)
+    used2 = np.zeros(len(mz2), bool)
+    score = 0.0
+    for k in order:
+        a, b = i[k], j[k]
+        if not used1[a] and not used2[b]:
+            used1[a] = used2[b] = True
+            score += float(prod[k])
+    return float(score / (np.linalg.norm(it1) * np.linalg.norm(it2)))
 
 
 _GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
