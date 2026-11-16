@@ -60,9 +60,11 @@ if models or dbf or libx:  # separate datasets (models; full DB; libraries): one
         mdir = os.path.join(os.path.dirname(models[0]), "models")
         if not os.path.exists(os.path.join(merged, "models")):
             os.symlink(mdir, os.path.join(merged, "models"))
-    for x in libx:  # external spectral libraries: library_ext_<name>/ dirs
+    for x in libx:  # external libraries (library_ext_<name>/) and analog indexes (analog*/)
         for name in os.listdir(os.path.dirname(x)):
-            if name.startswith("library_ext") and not os.path.exists(os.path.join(merged, name)):
+            if name.startswith(("library_ext", "analog")) and not os.path.exists(
+                os.path.join(merged, name)
+            ):
                 os.symlink(os.path.join(os.path.dirname(x), name), os.path.join(merged, name))
     if dbf:
         dfull = os.path.join(merged, "db_full")
@@ -123,6 +125,19 @@ def main() -> None:
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
     ap.add_argument(
+        "--fusion",
+        nargs="*",
+        default=["fusion"],
+        help="artifacts/models/<name>/{model.txt,fusion.json} LightGBM fusion models to ship",
+    )
+    ap.add_argument(
+        "--analog",
+        nargs="*",
+        default=[],
+        help="artifacts/<dir> analog indexes (frag.npz, nl.npz, rows.parquet, layout.json, "
+        "config.json), shipped in the casmi26-libext dataset next to the external libraries",
+    )
+    ap.add_argument(
         "--push-code",
         action="store_true",
         help="also version the casmi26-code dataset (needed whenever casmi/ changed; v8 of the"
@@ -148,10 +163,12 @@ def main() -> None:
         "db/candidates.parquet",
         "db/fp_morgan2_2048.npy",
         *[f"models/{m}/{f}" for m in args.models for f in ("model.pt", "config.json")],
+        *[f for f in ("db/cid_meta.parquet",) if (art / f).exists()],
         *[
-            f
-            for f in ("db/cid_meta.parquet", "models/fusion/model.txt", "models/fusion/fusion.json")
-            if (art / f).exists()
+            f"models/{m}/{f}"
+            for m in args.fusion
+            for f in ("model.txt", "fusion.json")
+            if (art / "models" / m / f).exists()
         ],
     ]
     for f in [] if args.skip_artifacts else art_files:
@@ -214,9 +231,10 @@ def main() -> None:
         for m in args.models:
             for f in ("model.pt", "config.json"):
                 link_or_copy(art / "models" / m / f, md / "models" / m / f)
-        for f in ("models/fusion/model.txt", "models/fusion/fusion.json"):
-            if (art / f).exists():
-                link_or_copy(art / f, md / f)
+        for m in args.fusion:
+            for f in ("model.txt", "fusion.json"):
+                if (art / "models" / m / f).exists():
+                    link_or_copy(art / "models" / m / f, md / "models" / m / f)
         (md / "casmi_models.json").write_text(json.dumps({"marker": "casmi26 models"}))
         (md / "dataset-metadata.json").write_text(
             json.dumps(
@@ -230,13 +248,17 @@ def main() -> None:
             )
         )
         sources.append(f"{args.user}/casmi26-models")
-    if args.library_extra:
+    if args.library_extra or args.analog:
         ld = out / "kaggle_libext"
         if ld.exists():
             shutil.rmtree(ld)
         for d in args.library_extra:
             for f in ("peaks.npz", "meta.parquet", "structures.parquet", "config.json"):
                 link_or_copy(art / d / f, ld / d / f)
+        for d in args.analog:
+            for f in ("frag.npz", "nl.npz", "rows.parquet", "layout.json", "config.json"):
+                if (art / d / f).exists():
+                    link_or_copy(art / d / f, ld / d / f)
         (ld / "casmi_libext.json").write_text(json.dumps({"marker": "casmi26 external libraries"}))
         (ld / "dataset-metadata.json").write_text(
             json.dumps(
