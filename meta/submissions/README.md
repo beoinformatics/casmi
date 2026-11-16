@@ -13,3 +13,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 005 | 2026-11-15 | [005-forward-rerank](005-forward-rerank.md) | – | **0.243** | ~4032 / 5337 | scored |
 | 006 | 2026-11-15 | [006-doc-prior](006-doc-prior.md) | – | 0.240 | (005 remains best) | scored |
 | 007 | 2026-11-16 | [007-full-db-learned](007-full-db-learned.md) | nplib c2e 0.363 | 0.225 | (005 remains best) full-PubChem DB (90M) under the learned ranker | scored |
+| 008 | 2026-11-16 | [008-external-libraries](008-external-libraries.md) | c1x np_tune 0.843 / nplib 0.855 (MassBank) | – | 005 + MassBank/GNPS reference spectra | pending |
