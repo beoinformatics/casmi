@@ -691,3 +691,25 @@ public spectrum; on the other 85–90 % the ranker + prior earn ≈ 0.18 MRR, ag
 molecules: the whole gap is class-2 ranking on hidden-test chemistry, which none of our splits
 reproduces (nplib c2e / c2h come closest). The hit share also says the external libraries could
 never have moved the LB much (008 +0.004 is consistent).
+
+## 2026-11-16 · Fusion reranker (Phase 5) trained; cleavage v4 and pod evaluations launched
+
+**Fusion data** (`scripts/build_fusion_data.py` on a RunPod RTX 4090; the laptop OOMs at 5.6 GB):
+np_tune + e180_holdout, conditions c1 / c1s / c2, 1,125 queries each → 1,413,648 candidate rows ×
+35 features, answer in the window for every query (1.3 s/query, 77 min, ≈ $1.15). The silent
+deaths of 2026-11-15 were memory pressure, not a native crash.
+
+**Fusion model** (`scripts/train_fusion.py`, LightGBM lambdarank, 102 rounds, 21 s):
+holdout-query MRR@25 c1 0.939 / c1s 0.938 / c2 0.951 (10 % of queries, dominated by e180:
+drug-like, easy). Gain importances: `sim_gap` 0.72, `sim_rank` 0.10, `sim_max` 0.03, `sim_z`
+0.03 (the contrastive score and its margin ≈ 0.89 in total), `log_n_pmid` 0.025, `lib_cos`
+0.013, fragment features ≈ 0.02 together, the rest < 0.005 each. Reading: on np_tune/e180 the
+ranker's own margin decides; documentation and fragmentation add little there. The honest test
+is nplib (never seen by the fusion) under c2/c2e and np_holdout — running on a pod
+(`artifacts/eval/*_pod_{base,fusion,fwd}.json`).
+
+**Cleavage v4** (pod, `scripts/dev_v3.py --variants v4`): corpus ≤ 45 heavy atoms ([M±H],
+depth 2, all library spectra of training structures), hidden 512 × 4 layers trained on the whole
+corpus for 12 epochs with CE conditioning, isomer-ranking check on the new ≤ 45 pack
+(`artifacts/packs/small45.parquet`: 1,777 queries, median 24 heavy atoms), then the pipeline
+calibration (base / fwd 0.15 / fwd 0.3 / frag only) on np_tune + nplib under c2 and c2e.
