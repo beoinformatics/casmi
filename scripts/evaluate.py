@@ -8,6 +8,8 @@ Simulated classes (see casmi/splits.py):
   c1  library = train + reference spectra of validation structures; candidate DB complete
   c2  library = train only; candidate DB still contains the validation structures
   c3  like c2, but validation structures are also removed from the candidate DB
+  c2e like c2, but a validation structure stays in the DB only if PubChem/COCONUT has it (the
+      train safety net is removed: hidden-test class-2 compounds are never in train)
 
 Until the Phase 2 DB exists, the candidate DB stand-in is "all train structures".
 
@@ -32,8 +34,11 @@ CONDITIONS = ("c1", "c2", "c3")
 # Harder conditions (approved 2026-11-14), closer to the hidden test:
 #   c1s  class 1 with sparse references: <= 2 reference spectra per validation structure
 #   c2h  class 2 scored only on doc-poor structures (in PubChem/COCONUT, n_pmid == 0)
+#   c2e  class 2 with the truth in the DB only if an external source (PubChem/COCONUT) has it:
+#        hidden-test class-2 compounds are not in train, so the train safety net is removed for
+#        the held-out structures (2026-11-16; on the 2.84M DB 47 % of nplib truths were train-only)
 HARD_CONDITIONS = ("c1s", "c2h", "c3")
-ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h")
+ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h", "c2e")
 CONTEXT_OF = {"c2h": "c2"}  # c2h reuses c2 predictions; only the scored subset differs
 SPARSE_REFS = 2
 PROGRESS_EVERY = 250
@@ -178,17 +183,36 @@ class Baseline:
         st = pd.read_parquet(Path(library) / "structures.parquet")
         self.ranker = BaselineRanker(self.lib, CandidateDB(db), st, BaselineConfig(**cfg))
 
+    def external_std(self, std_ik14s: set[str]) -> set[str]:
+        """Standard IK14s among ``std_ik14s`` that an external source (PubChem/COCONUT) holds."""
+        import pyarrow.parquet as pq
+
+        t = pq.read_table(
+            self.ranker.db.path,
+            columns=["ik14", "in_pubchem", "in_coconut"],
+            filters=[("ik14", "in", sorted(std_ik14s))],
+        ).to_pandas()
+        return set(t.ik14[t.in_pubchem | t.in_coconut])
+
     def prepare(self, ctx: Context) -> None:
         self.lib.set_mask(ctx.library)
         ex, mask = set(), set()
+        val_std = {s for k in ctx.extra["val_ik14"] for s in self.ranker.std_of.get(k, [])}
+        ext = self.external_std(val_std) if ctx.condition == "c2e" else set()
         for k in ctx.extra["val_ik14"]:
             std = self.ranker.std_of.get(k, [])
             if ctx.condition == "c3":
                 ex.update(std)
+            if ctx.condition == "c2e":  # keep the truth only where an external source has it
+                ex.update(s for s in std if s not in ext)
             if ctx.condition not in ("c1", "c1s"):  # no public spectra -> no deposit flags
                 mask.update(std)
         self.ranker.exclude_std = ex
         self.ranker.mask_spectral_std = mask
+        if ctx.condition == "c2e":
+            val = ctx.extra["val_ik14"]
+            n = sum(any(s in ext for s in self.ranker.std_of.get(k, [])) for k in val)
+            print(f"c2e: {n}/{len(val)} validation structures have an external source", flush=True)
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]
@@ -202,11 +226,15 @@ class Learned(Baseline):
     def __init__(
         self,
         model: str = "artifacts/models/tiny",
-        fp: str = "artifacts/db/fp_morgan2_2048.npy",
+        fp: str = "",
         train: str = "data/raw/train.parquet",
+        db: str = "artifacts/db/candidates.parquet",
+        library: str = "artifacts/library",
         **cfg,
     ):
-        super().__init__()
+        """``fp`` defaults to the fingerprints next to ``db`` (chunked store or .npy)."""
+        super().__init__(db=db, library=library)
+        from casmi.candidates.fpstore import fp_path, load_fp
         from casmi.candidates.learned import (
             LearnedConfig,
             LearnedRanker,
@@ -228,9 +256,10 @@ class Learned(Baseline):
 
             frag = FragmentScorer()
         net, _ = load_model(model)
-        self.learned = LearnedRanker(
-            self.ranker, np.load(fp, mmap_mode="r"), net, lcfg, fwd=fwd, frag=frag
-        )
+        fps = load_fp(fp or fp_path(Path(db).parent))
+        if len(fps) != len(self.ranker.db):
+            raise ValueError(f"{len(fps):,} fingerprints vs {len(self.ranker.db):,} DB rows")
+        self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
         self.ce, self.inst = ce_instrument_columns(train)
 
     def predict(self, q: Query) -> list[str]:

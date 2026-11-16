@@ -4,8 +4,9 @@
 
 Artifacts layout (what scripts/package_kaggle.py bundles):
     <artifacts>/library/{peaks.npz, meta.parquet, structures.parquet, config.json}
-    <artifacts>/db/candidates.parquet
-    <artifacts>/db/fp_morgan2_2048.npy          (learned ranker; aligned with db/candidates)
+    <artifacts>/db/candidates.parquet            (or db_full/, selected by cfg "db")
+    <artifacts>/db/fp_morgan2_2048.npy          (learned ranker; aligned with db/candidates;
+                                                  or fp_morgan2_2048_zst/, the chunked store)
     <artifacts>/models/<name>/{model.pt, config.json}
 
 ``cfg`` is a dict: ``{"ranker": "baseline" | "learned", "model": "models/gpu1",
@@ -51,8 +52,9 @@ def library_junk(meta: pd.DataFrame, junk_ppm: float = 100.0) -> np.ndarray:
     return junk
 
 
-def build_ranker(art: Path, lib, db, st, cfg: dict):
-    """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig."""
+def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
+    """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig.
+    ``db_dir``: the artifacts subdirectory holding candidates.parquet and its fingerprints."""
     cfg = dict(cfg)
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
@@ -71,9 +73,10 @@ def build_ranker(art: Path, lib, db, st, cfg: dict):
         return base
     if kind not in ("learned", "fusion"):
         raise ValueError(f"unknown ranker {kind!r}")
+    from casmi.candidates.fpstore import fp_path, load_fp
     from casmi.candidates.learned import LearnedConfig, LearnedRanker, load_model
 
-    fp = np.load(art / "db/fp_morgan2_2048.npy", mmap_mode="r")
+    fp = load_fp(fp_path(art / db_dir))
     if len(fp) != len(db):
         raise ValueError(f"fingerprints ({len(fp):,}) don't match the DB ({len(db):,})")
     net, mcfg = load_model(str(art / model))
@@ -122,8 +125,11 @@ def run(
     if isinstance(cfg, BaselineConfig):
         cfg = cfg.to_dict()
     cfg = dict(cfg or {})
+    # cfg "db": artifacts subdirectory with candidates.parquet (+ fingerprints, cid_meta):
+    # "db" (2.84M literature/COCONUT/train structures) or "db_full" (90M, full PubChem)
+    db_dir = cfg.pop("db", "db")
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
-        print("learned ranker: fingerprints are aligned with the default DB; ignoring --db")
+        print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
         db_path = None
     t0 = time.time()
     art = Path(artifacts)
@@ -132,10 +138,10 @@ def run(
     pcfg = io.PreprocessConfig(
         **json.loads((art / "library/config.json").read_text())["preprocess"]
     )
-    db = CandidateDB(db_path or str(art / "db/candidates.parquet"))
-    print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/db'})", flush=True)
+    db = CandidateDB(db_path or str(art / db_dir / "candidates.parquet"))
+    print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/' + db_dir})", flush=True)
     st = pd.read_parquet(art / "library/structures.parquet")
-    ranker = build_ranker(art, lib, db, st, cfg)
+    ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
     base_cfg = ranker.cfg
     print(f"loaded artifacts in {time.time() - t0:.0f}s", flush=True)
