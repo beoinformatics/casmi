@@ -31,7 +31,7 @@ import torch
 
 from casmi import chem
 from casmi.candidates.baseline import query_mass
-from casmi.candidates.learned import LearnedRanker
+from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker
 from casmi.formula import FormulaScorer
 from casmi.fragment import FragmentScorer
 from casmi.models import featurize as F
@@ -117,6 +117,13 @@ class FusionFeaturizer:
         win = base.db.query(m, ppm=cfg.ppm)
         if base.exclude_std:
             win = win[~win.ik14.isin(base.exclude_std)]
+        if base.mask_spectral_std and SPECTRAL_FLAGS[0] in win:
+            # validation c2/c3: the held-out structure has "no public spectra" by construction
+            # (leak rule, 006); without this the depositor flag identifies the answer
+            mk = win.ik14.isin(base.mask_spectral_std).to_numpy()
+            win = win.assign(
+                **{c: np.where(mk, 0, win[c].to_numpy()) for c in SPECTRAL_FLAGS if c in win}
+            )
         if not len(win):
             return pd.DataFrame(columns=["ik14", "smiles", *FEATURES])
         n = len(win)

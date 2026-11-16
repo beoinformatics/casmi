@@ -1,10 +1,18 @@
 """Train the LightGBM fusion reranker on scripts/build_fusion_data.py output.
 
-    python scripts/train_fusion.py --data artifacts/fusion/train.parquet --out models/fusion
+    python scripts/train_fusion.py --data artifacts/fusion/train.parquet --out models/fusion \
+        --documented-only --folds 5
 
-Objective: lambdarank over (condition, qid) groups, label 1 for the answer's rows. A random 10 %
-of the query ids (all their conditions) is held out for early stopping and for a quick MRR@25
-read-out; the model shipped is retrained on everything with the best iteration count.
+Objective: lambdarank over (condition, qid) groups, label 1 for the answer's rows. Either a
+random 10 % of the query ids (all their conditions) is held out for early stopping and a quick
+MRR@25 read-out, or (--folds K) a query-level K-fold gives out-of-fold scores for every query and
+the mean best iteration; the model shipped is retrained on everything with that iteration count.
+
+--documented-only drops queries whose answer has neither a PubChem literature reference nor a
+COCONUT entry. Validation answers are always train structures, and the 2.84M DB holds train-only
+structures next to literature/COCONUT ones, so "undocumented" identifies the answer (97.6 % of the
+e180 answers; 22 % of their window decoys). Hidden-test class-2 answers are documented by
+definition, so a model trained with that signal promotes train-only decoys over the truth.
 """
 
 from __future__ import annotations
@@ -51,8 +59,30 @@ def mrr25(df: pd.DataFrame, score: np.ndarray) -> dict[str, float]:
             lab = grp.label.to_numpy()[order]
             pos = np.flatnonzero(lab)
             rr.append(1.0 / (pos[0] + 1) if len(pos) and pos[0] < 25 else 0.0)
-        out[cond] = float(np.mean(rr))
+        out[cond] = round(float(np.mean(rr)), 4)
     return out
+
+
+def fit(params: dict, tr: pd.DataFrame, va: pd.DataFrame, feats: list[str], rounds: int):
+    dtr = lgb.Dataset(tr[feats].to_numpy(np.float32), tr.label.to_numpy(), group=groups_of(tr))
+    dva = lgb.Dataset(va[feats].to_numpy(np.float32), va.label.to_numpy(), group=groups_of(va))
+    booster = lgb.train(
+        params,
+        dtr,
+        num_boost_round=rounds,
+        valid_sets=[dva],
+        callbacks=[lgb.early_stopping(100, verbose=False)],
+    )
+    return booster, booster.best_iteration or rounds
+
+
+def reference_scores(va: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Scores the fusion is compared with: the contrastive model alone and submission 003's rule."""
+    pw = 0.1
+    s003 = va.sim_mean.to_numpy() + pw * (va.in_coconut.to_numpy() + va.log_n_pmid.to_numpy() / 5)
+    s003 = s003.copy()
+    s003[va.lib_cos.to_numpy() >= 0.7] += 10  # library hits first
+    return {"model only": va.sim_mean.to_numpy(), "003 score": s003}
 
 
 def main() -> None:
@@ -62,9 +92,18 @@ def main() -> None:
     ap.add_argument("--features", nargs="*", default=None, help="subset of casmi.fusion.FEATURES")
     ap.add_argument("--rounds", type=int, default=2000)
     ap.add_argument("--holdout", type=float, default=0.1)
+    ap.add_argument("--folds", type=int, default=0, help="query-level K-fold (0 = one holdout)")
+    ap.add_argument("--leaves", type=int, default=PARAMS["num_leaves"])
+    ap.add_argument("--min-leaf", type=int, default=PARAMS["min_data_in_leaf"])
+    ap.add_argument(
+        "--documented-only",
+        action="store_true",
+        help="drop queries whose answer has no PubChem literature / COCONUT entry (see docstring)",
+    )
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     t0 = time.time()
+    params = {**PARAMS, "num_leaves": args.leaves, "min_data_in_leaf": args.min_leaf}
 
     df = pd.read_parquet(args.data)
     feats = args.features or [f for f in FEATURES if f in df.columns]
@@ -74,43 +113,59 @@ def main() -> None:
     # keep only groups that contain the answer (lambdarank needs a relevant item)
     has = df.groupby(["condition", "qid"]).label.transform("max") > 0
     df = df[has].sort_values(["condition", "qid"], kind="stable").reset_index(drop=True)
+    n_all = df.qid.nunique()
+    if args.documented_only:
+        pos = df[df.label == 1]
+        doc_q = set(pos.qid[(pos.log_n_pmid > 0) | (pos.in_coconut > 0)])
+        df = df[df.qid.isin(doc_q)].reset_index(drop=True)
+        by_split = df.drop_duplicates("qid").groupby("split").size().to_dict()
+        print(f"documented-only: {len(doc_q)}/{n_all} queries kept {by_split}", flush=True)
     qids = df.qid.unique()
     rng = np.random.default_rng(args.seed)
-    hold = set(rng.choice(qids, int(len(qids) * args.holdout), replace=False))
-    tr, va = df[~df.qid.isin(hold)], df[df.qid.isin(hold)]
     print(
-        f"{len(df)} rows, {df.groupby(['condition', 'qid']).ngroups} groups;"
-        f" train {len(tr)} / holdout {len(va)} rows; {len(feats)} features",
+        f"{len(df)} rows, {df.groupby(['condition', 'qid']).ngroups} groups, {len(qids)} queries;"
+        f" {len(feats)} features; leaves {args.leaves}, min_leaf {args.min_leaf}",
         flush=True,
     )
 
-    dtr = lgb.Dataset(tr[feats].to_numpy(np.float32), tr.label.to_numpy(), group=groups_of(tr))
-    dva = lgb.Dataset(va[feats].to_numpy(np.float32), va.label.to_numpy(), group=groups_of(va))
-    booster = lgb.train(
-        PARAMS,
-        dtr,
-        num_boost_round=args.rounds,
-        valid_sets=[dva],
-        callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(200)],
-    )
-    best = booster.best_iteration or args.rounds
-    print(f"best iteration {best}", flush=True)
-    base_cols = {"model only": va.sim_mean.to_numpy(), "003 score": None}
-    pw = 0.1
-    base_cols["003 score"] = (
-        va.sim_mean.to_numpy() + pw * (va.in_coconut.to_numpy() + va.log_n_pmid.to_numpy() / 5)
-    ).copy()
-    base_cols["003 score"][va.lib_cos.to_numpy() >= 0.7] += 10  # library hits first
-    print("holdout MRR@25 by condition:")
-    for name, sc in base_cols.items():
+    if args.folds > 1:
+        fold = pd.Series(rng.permutation(len(qids)) % args.folds, index=qids)
+        oof = np.zeros(len(df))
+        bests, imps = [], []
+        for k in range(args.folds):
+            hold = set(fold.index[fold == k])
+            m = df.qid.isin(hold).to_numpy()
+            booster, best = fit(params, df[~m], df[m], feats, args.rounds)
+            oof[m] = booster.predict(df[m][feats].to_numpy(np.float32))
+            bests.append(best)
+            imps.append(pd.Series(booster.feature_importance("gain"), index=feats))
+            print(f"fold {k}: best iteration {best}, holdout {mrr25(df[m], oof[m])}", flush=True)
+        best = int(np.mean(bests))
+        va, va_score = df, oof
+        imp = sum(imps)
+        print(f"out-of-fold MRR@25 by condition ({args.folds} folds, mean best {best}):")
+    else:
+        hold = set(rng.choice(qids, int(len(qids) * args.holdout), replace=False))
+        tr, va = df[~df.qid.isin(hold)], df[df.qid.isin(hold)]
+        print(f"train {len(tr)} / holdout {len(va)} rows", flush=True)
+        booster, best = fit(params, tr, va, feats, args.rounds)
+        va_score = booster.predict(va[feats].to_numpy(np.float32))
+        imp = pd.Series(booster.feature_importance("gain"), index=feats)
+        print(f"best iteration {best}\nholdout MRR@25 by condition:")
+    for name, sc in reference_scores(va).items():
         print(f"  {name:12s} {mrr25(va, sc)}")
-    print(f"  {'fusion':12s} {mrr25(va, booster.predict(va[feats].to_numpy(np.float32)))}")
+    fusion_mrr = mrr25(va, va_score)
+    print(f"  {'fusion':12s} {fusion_mrr}")
+    if "split" in va:
+        for s, g in va.groupby("split"):
+            print(f"    {s:14s} 003 {mrr25(g, reference_scores(g)['003 score'])}")
+            print(f"    {s:14s} fusion {mrr25(g, va_score[g.index.to_numpy()])}")
 
-    imp = pd.Series(booster.feature_importance("gain"), index=feats).sort_values(ascending=False)
-    print("gain importance:\n" + (imp / imp.sum()).round(3).to_string())
+    imp = (imp / imp.sum()).sort_values(ascending=False)
+    print("gain importance:\n" + imp.round(3).to_string())
 
     dall = lgb.Dataset(df[feats].to_numpy(np.float32), df.label.to_numpy(), group=groups_of(df))
-    final = lgb.train(PARAMS, dall, num_boost_round=best)
+    final = lgb.train(params, dall, num_boost_round=best)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     final.save_model(str(out / "model.txt"))
@@ -118,12 +173,15 @@ def main() -> None:
         json.dumps(
             {
                 "features": feats,
-                "params": PARAMS,
+                "params": params,
                 "best_iteration": best,
+                "folds": args.folds,
+                "documented_only": args.documented_only,
                 "data": args.data,
                 "n_rows": len(df),
-                "holdout_mrr": mrr25(va, booster.predict(va[feats].to_numpy(np.float32))),
-                "importance_gain": (imp / imp.sum()).round(4).to_dict(),
+                "n_queries": int(len(qids)),
+                "holdout_mrr": fusion_mrr,
+                "importance_gain": imp.round(4).to_dict(),
             },
             indent=1,
         )

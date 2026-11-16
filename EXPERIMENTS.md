@@ -725,3 +725,51 @@ calibration (base / fwd 0.15 / fwd 0.3 / frag only) on np_tune + nplib under c2 
 The shipped forward rerank is worth +0.008 (np_holdout c2) / +0.016 (nplib c2) / +0.006 (nplib
 c2e): real but small, limited by the ≤ 30 heavy-atom gate and v3's capacity — the case for v4.
 The fusion evaluation failed on the pod (`lightgbm` was not a declared dependency); rerun pending.
+
+**Cleavage v4 trained (2026-11-16, RTX 4090 pod, 56 min training; `artifacts/models/cleavage_v4`,
+5.29M params):** ≤ 45 heavy-atom corpus (249,829 structures, 1.05M spectra, 900k train), hidden
+512 × 4 layers, 12 epochs: holdout cosine **0.785** / top-1 event 0.533 / top-5 mass 0.778 (v3:
+0.767 / 0.507 / 0.766 on the ≤ 30 corpus). Isomer ranking on the ≤ 45 pack
+(`artifacts/pod_v4/dev_v4/rank_check_v4.json`, ≤ 30 decoys, 300 / 109 / 300 queries), MRR
+(top-1) e180 / np_tune / nplib: random 0.045 / 0.057 / 0.089; forward cosine **0.862 (0.79) /
+0.512 (0.34) / 0.522 (0.36)**; static share 0.802 / 0.409 / 0.428; forward + static **0.904 (0.85)
+/ 0.576 (0.42) / 0.541 (0.38)**. The pack is harder than v3's (median 112 isomers on np_tune vs
+the ≤ 30 pack) and v4 still matches v3 on e180/np_tune and beats it on nplib (0.522 vs 0.438).
+Pipeline calibration, c2 / c2e MRR@25 on 200 queries per split (np_tune / nplib), gate widened
+to ≤ 45 heavy atoms: base 0.724 / 0.516 and 0.719 / 0.295; fwd 0.15 + frag 0.1 **0.731 / 0.535**
+and **0.727 / 0.308**; fwd 0.3 + frag 0.2 0.721 / 0.540 and 0.716 / 0.310; frag 0.2 alone
+0.722 / 0.529 and 0.717 / 0.305. Verdict: v4 is a slightly better forward model, but the rerank
+remains a +0.01 (np) / +0.02 (nplib) effect however the weights are set; it is not the lever.
+
+**Fusion reranker: the first evaluation was two leaks (2026-11-16, pod,
+`artifacts/pod_v4/eval/fusion_pod_fusion.json`, `leak_split.json`).** The model trained on
+np_tune + e180 scored np_holdout c1/c2/c2e **0.883 / 0.875 / 0.867** (base 0.870 / 0.707 /
+0.699) and nplib **0.701 / 0.684 / 0.299** (base 0.712 / 0.474 / 0.274). Splitting nplib by
+whether the answer is documented (PubChem literature or COCONUT; 163 of 300 are, 137 are
+train-only DB entries): c2 documented 0.500 → 0.558, **undocumented 0.442 → 0.834**; c1
+documented 0.634 → **0.592**. Two causes, both in the training data:
+(1) *undocumented = answer*: every validation answer is a train structure and 97.6 % of the e180
+answers (1,000 of the 1,125 training queries) have no PMID and no COCONUT entry, against 22 % of
+their window decoys — `log_n_pmid == 0 & in_coconut == 0` identifies the answer. Hidden-test
+class-2 answers are documented by definition, so this rule promotes train-only decoys over the
+truth; (2) *the spectral-depositor flag was unmasked*: `FusionFeaturizer.candidates()` applied
+`exclude_std` but not `mask_spectral_std`, so under c2 the np_tune answers carried `dep_spectral`
+0.976 vs 0.035 for decoys (the 006 leak rule, violated again; the pod evaluation had the same
+hole, so the np_holdout +0.17 is not trustworthy either). Fixes: the featurizer now masks the
+flags (`casmi/fusion.py`), the training parquet's c2 answer rows were masked
+(`train_unmasked.parquet` keeps the original), and `scripts/train_fusion.py --documented-only`
+drops queries with undocumented answers (147 of 1,125 remain: 123 np_tune + 24 e180);
+`--folds K` gives out-of-fold scores instead of a 10 % holdout.
+
+**Fusion v2 (`artifacts/models/fusion_doc`, documented-only, 5-fold, 15 leaves, 56 rounds, 8 s):**
+out-of-fold MRR@25 c1 / c1s / c2 **0.890 / 0.872 / 0.882**; by split, np_tune 003-score
+0.910 / 0.786 / 0.731 → fusion 0.900 / 0.879 / 0.891, e180 (24 queries) 0.665 → 0.839.
+Importances: sim_gap 0.43, log_n_pmid 0.13, sim_z 0.08, log_n_syn 0.07, frag_share 0.045,
+log_n_sid 0.045, frag_share_w 0.044, dep_np 0.027; dep_spectral 0.000 (masked). Caveat found
+while checking: on documented np_tune windows the documentation counts alone rank the answer at
+MRR 0.75 (log_n_pmid), 0.63 (n_sid), 0.60 (n_syn) — np_tune answers have a median of ~600 PMIDs
+against 1 for decoys, so the +0.16 over the 003 score is mostly "trust documentation more", and
+the LB class-2 level (≈ 0.18) says the hidden-test compounds are far less documented than
+np_tune. `fusion_doc_nosid` (without n_sid / n_syn / n_cids): OOF c2 0.871. Honest judge: the
+documented nplib subset and np_holdout, both running on a pod
+(`artifacts/pod_fusion2/eval/*`), together with the v4 rerank on the same 300 queries.

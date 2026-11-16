@@ -5,6 +5,28 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-16 (late) — the fusion's validation gain was two leaks; documented-only training, honest judge pending
+
+**Decision:** no fusion ships until it gains on *documented* answers on both np_holdout and the
+documented nplib subset (163 of the 300 pod queries), evaluated with the depositor flags
+masked. The fusion is retrained on documented answers only (`--documented-only`), the training
+parquet's held-out answer rows have `dep_spectral` masked, and the featurizer now applies the
+006 mask. Cleavage v4 is kept (better isomer ranking, ≤ 45 gate) but the forward rerank stays a
++0.01–0.02 effect and is no longer where the effort goes.
+
+**Why:** the first fusion evaluation (np_holdout c2 +0.17, nplib c2 +0.21) decomposed into
+undocumented-answer queries (nplib c2 0.44 → 0.83) and an unmasked `dep_spectral` (0.976 on
+np_tune answers vs 0.035 on decoys). Both signals are absent for hidden-test class-2 answers
+(documented, no public spectra) and would promote train-only / spectral-library decoys over the
+truth. On documented nplib answers the leaky model gained +0.05 (c2) and lost −0.04 (c1).
+
+**What would change it:** the documented-only fusion holding ≥ +0.05 on documented nplib c2 and
+not losing on c1 → ship as 009 (expected LB effect depends on how documented the hidden-test
+compounds are, which only the LB can tell; the LB class-2 level ≈ 0.18 vs np_tune's 0.72 says
+"much less than np_tune").
+
+---
+
 ## 2026-11-16 (night) — probe A: the LB is 0.09 class 1 + 0.16 class 2/3; class-2 ranking is the gap
 
 **Decision:** all effort goes to class-2 ranking on hidden-test-like chemistry: the fusion
