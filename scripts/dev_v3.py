@@ -28,6 +28,10 @@ VARIANTS = {  # name -> extra trainer flags
     "v3": ["--hidden", "256", "--layers", "4"],
     "v3_h512": ["--hidden", "512", "--layers", "4"],
     "v3_noce": ["--hidden", "256", "--layers", "4", "--no-ce"],
+    # v4 (2026-11-16): wider regime (--max-heavy 45, all corpus spectra), bigger model, alone on
+    # the GPU (the h512 variant only died in v3 because three loaders shared one pod)
+    "v4": ["--hidden", "512", "--layers", "4"],
+    "v4_l6": ["--hidden", "512", "--layers", "6"],
 }
 
 
@@ -101,6 +105,8 @@ def main() -> None:
     ap.add_argument(
         "--calib-fwd-model", default="", help="forward model for --calib (default: first variant)"
     )
+    ap.add_argument("--calib-conditions", nargs="*", default=["c2"], help="e.g. c2 c2e")
+    ap.add_argument("--train-batch", type=int, default=64)
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -139,6 +145,8 @@ def main() -> None:
             str(args.epochs),
             "--max-spectra",
             str(args.max_spectra),
+            "--batch-size",
+            str(args.train_batch),
             *flags,
             *ce,
             "--out",
@@ -181,7 +189,7 @@ def main() -> None:
                         "np_tune",
                         "nplib_holdout",
                         "--conditions",
-                        "c2",
+                        *args.calib_conditions,
                         "--workers",
                         "1",
                         "--max-queries-per-split",
@@ -243,10 +251,8 @@ def main() -> None:
         wait(calib_procs)
         for name in configs:
             txt = (out / f"calib_{name}.log").read_text()
-            lines = [
-                ln for ln in txt.split("\n") if ln.startswith(("[c2 done]", "   np_tune", "nplib"))
-            ]
-            print(f"==== calib {name}: " + " | ".join(ln.strip() for ln in lines[-3:]), flush=True)
+            lines = [ln for ln in txt.split("\n") if ln.startswith(("[c", "   np_tune", "nplib"))]
+            print(f"==== calib {name}: " + " | ".join(ln.strip() for ln in lines[-6:]), flush=True)
         for f in Path("artifacts/eval").glob("learned_calib_*.json"):
             (out / f.name).write_bytes(f.read_bytes())
     print("done in dev_v3", flush=True)
