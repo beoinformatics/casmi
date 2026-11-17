@@ -1164,3 +1164,21 @@ np_holdout is flat (0.802 → 0.803–0.808; prior-dominated). The plain explain
 +0.045 on documented nplib when given its own weight; the complementary-pair feature is the best
 of the three. Physics features (frag_charge, frag_share_p, ffm_cos, ffm_share, ce_*) on the same
 bench: running.
+
+**Physics features on the bench (2026-11-17 11:46; same windows, base 0.426 / novel 0.398):**
+
+| feature | pairwise acc | best w | MRR@30 | novel bin | note |
+|---|---|---|---|---|---|
+| frag_charge (mean P side keeps charge) | 0.550 | – | ≤ 0.425 | ≤ 0.391 | alone: no signal, hurts with weight |
+| frag_share_p (proton-weighted share) | 0.726 | 0.5 | 0.451 | 0.428 | ≈ plain frag_share_w (0.456 / 0.436) |
+| **ffm_cos** (factorised forward, cosine) | **0.728** | 0.5 | 0.441 | **0.439** | highest pairwise accuracy of all |
+| **ffm_share** (factorised forward, explained share) | 0.671 | 0.5 | **0.473** | 0.436 | ties frag_comp as best single feature |
+| ce_order | 0.636 (81 windows) | – | 0.428 | 0.400 | few multi-energy queries in nplib |
+| ce_low_share | 0.694 (91 windows) | – | 0.430 | 0.400 | idem |
+
+Reading: the factorised forward model (proton × cleavage, depth 1, zero scaffold memory) is as
+good a ranking feature as the best hand-made fragment feature and the best pairwise discriminator
+on the bench; charge plausibility on its own does not discriminate (the explainer already picks
+the plausible side for true and false candidates alike); the energy features cannot be judged on
+nplib (19 % multi-energy) — their bed is np_holdout, which the prior dominates. Combinations: see
+below. Laptop bench runs die of memory at ~250 queries and resume from checkpoints (18 parts).
