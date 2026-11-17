@@ -132,11 +132,18 @@ def main() -> None:
         help="other artifacts/<dir> directories to add (files only), e.g. parity",
     )
     ap.add_argument("--kernel", default="casmi26-jobs")
-    ap.add_argument("--title", default="casmi26 jobs")
+    ap.add_argument(
+        "--title",
+        default="",
+        help="kernel title; Kaggle derives the kernel slug from the title, so it defaults to"
+        " --kernel (a different title breaks status polling: 'casmi26 family eval' became"
+        " casmi26-family-eval while --kernel said casmi26-fam-eval)",
+    )
     ap.add_argument("--skip-dataset", action="store_true", help="don't rebuild/upload casmi26-eval")
     ap.add_argument("--push", action="store_true", help="upload the dataset version + kernel")
     ap.add_argument("--wait", action="store_true", help="poll the kernel and download its output")
     args = ap.parse_args()
+    args.title = args.title or args.kernel
     root = Path(__file__).resolve().parents[1]
     art = root / args.artifacts
     out = Path(args.out)
