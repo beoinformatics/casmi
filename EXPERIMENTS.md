@@ -1215,3 +1215,10 @@ halves matter (charge-directed cleavage: the barrier depends on where the proton
 variant: couple the barrier to the basicities, E0 = e(A) + e(B) + κ·g(f(A) − f(B)), which keeps
 the energy transport while admitting the charge-direction effect. Models:
 `artifacts/models/cleave_ce40/{free,param}`.
+
+**Depth-2 simulator on the bench (2026-11-17 13:30; `ffm.predict(depth=2)`: the charged half of the
+8 strongest depth-1 cleavages fragments again, decay 0.5):** ffm2_cos pairwise 0.732 (depth 1:
+0.728), MRR@30 0.455 (0.441), novel 0.441 (0.439); ffm2_share 0.467 (0.473). Depth 2 adds a little
+to the cosine and nothing to the explained share at this fixed decay; secondary ions come out
+≈ 10× weaker than primaries, which is probably too weak at ≥ 40 eV — the decay should depend on
+the energy (the parametric lability work). Kept as an option (depth 1 stays the default: faster).
