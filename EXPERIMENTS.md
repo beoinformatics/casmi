@@ -1182,3 +1182,12 @@ on the bench; charge plausibility on its own does not discriminate (the explaine
 the plausible side for true and false candidates alike); the energy features cannot be judged on
 nplib (19 % multi-energy) — their bed is np_holdout, which the prior dominates. Combinations: see
 below. Laptop bench runs die of memory at ~250 queries and resume from checkpoints (18 parts).
+
+**Combinations on the bench (same 163 documented nplib windows, weights picked in-sample so
+slightly optimistic; base 0.426 / novel 0.398):** frag_comp 0.5 → 0.471; ffm_share 0.5 → 0.473;
+frag_comp 0.5 + ffm_share 0.5 → **0.504** / novel 0.455; frag_share_w 0.25 + frag_comp 0.5 +
+ffm_share 0.5 → **0.516 / novel 0.468**; all three plain fragment features → 0.486 / 0.440; all
+three physics features → 0.481 / 0.428. The factorised forward model adds ≈ +0.03 on top of the
+plain explainer (0.486 → 0.516) and the gain carries to the novel bin (+0.07 over base). These
+are top-30 re-sorts of the honest ranker with no fusion and no retraining; the fusion's job is
+only to learn these weights (and the whole-window application can also lift recall@30, 0.89).

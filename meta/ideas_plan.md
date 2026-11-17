@@ -61,8 +61,10 @@ the rest.
 
 ## Idea 3 — energy-resolved fragmentation as physics (2 days)
 
-**Status 2026-11-17:** features implemented (`casmi/energy.py`: `ce_order`, `ce_low_share`,
-`q_ce_n`, computed on the fusion's top-K rows). Applicability: ≥ 2 distinct collision energies
+**Status 2026-11-17 (bench):** `ce_order` / `ce_low_share` carry weak signal (pairwise 0.64 / 0.69 on
+the 81–91 multi-energy nplib windows) and do not move MRR on nplib; judged properly only on
+np_holdout (prior-dominated) or with the parametric barrier/temperature model of track 4.
+Features implemented (`casmi/energy.py`: `ce_order`, `ce_low_share`, `q_ce_n`). Applicability: ≥ 2 distinct collision energies
 for 81 % of stand-in test molecules, 58 % of np_holdout, 19 % of nplib (library spectra are
 single-energy), so the judge for this idea is np_holdout plus the 190 multi-energy nplib
 structures. Honest fusion rebuild in progress: gpu6_fam_pool (validation *and* pool families
@@ -93,6 +95,13 @@ ICEBERG/GLACIER by 27 Nov; the 30 Nov milestone (LB median 0.435) stays the targ
 expected from ideas 1–3 alone.
 
 ## Track 4 — a factorised forward model: proton retention × cleavage probability (added 2026-11-17)
+
+**Status 2026-11-17 noon:** proton_v1 (pairwise 0.93) and proton_additive (0.92: a per-fragment
+basicity scale), cleave_v1 (AUC 0.90) trained; depth-1 factorised forward model `casmi/models/ffm.py`;
+on the candidate bench ffm_cos has the best pairwise accuracy (0.73) and ffm_share ties the best
+hand-made feature (MRR@30 0.473 vs base 0.426); plain fragment features + ffm_share re-sort the
+honest ranker's top-30 to 0.516 (novel bin 0.398 → 0.468). Next: parametric lability (barrier per
+bond + temperature(CE)), depth-2 simulator, whole-window application, xTB comparison of f.
 
 Headroom (honest ranker gpu4_fam, documented nplib c2): the answer is rank 1 for 24 %, in the
 top 5 for 63 %, in the top 10 for 72 %, missed for 17 %. A reranker that orders the top 10
