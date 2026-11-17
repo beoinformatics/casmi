@@ -201,3 +201,43 @@ class ProtonAdditiveModel(nn.Module):
 
     def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
         return self.basicity(fa, ctx) - self.basicity(fb, ctx)
+
+
+class LabilityModel(nn.Module):
+    """Parametric cleavage model (quasi-equilibrium cartoon): a bond's barrier is additive in its
+    two halves, E0 = e(A) + e(B), the collision energy sets an effective temperature, and
+
+        logit P(observed) = beta(ce, mode) * (mu(ce, mode) - E0)
+
+    so channels compete like a Boltzmann weighting over barriers. Second output: predicted
+    log1p intensity = gamma(ce, mode) * (mu - E0) + delta(ce, mode). If this matches the free
+    CleavageProbModel, bond lability is a per-bond scale (like basicity per fragment) and spectra
+    can be transported across collision energies."""
+
+    def __init__(self, cfg: ProtonConfig = ProtonConfig()):
+        super().__init__()
+        self.cfg = cfg
+        self.e = nn.Sequential(
+            nn.Linear(cfg.n_bits, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, cfg.hidden),
+            nn.ReLU(),
+            nn.Linear(cfg.hidden, 1),
+        )
+        # temperature-like scalars from the context (mode, bond order, log CE)
+        self.t = nn.Sequential(nn.Linear(N_CTX, 32), nn.ReLU(), nn.Linear(32, 4))
+
+    def barrier(self, fa: torch.Tensor, fb: torch.Tensor) -> torch.Tensor:
+        return (self.e(fa) + self.e(fb)).squeeze(1)
+
+    def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        e0 = self.barrier(fa, fb)
+        t = self.t(ctx)
+        beta, mu, gamma, delta = (
+            torch.nn.functional.softplus(t[:, 0]) + 1e-3,
+            t[:, 1],
+            torch.nn.functional.softplus(t[:, 2]),
+            t[:, 3],
+        )
+        return torch.stack([beta * (mu - e0), gamma * (mu - e0) + delta], dim=1)

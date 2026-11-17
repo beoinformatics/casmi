@@ -25,7 +25,12 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_proton import fingerprints, scaffold_of  # noqa: E402
 
-from casmi.models.proton import CleavageProbModel, ProtonConfig, context  # noqa: E402
+from casmi.models.proton import (  # noqa: E402
+    CleavageProbModel,
+    LabilityModel,
+    ProtonConfig,
+    context,
+)
 
 
 def main() -> None:
@@ -40,6 +45,17 @@ def main() -> None:
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--max-rows", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--parametric",
+        action="store_true",
+        help="LabilityModel: barrier per bond + temperature(CE)",
+    )
+    ap.add_argument(
+        "--holdout-ce",
+        type=float,
+        default=-1.0,
+        help="also hold out every row within +-5 eV of this collision energy (CE transfer test)",
+    )
     args = ap.parse_args()
     t0 = time.time()
     torch.manual_seed(args.seed)
@@ -66,13 +82,17 @@ def main() -> None:
     hold_f = set(fams[rng.random(len(fams)) < args.holdout])
     hold = np.array([s in hold_f for s in scaf])
     hetero = (df.frag_a.str.contains(r"[NOSP]") | df.frag_b.str.contains(r"[NOSP]")).to_numpy()
+    ce_hold = np.zeros(len(df), bool)
+    if args.holdout_ce >= 0:
+        ce_hold = (np.abs(df.ce.to_numpy(float) - args.holdout_ce) <= 5.0) & ~hold
+        print(f"CE transfer test: {ce_hold.sum():,} rows at {args.holdout_ce} +- 5 eV held out")
     print(
         f"{len(df):,} cleavages, observed rate {obs.mean():.3f}, {len(fams):,} scaffold families,"
         f" holdout {hold.sum():,}; prepared in {time.time() - t0:.0f}s; device {device}",
         flush=True,
     )
 
-    model = CleavageProbModel(cfg).to(device)
+    model = (LabilityModel(cfg) if args.parametric else CleavageProbModel(cfg)).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     T = {
         "a": torch.from_numpy(table_a),
@@ -123,7 +143,7 @@ def main() -> None:
             "hetero_rule_acc": float(np.mean(hetero[idx] == (yy > 0))),
         }
 
-    tr = np.flatnonzero(~hold)
+    tr = np.flatnonzero(~hold & ~ce_hold)
     print("holdout before training:", evaluate(hold), flush=True)
     bce_fn = torch.nn.BCEWithLogitsLoss()
     for ep in range(1, args.epochs + 1):
@@ -142,6 +162,8 @@ def main() -> None:
             n += len(yo)
         ev = evaluate(hold)
         print(json.dumps({"epoch": ep, "loss": tot / max(n, 1), **ev}), flush=True)
+        if ce_hold.any():
+            print(json.dumps({"epoch": ep, "ce_transfer": evaluate(ce_hold)}), flush=True)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), out / "model.pt")
