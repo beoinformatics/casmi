@@ -1203,3 +1203,15 @@ test halves — the gain is real. The factorised forward model adds ≈ +0.02 on
 fragment features; v4's own novel-bin number is partly family recall (it saw the relatives).
 Next: `ffm_*` into the fusion featurizer / pipeline, honest fusion with these features, then the
 whole-window application.
+
+**Collision-energy transfer and the parametric lability model (2026-11-17 12:03, RTX PRO 4500,
+13 min, ≈ $0.16):** all cleavages at 40 ± 5 eV (1.46M rows, 37 % of the labels) held out of
+training. Free `CleavageProbModel`: in-distribution AUC 0.887, **CE-transfer AUC 0.895** — the
+model interpolates in energy without an explicit temperature. Parametric `LabilityModel`
+(barrier E0 = e(A) + e(B) per bond, β(CE)·(μ(CE) − E0)): AUC 0.856 / CE transfer 0.869, intensity
+MSE 0.76 vs 0.71 — the strict additive-barrier form costs ≈ 0.03 AUC. Bond lability is therefore
+not a pure per-bond scale the way basicity is a per-fragment one: interactions between the two
+halves matter (charge-directed cleavage: the barrier depends on where the proton sits). Next
+variant: couple the barrier to the basicities, E0 = e(A) + e(B) + κ·g(f(A) − f(B)), which keeps
+the energy transport while admitting the charge-direction effect. Models:
+`artifacts/models/cleave_ce40/{free,param}`.

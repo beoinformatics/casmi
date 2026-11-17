@@ -100,8 +100,11 @@ expected from ideas 1–3 alone.
 basicity scale), cleave_v1 (AUC 0.90) trained; depth-1 factorised forward model `casmi/models/ffm.py`;
 on the candidate bench ffm_cos has the best pairwise accuracy (0.73) and ffm_share ties the best
 hand-made feature (MRR@30 0.473 vs base 0.426); plain fragment features + ffm_share re-sort the
-honest ranker's top-30 to 0.516 (novel bin 0.398 → 0.468). Next: parametric lability (barrier per
-bond + temperature(CE)), depth-2 simulator, whole-window application, xTB comparison of f.
+honest ranker's top-30 to 0.516 (novel bin 0.398 → 0.468). Parametric lability (barrier per bond +
+temperature(CE)) tested: −0.03 AUC vs the free model (12:03) — lability is not purely additive
+(charge-directed cleavage); CE transfer works for both (free model AUC 0.895 on held-out 40 eV).
+Next: barrier coupled to the basicity difference, depth-2 simulator, whole-window application,
+xTB comparison of f.
 
 Headroom (honest ranker gpu4_fam, documented nplib c2): the answer is rank 1 for 24 %, in the
 top 5 for 63 %, in the top 10 for 72 %, missed for 17 %. A reranker that orders the top 10
