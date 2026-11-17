@@ -1191,3 +1191,15 @@ three physics features → 0.481 / 0.428. The factorised forward model adds ≈ 
 plain explainer (0.486 → 0.516) and the gain carries to the novel bin (+0.07 over base). These
 are top-30 re-sorts of the honest ranker with no fusion and no retraining; the fusion's job is
 only to learn these weights (and the whole-window application can also lift recall@30, 0.89).
+
+**v4 forward cosine on the bench and combinations (Kaggle copy reproduces the laptop numbers to
+±0.01):** `fwd_cos` (cleavage v4, trained with the validation families in its data) pairwise
+0.774, MRR@30 0.498 at w 0.5, novel 0.470 — the strongest single feature. Combinations
+(documented nplib, base 0.426 / novel 0.398): fwd 0.5 + frag_comp 0.5 → 0.516 / 0.468;
+fwd 0.5 + frag_comp 0.5 + ffm_share 0.5 → 0.530 / 0.455; **fwd 0.5 + frag_share_w 0.25 +
+frag_comp 0.5 + ffm_share 0.5 → 0.537 / 0.475**. Split-half check of the weight optimism (fit
+the 4 weights on half the windows, test on the other half): +0.093 and +0.119 over base on the
+test halves — the gain is real. The factorised forward model adds ≈ +0.02 on top of v4 and the
+fragment features; v4's own novel-bin number is partly family recall (it saw the relatives).
+Next: `ffm_*` into the fusion featurizer / pipeline, honest fusion with these features, then the
+whole-window application.
