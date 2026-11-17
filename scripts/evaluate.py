@@ -535,6 +535,7 @@ def main() -> None:
         "--cfg", default="", help='predictor kwargs as JSON, e.g. {"hit_threshold": 0.6}'
     )
     ap.add_argument("--tag", default="", help="suffix for the output file name")
+    ap.add_argument("--shard", default="", help="i/n: process queries i::n (parallel shards)")
     ap.add_argument("--workers", type=int, default=1, help="forked prediction workers")
     ap.add_argument(
         "--max-queries-per-split", type=int, default=0, help="evenly spaced subsample (0 = all)"
@@ -563,6 +564,11 @@ def main() -> None:
             step = max(1, len(qs) // args.max_queries_per_split)
             keep += qs[::step][: args.max_queries_per_split]
         queries = keep
+    if args.shard:
+        si, sn = (int(x) for x in args.shard.split("/"))
+        queries = queries[si::sn]
+        print(f"shard {si}/{sn}: {len(queries)} queries", flush=True)
+        args.tag += f"_s{si}of{sn}"
     doc = doc_flags(sd, args.doc_db)
     for q in queries:
         q.doc_poor = bool(doc.get(q.ik14, False))

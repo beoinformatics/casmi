@@ -107,6 +107,7 @@ def main() -> None:
     ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--out", default="artifacts/fusion/pool.parquet")
+    ap.add_argument("--shard", default="", help="i/n: process queries i::n (parallel shards)")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -148,6 +149,11 @@ def main() -> None:
         for k in picked
         if k in qrows
     ]
+    if args.shard:
+        si, sn = (int(x) for x in args.shard.split("/"))
+        queries = queries[si::sn]
+        print(f"shard {si}/{sn}: {len(queries)} queries", flush=True)
+        args.out = str(Path(args.out).with_suffix(f".s{si}of{sn}.parquet"))
     aidx = None
     if args.analog:
         from casmi.candidates.analog import AnalogIndex
