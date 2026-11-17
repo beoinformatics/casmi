@@ -1004,3 +1004,26 @@ instrument plumbing, adducts, candidate DB, model, fusion, analogs, generation a
 submission encoding are all bug-free with respect to validation (the stand-in check gave 1.000
 for the library route the same night). The validation → LB gap is therefore a property of the
 data, not the code: see the novelty / redundancy analysis above. 5.6 s/molecule, 5.2 GB peak.
+
+## 2026-11-17 · Family-aware contrastive training (gpu4_fam, gpu5_famneg)
+
+Protein-style family holdout for the *model* (the library and analog index keep the families, as
+the test does): `scripts/build_struct_meta.py` → `artifacts/train/struct_meta.parquet` (per
+training structure: max Tanimoto to any validation answer, Murcko scaffold, family size);
+`SamplerConfig` gains `struct_meta`, `exclude_val_sim`, `family_power`, `near_neg_frac`,
+`holdout_by_family` (`casmi/models/data.py`, flags in `scripts/train_contrastive.py`). Both runs:
+gpu3 recipe (`--n-hard 64 --lr 2e-4 --wd 0.05 --dropout 0.2 --peak-dropout 0.1`, 40k × 256),
+`--exclude-val-sim 0.7` (11,722 structures = 4.4 % excluded; 252,186 train, 2,486 scaffold-family
+holdout), RTX PRO 4500 at $0.72/h, 15 min each (22 ms/step), ≈ $0.20 each.
+
+- **gpu4_fam**: exclusion only. Train loss 0.648, holdout loss 1.30, holdout top-1 vs 64 hard
+  negatives **0.716** (gpu3 on its random holdout: 0.778).
+- **gpu5_famneg**: exclusion + `--family-power 0.5` (positive weight = scaffold-family size^-0.5)
+  + `--near-neg-frac 0.5` (32 of 64 negatives = the mass window's most similar structures;
+  first-batch Tanimoto(neg, pos) mean 0.173 / max 0.415 vs 0.138 / 0.332 random). Holdout top-1
+  0.588 — not comparable (its holdout negatives are the hard ones too).
+
+Evaluation (Kaggle CPU, `casmi26-fam-eval`): learned ranker, prior 0.1 and 0.0, np_holdout +
+nplib (300), c2 / c2e / c1, then `novelty_analysis.py` by similarity bin. Decision metric:
+documented nplib c2 on the < 0.70 bins (61 queries) and the whole documented set (163, now
+honest for these two models).
