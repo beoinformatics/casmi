@@ -78,7 +78,7 @@ def side_intensity(mz: np.ndarray, it: np.ndarray, mass: float, sign: float) -> 
 
 
 def label_rows(args) -> list[tuple]:
-    rows, smiles_of, mode_of, ce_of, adduct_of, ik_of = args
+    rows, smiles_of, mode_of, ce_of, adduct_of, ik_of, keep_all = args
     out = []
     for r in rows:
         smi = smiles_of[r]
@@ -97,7 +97,7 @@ def label_rows(args) -> list[tuple]:
         for u, v, n_a, ma, mb, fa, fb, order in pairs:
             ia = side_intensity(mz, rel, ma, sign)
             ib = side_intensity(mz, rel, mb, sign)
-            if max(ia, ib) < MIN_REL:
+            if max(ia, ib) < MIN_REL and not keep_all:
                 continue
             out.append(
                 (
@@ -136,6 +136,12 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 0))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="artifacts/proton/labels.parquet")
+    ap.add_argument(
+        "--all",
+        action="store_true",
+        help="keep every bridge cleavage, observed or not (negatives for a cleavage-probability"
+        " model); default keeps only cleavages with an observed side",
+    )
     args = ap.parse_args()
     t0 = time.time()
     global _LIB
@@ -165,7 +171,7 @@ def main() -> None:
     smiles_of, mode_of = rc.normalized_smiles.to_numpy(), rc.ionization_mode.to_numpy()
     adduct_of, ik_of = rc.adduct.to_numpy(), rc.ik14.to_numpy()
     chunks = [rows[i :: args.workers * 8] for i in range(args.workers * 8)]
-    jobs = [(c, smiles_of, mode_of, ce, adduct_of, ik_of) for c in chunks if len(c)]
+    jobs = [(c, smiles_of, mode_of, ce, adduct_of, ik_of, args.all) for c in chunks if len(c)]
     if args.workers > 1:
         with Pool(args.workers) as pool:
             parts = pool.map(label_rows, jobs)
