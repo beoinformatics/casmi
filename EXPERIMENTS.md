@@ -981,3 +981,16 @@ from and where the LB does not follow. Stand-in check the same night: the v19 su
 1.000 on the 364 stand-in molecules with a recoverable truth, so decoding/encoding and the
 library route are correct; the inference/validation parity run (scripts/parity_test.py) is the
 remaining bug check for the class-2 route.
+
+**Islands of redundancy (2026-11-17, user's hypothesis, quantified):** within train, 39 % of the
+271,945 structures have another training structure at Tanimoto ≥ 0.70 (10 % at ≥ 0.85); the
+validation answers have one at **74 %** (nplib) / 72 % (np_holdout) — the splits were drawn from
+the dense regions. Murcko scaffolds: 125k distinct among 272k training structures, 30 % of
+structures in families of ≥ 10; the exact scaffold of a validation answer occurs in train for
+85 % of np_tune / np_holdout / nplib answers (e180: 66 %), and 65 % of nplib answers belong to a
+train scaffold family of ≥ 10 members. Training (`casmi/models/data.py`): one random spectrum per
+structure, uniform over structures (e180-only ×0.5) — spectrum redundancy is neutralised,
+structural redundancy is not (dense families supply positives in proportion to their size);
+hard negatives are random DB isomers from the ±10 ppm window, not the structural near-relatives;
+the 1 % monitoring holdout is a random structure split (its top-1 0.86 is inflated the same way
+as validation). gpu3 cost 31 min / $0.26 on a 3090, so a redesigned training run is cheap.
