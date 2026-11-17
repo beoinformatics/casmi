@@ -107,7 +107,7 @@ def main() -> None:
         from casmi.models.cleavage import ForwardScorer
 
         fwd = ForwardScorer(args.fwd_model)
-    frag = FragmentScorer(cache_size=4096, proton=proton)
+    frag = FragmentScorer(cache_size=512, proton=proton)
     ffm = None
     if args.cleave_model and proton is not None:
         from casmi.models.ffm import FactorisedForward
