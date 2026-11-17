@@ -7,8 +7,8 @@
   `casmi26-models` v3 (gpu3, cleavage_v4, fusion_pool_mono), `casmi26-libext` v2
   (`library_ext_massbank/`, `library_ext_gnps/`, **`analog_ext/`**: analog index over train +
   MassBank + GNPS, 1,305,407 spectra, 0.5 GB)
-- **Kaggle notebook:** `bindewald/casmi26-inference`, version 17 (v15 errored at start: libext v2
-  not yet processed when attached; v16 died after 63 min with no traceback — see Notes)
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version 19 (v15 errored at start: libext v2
+  not yet processed when attached; v16/v17/v18 died of memory growth — see Notes)
 - **Config:** `{"ranker": "fusion", "model": "models/gpu3", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v4", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 45, "rerank_adducts": ["[M+H]+", "[M-H]-"],
@@ -46,7 +46,8 @@ generated from an analog).
 
 - **Public LB:** –
 - **Rank:** –
-- **Notebook runtime:** – (pod smoke: 12 stand-in molecules; evaluation 2.9 s/query at 3 threads)
+- **Notebook runtime:** 63 min (CPU, 4 cores; 48 s artifact load, 9.25 s/molecule, 400 molecules;
+  memory flat at 3.9 GB, peak 4.2 GB)
 - **Submission message:** "009 = fusion (pool-trained) + analog propagation + generated candidates + cleavage v4 + external libraries"
 
 ## Notes
@@ -59,6 +60,13 @@ generated from an analog).
   progress lines with RSS / peak RSS (`pipeline.mem_gb`), a bound on the cleavage model's
   prediction cache (unbounded before), and a cfg `limit` for a 60-molecule diagnostic kernel
   (`casmi26-diag`) run in parallel to read the memory slope.
+- **Memory growth, found with the diagnostic kernel (2026-11-17):** +100 MB per molecule
+  (3.5 → 9.3 GB over 60 molecules), i.e. death at ~270 molecules on a 30 GB kernel. Cause:
+  `FragmentScorer`'s default `lru_cache` of 50,000 fragment tables (0.1–4 MB each; ~50 new
+  structures per molecule). The first fix (v18) shrank the learned ranker's scorer only, but in
+  the fusion path the featurizer did all fragment scoring with its own default scorer — same
+  slope. v19 shares a 256-entry scorer between both: memory flat at 3.8–4.0 GB over all 400
+  molecules. Submitted 00:52 UTC.
 
 - Expected LB effect +0.03 to +0.1 (decisions.md 2026-11-16 night): the probe-A class-2 level
   (0.18) says the hidden test is harder than documented nplib (0.50 base), so the relative gain
