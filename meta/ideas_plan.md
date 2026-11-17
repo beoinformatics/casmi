@@ -8,6 +8,10 @@ nplib c2 with the family holdout in training** (model `gpu4_fam`, 0.40 to beat; 
 forward-model engines + analog propagation + PubChem prior + engine fusion; none of the three
 ideas below is in it as far as the public notebooks show.
 
+Order of work after the two pending evaluations (idea 2 sweep, honest fusion rebuild):
+track 4 steps 1 and 4 (proton retention, whole-window physics features), idea 3's judge on the
+honest fusion, xTB experiment, then ICEBERG/GLACIER; idea 1 demoted.
+
 All evaluation on Kaggle CPU (`scripts/kaggle_jobs.py`), model `gpu4_fam`, 300 nplib / 125
 np_holdout queries, conditions c2 / c2e (+ c1 where slots matter). Nothing ships unless the
 documented-nplib judge and its novel bins improve and np_holdout does not fall.
@@ -80,7 +84,7 @@ GPU pod (≈ $0.5). Calendar: idea 2 by 18 Nov, idea 1 by 21 Nov, idea 3 by 23 N
 ICEBERG/GLACIER by 27 Nov; the 30 Nov milestone (LB median 0.435) stays the target but is not
 expected from ideas 1–3 alone.
 
-## Track 4 — physics of the top-10: proton retention and cleavage energies (added 2026-11-17)
+## Track 4 — a factorised forward model: proton retention × cleavage probability (added 2026-11-17)
 
 Headroom (honest ranker gpu4_fam, documented nplib c2): the answer is rank 1 for 24 %, in the
 top 5 for 63 %, in the top 10 for 72 %, missed for 17 %. A reranker that orders the top 10
@@ -105,4 +109,22 @@ there (400 × 10 structures per run; ≈ 25 core-seconds per candidate inside Ka
 3. Full QM dynamics (QCxMS-style) is out: hours per molecule and, in benchmarks, below trained
    models for CID; QM energies as features is the pragmatic path.
 
-Gate for the track: ≥ +0.03 on the judge with no loss on np_holdout; the novel bin must move.
+4. **Whole-window application.** Fragment enumeration costs tens of ms per candidate, so with
+   the proton model the frag_* / ce_* features move from the top-20 (`frag_top_k`) to the whole
+   mass window (~400 candidates × 400 molecules ≈ a few core-hours on Kaggle). That changes who
+   enters the top 25 (17 % of documented answers are currently ranked below 25), not only the
+   order of the top 10. Judge both: top-25 recall and MRR on the family-holdout judge.
+5. **Factorised forward model.** Intensity of a fragment ion ≈ P(protonation site) ×
+   P(cleavage k | site, energy) × P(this side keeps H+ | cleavage), summed over pathways, plus
+   sequential fragmentation of the product. ICEBERG and our cleavage v4 learn the (bond, side)
+   intensity in one pot; CFM-ID separated break probability from charge placement. Separating
+   gives each factor its natural data (retention: spectral labels + QM proton affinities, local
+   chemistry → transfers across scaffolds; cleavage: spectra + xTB energies, with the collision-
+   energy ramps measuring the energy dependence directly) and small, data-efficient models.
+   Order: retention model (step 1) → cleavage-probability model fitted on the same spectra with
+   retention held fixed → product replaces the depth heuristics in the fragment / energy features
+   and becomes a second forward score next to v4. Kaggle budget: inference per candidate must stay
+   ≈ 25 core-seconds for the top-10 and milliseconds for the whole window.
+
+Gate for the track: ≥ +0.03 on the judge with no loss on np_holdout; the novel bin must move;
+for step 4 also top-25 recall on documented nplib (0.83 today).
