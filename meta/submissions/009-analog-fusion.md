@@ -1,7 +1,7 @@
 # 009 · pool-trained fusion with analog propagation, generated candidates and cleavage v4
 
 - **Date:** 2026-11-16
-- **Status:** pending
+- **Status:** scored
 - **Git commit:** `3f8f2b0`+ (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` v4, `casmi26-code` (versioned 2026-11-16 night),
   `casmi26-models` v3 (gpu3, cleavage_v4, fusion_pool_mono), `casmi26-libext` v2
@@ -44,13 +44,22 @@ generated from an analog).
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** –
+- **Public LB:** **0.237** (008: 0.247; −0.010, inside the ≈ 0.035 noise; the team score stays 0.247)
+- **Rank:** ≈ 4,060 of 5,423 teams by the team's best (0.247); 4,116 teams score above 0.237
 - **Notebook runtime:** 63 min (CPU, 4 cores; 48 s artifact load, 9.25 s/molecule, 400 molecules;
   memory flat at 3.9 GB, peak 4.2 GB)
 - **Submission message:** "009 = fusion (pool-trained) + analog propagation + generated candidates + cleavage v4 + external libraries"
 
 ## Notes
+
+- **Result (2026-11-17 01:40 UTC): 0.237, no gain.** Validation predicted +0.03 to +0.1 on the
+  decision subset (documented nplib c2 +0.114); the LB moved −0.010. Inside noise, so the
+  validation is not refuted outright, but a real +0.1 would have shown. Reading (decisions.md
+  2026-11-17): the fusion's gain on validation rests on `sim_*` features for structures the
+  contrastive model trained on (the pool), and on analog neighbours that exist for library-like
+  chemistry; neither transfers to the hidden test as hoped. The class-3 route cannot be judged
+  from one LB point. The model-side components (v4, external libraries) stay; the fusion recipe
+  needs training windows whose answers gpu3 never saw.
 
 - **v16 (2026-11-16 22:20 UTC): kernel died** 63 min after loading the artifacts (45 s load),
   no Python traceback (`DeadKernelError`), i.e. an OOM kill or a native crash. 008 ran at

@@ -5,6 +5,29 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 — 009 scored 0.237: the pool-trained fusion does not transfer; next recipe needs unseen answers
+
+**Evidence:** 009 (fusion_pool_mono + analogs + generation + v4 + external libraries) 0.237 vs
+008 0.247 on the public LB (−0.010, noise), against +0.114 on documented nplib c2 and +0.14 on
+np_holdout c2. The 2026-11-16 (night) entry named this outcome: "an LB move ≤ 0 means the
+pool's gpu3-seen structures taught the fusion to over-trust the model".
+
+**Decision:** 008 remains the team's best; 009's components stay in the code but the fusion
+recipe is not shipped again until its training windows have answers the contrastive model never
+saw. Two options, both needing the user's call: (a) retrain gpu3 with the 800 pool structures
+held out (one GPU run, ≈ $1.5 on the RTX PRO 4500) and rebuild the pool features; (b) split
+nplib_holdout 700/300 and train the fusion on the 700 (a validation-split change, approval
+required). Option (a) keeps every split intact and is preferred. Second lesson: the documented
+nplib subset is still library chemistry; a judge closer to the test would be documented
+structures with *no* close analog in the libraries (max analog Tanimoto < 0.5), reported as its
+own column from `analog_diag.py`.
+
+**What would change it:** a probe showing that 009's loss comes from one component (e.g.
+generation off ≥ +0.02) would let the rest ship; the LB rerun of 009 with `generate: false`
+costs one slot.
+
+---
+
 ## 2026-11-16 (night) — ship 009: pool-trained fusion with analog propagation, generation and v4
 
 **Decision:** submission 009 = fusion ranker `fusion_pool_mono` over gpu3 + prior 0.1 + v4

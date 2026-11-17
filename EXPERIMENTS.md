@@ -934,3 +934,19 @@ against `fusion_pool_mono`; documentation must be a learned (monotone) feature, 
 `fusion_an_mono` (np_tune + e180 training, proxy analog features): np_holdout c2 0.884, nplib
 c2 0.656, c2e unfinished (pod ended) — without the documented split it cannot be read; the
 earlier `fusion_mono` pattern (gain on undocumented answers only) makes it suspect.
+
+## 2026-11-17 — submission 009 scored: 0.237 (008: 0.247)
+
+Notebook v19 (v16–v18 died of memory growth: `FragmentScorer`'s default 50k-table cache, +100 MB
+per molecule; fixed by a shared 256-entry cache, memory flat at 3.9 GB, 63 min for 400 molecules
+at 9.25 s/molecule on 4 CPU cores). **Public LB 0.237 vs 0.247 for 008**, −0.010, inside the
+≈ 0.035 noise but far from the validated +0.114 on documented nplib c2 (0.512 → 0.626) and the
++0.14 on np_holdout c2. The validation → LB transfer failed for the fusion exactly where the
+2026-11-16 caveat said it could: the pool answers are structures gpu3 trained on, so `sim_gap` /
+`sim_z` (importance 0.63) are optimistic for the answer in every training window, and the
+fusion learned to trust them more than the hidden test allows. The documented-nplib judge did
+not catch this because nplib structures are library compounds too: close analogs exist in the
+libraries for most of them (54 % have a Tanimoto ≥ 0.5 neighbour), which the hidden test's
+documented-but-unmeasured compounds need not have. What the point does not tell: whether the
+class-3 route (generated candidates) or the analog features helped or hurt on their own; a
+probe (009 with generation off, or analog features zeroed) would need another LB slot each.
