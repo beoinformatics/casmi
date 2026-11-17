@@ -150,7 +150,8 @@ class FusionFeaturizer:
                 ce_tau=cfg.analog_ce_tau,
             )
         self.formula = formula or FormulaScorer()
-        self.fragment = fragment or FragmentScorer()
+        # bounded cache: the 50k default grew ~100 MB per query and killed 30 GB kernels
+        self.fragment = fragment or FragmentScorer(cache_size=512)
 
     @torch.no_grad()
     def candidates(self, precursor_mz, adducts, spectra, modes, ces, instruments) -> pd.DataFrame:

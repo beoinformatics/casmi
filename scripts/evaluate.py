@@ -271,7 +271,7 @@ class Learned(Baseline):
         if lcfg.frag_weight > 0 or proton is not None:
             from casmi.fragment import FragmentScorer
 
-            frag = FragmentScorer(proton=proton)
+            frag = FragmentScorer(cache_size=2048, proton=proton)
         net, _ = load_model(model)
         fps = load_fp(fp or fp_path(Path(db).parent))
         if len(fps) != len(self.ranker.db):
@@ -327,7 +327,8 @@ class Fusion(Learned):
             generate=generate,
             diversity=kw.get("diversity", 0.0),
         )
-        fz = FusionFeaturizer(self.learned, fcfg, analog=self.aidx)
+        # share the learned ranker's (bounded, proton-aware) fragment scorer
+        fz = FusionFeaturizer(self.learned, fcfg, fragment=self.learned.frag, analog=self.aidx)
         self.fusion = FusionRanker.load(fz, fusion)
 
     def prepare(self, ctx: Context) -> None:
