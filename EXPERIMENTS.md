@@ -1080,3 +1080,20 @@ structure excluded), pool (800 × c2/c1) + np_tune features built on Kaggle CPU,
 `fusion_fam_ce` / `fusion_fam_noce` (features with / without ce_*), evaluated on nplib /
 np_holdout c2 / c2e with gpu6 — the same run re-judges analog propagation and generation on the
 honest judge.
+
+## 2026-11-17 · Idea 2 (diversity-aware slots) fails its gate
+
+`casmi/candidates/slots.py` (maximal marginal relevance over the DB window, λ in SD units), learned
+ranker gpu4_fam + prior 0.1, Kaggle CPU (`casmi26-div-eval`):
+
+| λ | np_tune c2 | np_holdout c2 | nplib c2 / c2e | documented nplib c2 (163) | novel bin (< 0.55) |
+|---|---|---|---|---|---|
+| 0 | 0.697 | 0.672 | 0.367 / 0.220 | 0.402 | 0.261 |
+| 0.25 | – | – | – | 0.401 | 0.261 |
+| 0.5 | – | – | 0.362 / 0.218 | 0.398 | 0.252 |
+| 1.0 | 0.694 | 0.668 | 0.359 / 0.215 | 0.394 | 0.242 |
+| 2.0 | 0.690 | 0.659 | 0.348 / 0.207 | 0.380 | 0.238 |
+
+Monotone loss with λ on every split and bin: the answer, when not first, is not hiding behind a
+cluster of isomers of the top hypothesis; the score order among similar structures carries
+information that the penalty throws away. Idea dropped (cfg `diversity` stays 0; code kept).

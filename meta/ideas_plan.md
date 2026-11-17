@@ -18,8 +18,10 @@ documented-nplib judge and its novel bins improve and np_holdout does not fall.
 
 ## Idea 2 first — diversity-aware slot allocation (1 day)
 
-**Status 2026-11-17:** implemented (`casmi/candidates/slots.py`, cfg `diversity` for both rankers);
-λ sweep {0.25, 0.5, 1, 2} with gpu4_fam running on Kaggle (`casmi26-div-eval`).
+**Status 2026-11-17: dropped.** λ sweep {0.25, 0.5, 1, 2} with gpu4_fam: monotone loss (documented
+nplib c2 0.402 → 0.401 / 0.398 / 0.394 / 0.380; novel bin 0.26 → 0.24). The answer is not hidden
+behind isomers of the top hypothesis. Code kept (`casmi/candidates/slots.py`, cfg `diversity`),
+default 0.
 
 MRR@25 pays for the first correct guess; our 25 slots are filled greedily by score, i.e. with
 isomers of the top hypothesis. When the model is uncertain, hedging across distinct scaffolds
