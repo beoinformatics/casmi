@@ -241,3 +241,36 @@ class LabilityModel(nn.Module):
             t[:, 3],
         )
         return torch.stack([beta * (mu - e0), gamma * (mu - e0) + delta], dim=1)
+
+
+class CoupledLabilityModel(nn.Module):
+    """LabilityModel with charge direction: the barrier of a bond depends on where the proton
+    sits, so E0 = e(A) + e(B) + c(|f(A) - f(B)|, f(A) + f(B)), with f a frozen basicity network
+    (ProtonAdditiveModel) and c a small learned function. Energy transport as in LabilityModel."""
+
+    def __init__(self, basicity: nn.Module, cfg: ProtonConfig = ProtonConfig()):
+        super().__init__()
+        self.cfg = cfg
+        self.basicity = basicity
+        for p in self.basicity.parameters():
+            p.requires_grad_(False)
+        self.e = nn.Sequential(
+            nn.Linear(cfg.n_bits, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, cfg.hidden),
+            nn.ReLU(),
+            nn.Linear(cfg.hidden, 1),
+        )
+        self.c = nn.Sequential(nn.Linear(2 + N_CTX, 32), nn.ReLU(), nn.Linear(32, 1))
+        self.t = nn.Sequential(nn.Linear(N_CTX, 32), nn.ReLU(), nn.Linear(32, 4))
+
+    def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        with torch.no_grad():
+            ba, bb = self.basicity.basicity(fa, ctx), self.basicity.basicity(fb, ctx)
+        coupling = torch.stack([(ba - bb).abs(), ba + bb], dim=1)
+        e0 = (self.e(fa) + self.e(fb)).squeeze(1) + self.c(torch.cat([coupling, ctx], 1)).squeeze(1)
+        t = self.t(ctx)
+        beta = torch.nn.functional.softplus(t[:, 0]) + 1e-3
+        gamma = torch.nn.functional.softplus(t[:, 2])
+        return torch.stack([beta * (t[:, 1] - e0), gamma * (t[:, 1] - e0) + t[:, 3]], dim=1)

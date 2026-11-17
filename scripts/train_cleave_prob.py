@@ -27,7 +27,9 @@ from train_proton import fingerprints, scaffold_of  # noqa: E402
 
 from casmi.models.proton import (  # noqa: E402
     CleavageProbModel,
+    CoupledLabilityModel,
     LabilityModel,
+    ProtonAdditiveModel,
     ProtonConfig,
     context,
 )
@@ -49,6 +51,11 @@ def main() -> None:
         "--parametric",
         action="store_true",
         help="LabilityModel: barrier per bond + temperature(CE)",
+    )
+    ap.add_argument(
+        "--coupled",
+        default="",
+        help="ProtonAdditiveModel dir: LabilityModel whose barrier is coupled to the basicities",
     )
     ap.add_argument(
         "--holdout-ce",
@@ -92,8 +99,18 @@ def main() -> None:
         flush=True,
     )
 
-    model = (LabilityModel(cfg) if args.parametric else CleavageProbModel(cfg)).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    if args.coupled:
+        bcfg = ProtonConfig(**json.loads((Path(args.coupled) / "config.json").read_text())["model"])
+        if bcfg.n_bits != cfg.n_bits:
+            raise SystemExit("--coupled basicity model must use the same --n-bits")
+        bas = ProtonAdditiveModel(bcfg)
+        bas.load_state_dict(torch.load(Path(args.coupled) / "model.pt", map_location="cpu"))
+        model = CoupledLabilityModel(bas.eval(), cfg).to(device)
+    else:
+        model = (LabilityModel(cfg) if args.parametric else CleavageProbModel(cfg)).to(device)
+    opt = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.01
+    )
     T = {
         "a": torch.from_numpy(table_a),
         "b": torch.from_numpy(table_b),
