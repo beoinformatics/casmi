@@ -120,3 +120,34 @@ class FactorisedForward:
             a, b = np.sqrt(pred), np.sqrt(obs / obs.sum())
             vals.append(float((a * b).sum() / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)))
         return float(np.mean(vals)) if vals else float("nan")
+
+    def score_share(
+        self, smiles: str, spectra, precursor_mz, adducts, ces=None, min_rel: float = 0.02
+    ) -> float:
+        """Share of observed intensity (below the precursor) explained by predicted depth-1 ions
+        whose predicted weight is >= min_rel of the strongest prediction; mean over spectra."""
+        vals = []
+        ces = list(ces) if ces is not None else [-1.0] * len(spectra)
+        for (mz, it), pmz, add, ce in zip(spectra, precursor_mz, adducts, ces, strict=True):
+            try:
+                pos = chem.parse_adduct(add).charge > 0
+            except ValueError:
+                pos = True
+            masses, w = self.predict(smiles, "positive" if pos else "negative", ce)
+            mz, it = np.asarray(mz, float), np.asarray(it, float)
+            keep = mz < pmz - 0.5
+            mz, it = mz[keep], it[keep]
+            if len(mz) == 0 or it.sum() <= 0:
+                continue
+            if len(masses) == 0 or w.max() <= 0:
+                vals.append(0.0)
+                continue
+            sign = 1.0 if pos else -1.0
+            strong = np.sort(masses[w >= min_rel * w.max()])
+            targets = np.concatenate([strong + sign * M_PROTON + h * M_H for h in range(-2, 3)])
+            targets.sort()
+            tol = np.maximum(mz * self.ppm * 1e-6, self.min_da)
+            lo = np.searchsorted(targets, mz - tol)
+            hi = np.searchsorted(targets, mz + tol, side="right")
+            vals.append(float(it[hi > lo].sum() / it.sum()))
+        return float(np.mean(vals)) if vals else float("nan")

@@ -55,6 +55,9 @@ def make_features(frag: FragmentScorer, fwd=None, ffm=None) -> dict:
         feats["ffm_cos"] = lambda smi, sp, pm, ad, ces: ffm.score(
             smi, sp[:4], pm[:4], ad[:4], ces[:4]
         )
+        feats["ffm_share"] = lambda smi, sp, pm, ad, ces: ffm.score_share(
+            smi, sp[:4], pm[:4], ad[:4], ces[:4]
+        )
     if fwd is not None:
         feats["fwd_cos"] = lambda smi, sp, pm, ad, ces: fwd.score(
             smi, sp[:4], pm[:4], ad[:4], ces[:4]
