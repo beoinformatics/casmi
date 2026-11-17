@@ -1147,3 +1147,20 @@ competitive dissociations. Consequence: basicity is computed once per fragment a
 two-state Boltzmann split with a learned temperature (CE enters f). Model:
 `artifacts/models/proton_additive`. Next: compare f with xTB proton affinities on a sample; make
 bond lability additive too; depth-2 simulator.
+
+## 2026-11-17 · Candidate bench (no fusion): fragment features on the honest ranker's top-30
+
+`scripts/bench_feature.py` on `artifacts/bench/cands.parquet` (gpu6 + prior 0.1, c2, 425 queries,
+answer within the top 30 for 89 %). Documented nplib (163): base MRR@30 0.426; re-sorted by
+z(score) + w·z(feature):
+
+| feature | pairwise acc (answer > decoy, 242 windows) | best w | MRR@30 | novel bin (< 0.70; base 0.398) |
+|---|---|---|---|---|
+| frag_share_w | 0.714 | 0.25 | 0.456 | 0.436 |
+| frag_share | 0.667 | 0.25 | 0.444 | 0.418 |
+| frag_comp | 0.655 | 0.5 | **0.471** | 0.434 |
+
+np_holdout is flat (0.802 → 0.803–0.808; prior-dominated). The plain explainer is worth +0.03 to
++0.045 on documented nplib when given its own weight; the complementary-pair feature is the best
+of the three. Physics features (frag_charge, frag_share_p, ffm_cos, ffm_share, ce_*) on the same
+bench: running.
