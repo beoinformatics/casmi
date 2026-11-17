@@ -1114,3 +1114,18 @@ local fragment chemistry across scaffolds. Model: `artifacts/models/proton_v1`.
 Next: weight the fragment explainer's peak assignments by P(side keeps charge) (depth-1 cuts),
 new feature `frag_charge`; first gate on the learned ranker's rerank (frag_weight 0.1) with and
 without the model, then the fusion.
+
+## 2026-11-17 · Track 4 step 2: cleavage-probability model (cleave_v1)
+
+Labels (`build_proton_labels.py --all`, Kaggle CPU 13 min): **3,971,273 depth-1 cleavages** of
+376k family-honest spectra, observed (a depth-1 ion ≥ 1 % of base peak) for 36 %; by bond order
+single 40 % / double 17 % / triple 3 %; by collision energy 35–42 % at 20–40 eV, 13 % at 70 eV,
+≈ 6 % ≥ 100 eV (depth-1 ions fragment further — the energy dependence idea 3 needs).
+Model (`casmi.models.proton.CleavageProbModel`, symmetric pairwise MLP, same inputs as the proton
+model; `scripts/train_cleave_prob.py`, 4 epochs, RTX PRO 4500, 7 min, ≈ $0.12), holdout = whole
+scaffold families (383,585 cleavages): **AUC 0.895** for observed-vs-not (BCE 0.390 vs 0.655 for
+the base rate), intensity MSE 0.67 on log1p(100·I); the "bond to a heteroatom" rule: 0.36.
+Both factors of the factorised forward model now exist (proton_v1: which side keeps the charge,
+0.93; cleave_v1: whether and how strongly a cleavage shows at this energy, AUC 0.90). Next: their
+product as a depth-1 forward spectrum per candidate (`casmi/models/ffm.py`, feature `ffm_cos`),
+judged on the candidate bench next to v4's `fwd_cos`.
