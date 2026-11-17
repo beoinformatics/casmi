@@ -1,0 +1,122 @@
+"""Factorised forward model (meta/ideas_plan.md, track 4 step 5): a depth-1 predicted spectrum for
+a candidate structure from two learned factors,
+
+    intensity(ion of half A of cleavage k)
+        = P(k observed | fragments, energy) * I(k) * P(A keeps charge | fragments)
+
+with P(k observed), I(k) from casmi.models.proton.CleavageProbModel and P(A keeps charge) from
+ProtonModel. Both are local functions of the two fragments, learned from millions of labelled
+cleavages across scaffolds (EXPERIMENTS 2026-11-17), so unlike a whole-molecule forward model
+they have nothing to memorise. ``FactorisedForward.score`` mirrors casmi.models.cleavage
+ForwardScorer.score: cosine of sqrt intensities over distinct fragment masses, observed peaks
+matched within tolerance over -2..+2 hydrogen shifts.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+import numpy as np
+from rdkit import Chem
+
+from casmi import chem
+from casmi.formula import M_H, M_PROTON
+from casmi.models.cleavage import bond_table
+
+
+def fragment_pairs(smiles: str):
+    """Per bridge bond: (u, v, n_atoms_a, mass_a, mass_b, frag_a, frag_b, bond_order); masses
+    with the fragments' own hydrogens (as in the intact molecule)."""
+    mol = Chem.MolFromSmiles(smiles)
+    bt = bond_table(smiles)
+    if mol is None or bt is None:
+        return []
+    atom_mass = np.array(
+        [chem.element_mass(a.GetSymbol()) + a.GetTotalNumHs() * M_H for a in mol.GetAtoms()]
+    )
+    total = atom_mass.sum()
+    out = []
+    for k, side in enumerate(bt.sides):
+        if side is None:
+            continue
+        u, v = int(bt.bonds[k][0]), int(bt.bonds[k][1])
+        a = [int(x) for x in side]
+        b = sorted(set(range(mol.GetNumAtoms())) - set(a))
+        if not a or not b:
+            continue
+        try:
+            fa = Chem.MolFragmentToSmiles(mol, atomsToUse=a, canonical=True)
+            fb = Chem.MolFragmentToSmiles(mol, atomsToUse=b, canonical=True)
+        except Exception:
+            continue
+        ma = float(atom_mass[a].sum())
+        order = mol.GetBondBetweenAtoms(u, v).GetBondTypeAsDouble()
+        out.append((u, v, len(a), ma, float(total - ma), fa, fb, order))
+    return out
+
+
+class FactorisedForward:
+    def __init__(self, proton, cleave, ppm: float = 15.0, min_da: float = 0.003, cache: int = 4096):
+        """``proton``: ProtonScorer, ``cleave``: CleavageProbScorer."""
+        self.proton, self.cleave, self.ppm, self.min_da = proton, cleave, ppm, min_da
+        self._pairs = lru_cache(maxsize=cache)(fragment_pairs)
+        self._pred = lru_cache(maxsize=cache)(self._predict_uncached)
+
+    def _predict_uncached(self, smiles: str, mode: str, ce: float):
+        """(masses, intensities) of the predicted depth-1 ions (neutral fragment masses; the
+        charge carrier is added at matching time)."""
+        pairs = self._pairs(smiles)
+        if not pairs:
+            return np.zeros(0), np.zeros(0)
+        frags = [(fa, fb) for _, _, _, _, _, fa, fb, _ in pairs]
+        orders = [o for *_, o in pairs]
+        ces = [ce] * len(pairs)
+        p_obs, inten = self.cleave.predict(frags, mode, orders, ces)
+        p_a = self.proton.prob(frags, mode, orders, ces)
+        masses = np.array([[ma, mb] for _, _, _, ma, mb, _, _, _ in pairs]).ravel()
+        weight = (p_obs * inten)[:, None] * np.column_stack([p_a, 1.0 - p_a])
+        return masses, weight.ravel()
+
+    def predict(self, smiles: str, mode: str, ce: float = -1.0):
+        return self._pred(smiles, mode, float(round(ce if ce is not None else -1.0)))
+
+    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> float:
+        """Mean over spectra of cos(sqrt predicted, sqrt observed) over distinct predicted masses,
+        each matched to the best observed peak within tolerance over H shifts -2..+2; nan if the
+        candidate has no bridge cleavage."""
+        vals = []
+        ces = list(ces) if ces is not None else [-1.0] * len(spectra)
+        for (mz, it), _pmz, add, ce in zip(spectra, precursor_mz, adducts, ces, strict=True):
+            try:
+                pos = chem.parse_adduct(add).charge > 0
+            except ValueError:
+                pos = True
+            masses, w = self.predict(smiles, "positive" if pos else "negative", ce)
+            if len(masses) == 0 or w.sum() <= 0:
+                continue
+            # merge predictions per distinct mass (10 mDa bins)
+            key = np.round(masses * 100).astype(np.int64)
+            uniq, inv = np.unique(key, return_inverse=True)
+            pred = np.zeros(len(uniq))
+            np.add.at(pred, inv, w)
+            um = uniq / 100.0
+            sign = 1.0 if pos else -1.0
+            mz = np.asarray(mz, float)
+            it = np.asarray(it, float)
+            obs = np.zeros(len(um))
+            for i, m0 in enumerate(um):
+                best = 0.0
+                for h in range(-2, 3):
+                    target = m0 + sign * M_PROTON + h * M_H
+                    tol = max(target * self.ppm * 1e-6, self.min_da)
+                    j = np.searchsorted(mz, target - tol)
+                    k = np.searchsorted(mz, target + tol, side="right")
+                    if k > j:
+                        best = max(best, float(it[j:k].max()))
+                obs[i] = best
+            if obs.sum() <= 0:
+                vals.append(0.0)
+                continue
+            a, b = np.sqrt(pred), np.sqrt(obs / obs.sum())
+            vals.append(float((a * b).sum() / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)))
+        return float(np.mean(vals)) if vals else float("nan")

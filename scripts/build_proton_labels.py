@@ -22,46 +22,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from rdkit import Chem
 
-from casmi import chem
 from casmi.candidates.library import SpectralLibrary
 from casmi.formula import M_H, M_PROTON
-from casmi.models.cleavage import bond_table
+from casmi.models.ffm import fragment_pairs  # noqa: F401 (re-exported for tests)
 
 PPM, MIN_DA, MIN_REL = 15.0, 0.003, 0.01
 _LIB: SpectralLibrary | None = None
 _BT: dict = {}
-
-
-def fragment_pairs(smiles: str):
-    """Per bridge bond: (u, v, atoms_a, mass_a, mass_b, frag_a, frag_b, bond_order)."""
-    mol = Chem.MolFromSmiles(smiles)
-    bt = bond_table(smiles)
-    if mol is None or bt is None:
-        return []
-    atom_mass = np.array(
-        [chem.element_mass(a.GetSymbol()) + a.GetTotalNumHs() * M_H for a in mol.GetAtoms()]
-    )
-    total = atom_mass.sum()
-    out = []
-    for k, side in enumerate(bt.sides):
-        if side is None:
-            continue
-        u, v = int(bt.bonds[k][0]), int(bt.bonds[k][1])
-        a = [int(x) for x in side]
-        b = sorted(set(range(mol.GetNumAtoms())) - set(a))
-        if not a or not b:
-            continue
-        try:
-            fa = Chem.MolFragmentToSmiles(mol, atomsToUse=a, canonical=True)
-            fb = Chem.MolFragmentToSmiles(mol, atomsToUse=b, canonical=True)
-        except Exception:
-            continue
-        ma = float(atom_mass[a].sum())
-        order = mol.GetBondBetweenAtoms(u, v).GetBondTypeAsDouble()
-        out.append((u, v, len(a), ma, float(total - ma), fa, fb, order))
-    return out
 
 
 def side_intensity(mz: np.ndarray, it: np.ndarray, mass: float, sign: float) -> float:

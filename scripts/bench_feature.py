@@ -32,7 +32,7 @@ from casmi.fragment import FragmentScorer  # noqa: E402
 WEIGHTS = (0.0, 0.25, 0.5, 1.0, 2.0)
 
 
-def make_features(frag: FragmentScorer, fwd=None) -> dict:
+def make_features(frag: FragmentScorer, fwd=None, ffm=None) -> dict:
     """name -> f(smiles, spectra, precursor_mz, adducts, ces) -> float (nan if not computable)."""
 
     def frag_feat(key):
@@ -51,6 +51,10 @@ def make_features(frag: FragmentScorer, fwd=None) -> dict:
     feats = {f"frag_{k}": v for k, v in feats.items()}
     feats["ce_order"] = energy("ce_order")
     feats["ce_low_share"] = energy("ce_low_share")
+    if ffm is not None:
+        feats["ffm_cos"] = lambda smi, sp, pm, ad, ces: ffm.score(
+            smi, sp[:4], pm[:4], ad[:4], ces[:4]
+        )
     if fwd is not None:
         feats["fwd_cos"] = lambda smi, sp, pm, ad, ces: fwd.score(
             smi, sp[:4], pm[:4], ad[:4], ces[:4]
@@ -73,6 +77,9 @@ def main() -> None:
     ap.add_argument("--features", nargs="*", default=["frag_share_w", "frag_charge"])
     ap.add_argument("--proton-model", default="")
     ap.add_argument("--fwd-model", default="")
+    ap.add_argument(
+        "--cleave-model", default="", help="with --proton-model: factorised forward model"
+    )
     ap.add_argument("--condition", default="c2")
     ap.add_argument("--top", type=int, default=30)
     ap.add_argument("--out", default="")
@@ -97,7 +104,13 @@ def main() -> None:
 
         fwd = ForwardScorer(args.fwd_model)
     frag = FragmentScorer(cache_size=4096, proton=proton)
-    feats = make_features(frag, fwd)
+    ffm = None
+    if args.cleave_model and proton is not None:
+        from casmi.models.ffm import FactorisedForward
+        from casmi.models.proton import CleavageProbScorer
+
+        ffm = FactorisedForward(proton, CleavageProbScorer(args.cleave_model))
+    feats = make_features(frag, fwd, ffm)
     names = [f for f in args.features if f in feats]
     missing = [f for f in args.features if f not in feats]
     if missing:
