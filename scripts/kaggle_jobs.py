@@ -159,6 +159,11 @@ def main() -> None:
             for f in (art / "models" / m).iterdir():
                 if f.is_file():
                     link_or_copy(f, ds / "models" / m / f.name)
+        # a per-version stamp file: `kaggle datasets status` says "ready" for the *previous*
+        # version while the new one is processing, and a kernel pushed then attaches the old
+        # version (009 v15, parity v1); the push below waits until the file list shows the stamp
+        stamp = f"stamp-{int(time.time())}.txt"
+        (ds / stamp).write_text(stamp)
         (ds / "casmi_eval.json").write_text(json.dumps({"marker": "casmi26 eval inputs"}))
         (ds / "dataset-metadata.json").write_text(
             json.dumps(
@@ -217,11 +222,14 @@ def main() -> None:
         else:
             r = run(["kaggle", "datasets", "create", "-p", str(ds), "--dir-mode", "zip"])
         print(r.stdout.strip()[-200:])
-        for _ in range(60):  # wait until the new version is usable
-            s = run(["kaggle", "datasets", "status", f"{args.user}/casmi26-eval"], check=False)
-            if "ready" in (s.stdout + s.stderr).lower():
+        for _ in range(90):  # wait until the new version is the one kernels will attach
+            s = run(["kaggle", "datasets", "files", f"{args.user}/casmi26-eval"], check=False)
+            if stamp in s.stdout:
+                print(f"dataset version with {stamp} is live", flush=True)
                 break
             time.sleep(20)
+        else:
+            sys.exit("casmi26-eval: new version not visible after 30 min")
     r = run(["kaggle", "kernels", "push", "-p", str(kd)])
     print(r.stdout.strip()[-200:])
     if not args.wait:
