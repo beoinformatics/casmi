@@ -107,6 +107,9 @@ def main() -> None:
     ap.add_argument("--ik14", default="artifacts/train_ik14.parquet")
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--out", default="artifacts/fusion/pool.parquet")
+    ap.add_argument(
+        "--resume", action="store_true", help="keep existing parts and skip their (condition, qid)"
+    )
     ap.add_argument("--shard", default="", help="i/n: process queries i::n (parallel shards)")
     args = ap.parse_args()
     t0 = time.time()
@@ -175,8 +178,18 @@ def main() -> None:
         is_q[q.rows] = True
     out = Path(args.out)
     parts_dir = out.with_suffix(".parts")
+    done: set[tuple[str, str]] = set()
+    if args.resume and parts_dir.exists() and any(parts_dir.glob("part-*.parquet")):
+        prev = pd.read_parquet(parts_dir, columns=["condition", "qid"]).drop_duplicates()
+        done = set(zip(prev.condition, prev.qid, strict=True))
+        print(
+            f"resume: {len(done)} (condition, query) pairs already done in {parts_dir}", flush=True
+        )
+    elif parts_dir.exists():
+        for f in parts_dir.glob("part-*.parquet"):
+            f.unlink()
     parts_dir.mkdir(parents=True, exist_ok=True)
-    parts, n_part = [], 0
+    parts, n_part = [], len(list(parts_dir.glob("part-*.parquet")))
 
     def flush():
         nonlocal parts, n_part
@@ -199,6 +212,8 @@ def main() -> None:
             aidx.set_mask(lib, None if cond == "c1" else pool)
         t1, n_pos = time.time(), 0
         for i, q in enumerate(queries, 1):
+            if (cond, q.qid) in done:
+                continue
             spectra = [pred.lib.spectrum(r) for r in q.rows]
             cnd = fz.candidates(
                 q.precursor_mz,
@@ -218,8 +233,9 @@ def main() -> None:
                     label=label.astype(np.int8), qid=q.qid, split=q.split, condition=cond
                 )
             )
+            if i % 25 == 0:
+                flush()  # checkpoint: a killed run loses at most 25 queries (--resume)
             if i % PROGRESS_EVERY == 0:
-                flush()
                 el = time.time() - t1
                 print(
                     f"  {cond} {i}/{len(queries)} ({el / i:.2f} s/query, answer in window"

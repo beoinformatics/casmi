@@ -85,7 +85,8 @@ def main() -> None:
     )
     ap.add_argument("--condition", default="c2")
     ap.add_argument("--top", type=int, default=30)
-    ap.add_argument("--out", default="")
+    ap.add_argument("--out", default="artifacts/bench/feat.parquet")
+    ap.add_argument("--no-resume", action="store_true", help="discard existing parts")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -130,8 +131,38 @@ def main() -> None:
     qids = [q for q in cands.qid.unique() if q in spectra_of]
     print(f"{len(qids)} queries, {len(cands):,} candidates, features {names}", flush=True)
 
-    rows = []
+    out = Path(args.out)
+    parts_dir = out.with_suffix(".parts")
+    meta_f = parts_dir / "features.json"
+    done = set()
+    if (
+        parts_dir.exists()
+        and not args.no_resume
+        and meta_f.exists()
+        and json.loads(meta_f.read_text()) == names
+    ):
+        prev = [pd.read_parquet(f) for f in sorted(parts_dir.glob("part-*.parquet"))]
+        done = set(pd.concat(prev).qid) if prev else set()
+        print(f"resume: {len(done)} queries already done", flush=True)
+    elif parts_dir.exists():
+        for f in parts_dir.glob("*"):
+            f.unlink()
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    meta_f.write_text(json.dumps(names))
+    rows, n_part = [], len(list(parts_dir.glob("part-*.parquet")))
+
+    def flush():
+        nonlocal rows, n_part
+        if rows:
+            pd.concat(rows, ignore_index=True).to_parquet(
+                parts_dir / f"part-{n_part:04d}.parquet", index=False
+            )
+            n_part += 1
+            rows = []
+
     for k, (qid, g) in enumerate(cands[cands.qid.isin(qids)].groupby("qid", sort=False), 1):
+        if qid in done:
+            continue
         sp, pm, ad, ces = spectra_of[qid]
         vals = {n: [] for n in names}
         for smi in g.smiles:
@@ -143,11 +174,13 @@ def main() -> None:
         for n in names:
             g = g.assign(**{n: vals[n]})
         rows.append(g)
+        if k % 25 == 0:
+            flush()  # checkpoint
         if k % 50 == 0:
             print(f"  {k}/{len(qids)} queries ({(time.time() - t0) / k:.1f} s/query)", flush=True)
-    df = pd.concat(rows, ignore_index=True)
-    if args.out:
-        df.to_parquet(args.out, index=False)
+    flush()
+    df = pd.read_parquet(parts_dir)
+    df.to_parquet(out, index=False)
 
     doc = ans.documented.to_dict() if "documented" in ans else {}
     nov = ans.max_tan_train.to_dict() if "max_tan_train" in ans else {}
