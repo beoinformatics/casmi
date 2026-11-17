@@ -72,3 +72,48 @@ def test_training_script_runs(tmp_path: Path):
     )
     assert r.returncode == 0, r.stderr[-2000:]
     assert (out / "model.pt").exists() and (out / "config.json").exists()
+
+
+def test_cleavage_prob_training_script_runs(tmp_path: Path):
+    rng = np.random.default_rng(0)
+    rows = []
+    for _ in range(60):
+        observed = rng.random() < 0.5
+        rows.append(
+            {
+                "smiles": "CC(=O)NCC",
+                "mode": "positive",
+                "ce": 30.0,
+                "bond_order": 1.0,
+                "frag_a": "CCN" if observed else "C",
+                "frag_b": "CC=O" if observed else "CCNC(C)=O",
+                "i_a": 0.8 if observed else 0.0,
+                "i_b": 0.0,
+            }
+        )
+    labels = tmp_path / "labels_all.parquet"
+    pd.DataFrame(rows).to_parquet(labels, index=False)
+    out = tmp_path / "model"
+    r = subprocess.run(
+        [
+            sys.executable,
+            "scripts/train_cleave_prob.py",
+            "--labels",
+            str(labels),
+            "--out",
+            str(out),
+            "--epochs",
+            "2",
+            "--n-bits",
+            "128",
+            "--hidden",
+            "16",
+            "--holdout",
+            "0.0",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (out / "model.pt").exists()

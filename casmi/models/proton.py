@@ -122,3 +122,56 @@ class ProtonScorer:
         )
         logit = self.model(fa.to(self.device), fb.to(self.device), ctx.to(self.device))
         return torch.sigmoid(logit).cpu().numpy()
+
+
+class CleavageProbModel(nn.Module):
+    """Second factor of the factorised forward model: does this depth-1 cleavage show up at this
+    collision energy, and how strongly? Symmetric in the two halves: h(A, B) + h(B, A). Two
+    outputs: logit P(observed) and predicted log1p(relative intensity of the stronger side)."""
+
+    def __init__(self, cfg: ProtonConfig = ProtonConfig()):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.n_bits
+        self.h = nn.Sequential(
+            nn.Linear(2 * d + N_CTX, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, 2),
+        )
+
+    def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        """(N, 2): [logit observed, log1p intensity]; symmetric in (A, B)."""
+        return self.h(torch.cat([fa, fb, ctx], dim=1)) + self.h(torch.cat([fb, fa, ctx], dim=1))
+
+
+class CleavageProbScorer:
+    """Inference wrapper for CleavageProbModel over fragment SMILES pairs."""
+
+    def __init__(self, path: str, device: str = "cpu"):
+        cfg = json.loads((Path(path) / "config.json").read_text())["model"]
+        self.cfg = ProtonConfig(**cfg)
+        self.model = CleavageProbModel(self.cfg)
+        self.model.load_state_dict(torch.load(Path(path) / "model.pt", map_location=device))
+        self.model.eval()
+        self.device = device
+        self._fp = lru_cache(maxsize=200_000)(self._fp_uncached)
+
+    def _fp_uncached(self, smiles: str) -> np.ndarray:
+        return frag_fingerprint(smiles, self.cfg.n_bits, self.cfg.radius).astype(np.float32)
+
+    @torch.no_grad()
+    def predict(self, pairs: list[tuple[str, str]], mode: str, bond_orders, ces):
+        """(P(observed), predicted relative intensity) per pair."""
+        if not pairs:
+            return np.zeros(0), np.zeros(0)
+        fa = torch.from_numpy(np.stack([self._fp(a) for a, _ in pairs]))
+        fb = torch.from_numpy(np.stack([self._fp(b) for _, b in pairs]))
+        ctx = torch.from_numpy(
+            np.stack([context(mode, o, c) for o, c in zip(bond_orders, ces, strict=True)])
+        )
+        out = self.model(fa.to(self.device), fb.to(self.device), ctx.to(self.device)).cpu().numpy()
+        return 1 / (1 + np.exp(-out[:, 0])), np.expm1(np.maximum(out[:, 1], 0.0))
