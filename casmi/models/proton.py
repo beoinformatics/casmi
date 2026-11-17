@@ -268,9 +268,11 @@ class CoupledLabilityModel(nn.Module):
     def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
         with torch.no_grad():
             ba, bb = self.basicity.basicity(fa, ctx), self.basicity.basicity(fb, ctx)
-        coupling = torch.stack([(ba - bb).abs(), ba + bb], dim=1)
+        # bounded coupling inputs: the basicity logits can be large, and an unbounded barrier
+        # term drove the temperature factor to zero (constant-0.5 collapse, 2026-11-17)
+        coupling = torch.tanh(torch.stack([(ba - bb).abs(), ba + bb], dim=1) / 5.0)
         e0 = (self.e(fa) + self.e(fb)).squeeze(1) + self.c(torch.cat([coupling, ctx], 1)).squeeze(1)
         t = self.t(ctx)
-        beta = torch.nn.functional.softplus(t[:, 0]) + 1e-3
-        gamma = torch.nn.functional.softplus(t[:, 2])
+        beta = torch.nn.functional.softplus(t[:, 0] + 0.5) + 0.05  # starts near 1
+        gamma = torch.nn.functional.softplus(t[:, 2] + 0.5)
         return torch.stack([beta * (t[:, 1] - e0), gamma * (t[:, 1] - e0) + t[:, 3]], dim=1)
