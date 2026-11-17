@@ -183,6 +183,11 @@ def run(
     probe = cfg.pop("probe", "")
     # cfg "limit": first N molecules only (diagnostic runs on Kaggle; the CLI --limit wins)
     limit = limit or cfg.pop("limit", None)
+    # cfg "holdout_ik14": file with one metric IK14 per line. Those structures' spectra leave the
+    # library and the analog index and their depositor flags are masked (= the evaluator's c2), so
+    # the Kaggle pipeline can be scored on validation queries written in test.parquet format
+    # (scripts/parity_test.py) and compared with evaluate.py on the same queries.
+    holdout = cfg.pop("holdout_ik14", "")
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
         db_path = None
@@ -206,6 +211,20 @@ def run(
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
     base_cfg = ranker.cfg
+    if holdout:
+        hold = set(Path(holdout).read_text().split())
+        fz = getattr(ranker, "fz", None)
+        base = fz.base if fz is not None else getattr(ranker, "base", ranker)
+        mask = ~library_junk(lib.meta) & ~lib.meta.ik14.isin(hold).to_numpy()
+        lib.set_mask(mask, exclude_extra_ik14=hold)
+        base.mask_spectral_std = {s for k in hold for s in base.std_of.get(k, [])}
+        if fz is not None and fz.analog is not None:
+            fz.analog.set_mask(mask, hold)
+        print(
+            f"PARITY: {len(hold):,} held-out structures removed from the library"
+            f" ({int(mask.sum()):,} spectra left), analog index and depositor flags",
+            flush=True,
+        )
     print(f"loaded artifacts in {time.time() - t0:.0f}s (memory {mem_gb()})", flush=True)
 
     test = io.load_test(test_path)

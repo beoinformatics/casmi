@@ -125,6 +125,12 @@ def main() -> None:
     ap.add_argument(
         "--models", nargs="*", default=[], help="artifacts/models/<name> dirs to add (any files)"
     )
+    ap.add_argument(
+        "--dirs",
+        nargs="*",
+        default=[],
+        help="other artifacts/<dir> directories to add (files only), e.g. parity",
+    )
     ap.add_argument("--kernel", default="casmi26-jobs")
     ap.add_argument("--title", default="casmi26 jobs")
     ap.add_argument("--skip-dataset", action="store_true", help="don't rebuild/upload casmi26-eval")
@@ -145,7 +151,7 @@ def main() -> None:
                 link_or_copy(art / f, ds / f)
         for f in (root / "scripts").glob("*.py"):
             link_or_copy(f, ds / "scripts" / f.name)
-        for d in args.analog:
+        for d in args.analog + args.dirs:
             for f in (art / d).iterdir():
                 if f.is_file():
                     link_or_copy(f, ds / Path(d).name / f.name)
