@@ -29,10 +29,16 @@
 
 ## Validation (MRR@25, honest judge: documented nplib c2 with the family holdout)
 
-Filled by the chain from `artifacts/pod_fus/eval/fusion_fusion_v2.json` (and the ablation without
-the physics features, `fusion_v2_nophys`). Reference points on the same 425 queries: learned gpu6
-+ prior 0.1 → documented nplib c2 0.404; + v4 rerank + fragment score → 0.436; candidate bench
-re-sort of the top 30 with fwd + fragment + ffm features → 0.537.
+| ranker (gpu6, 425 queries) | nplib c2 | documented nplib c2 (163) | documented novel (61) | nplib c2e | np_holdout c2 |
+|---|---|---|---|---|---|
+| learned + prior 0.1 | 0.369 | 0.404 | – | 0.221 | 0.683 |
+| learned + v4 rerank + frag | 0.392 | 0.436 | 0.415 | 0.238 | 0.685 |
+| fusion_v2_nophys (no physics features) | 0.570 | 0.544 | 0.575 | 0.430 | 0.922 |
+| **fusion_v2 (shipped)** | **0.570** | **0.552** | 0.551 | 0.421 | 0.918 |
+
+Gate (documented nplib c2 ≥ 0.46, np_holdout c2 ≥ 0.65): passed at 14:58 CET. The novel bin
+moves as much as the rest, so the gain is not family recall. Physics features: +0.008 inside the
+fusion; shipped because the bench showed them robust and they cost little.
 
 ## Kaggle result
 

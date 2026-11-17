@@ -5,6 +5,27 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 (afternoon) — ship 010: the first submission chosen on the honest judge
+
+**Decision:** 010 = gpu6_fam_pool (family holdout) + fusion_v2 (pool + np_tune windows featurised
+with gpu6; 47 features incl. the charge model and the factorised forward model) + v4 + analog
+propagation + generated candidates + external libraries. Chain runs unattended to the score
+(user: "do everything automatically all the way to submission").
+
+**Why:** on the honest judge (documented nplib c2, no family recall in model or features) the
+fusion gives 0.552 vs 0.436 for the honest reranked model, the novel bin 0.415 → 0.55, np_holdout
+0.92; the candidate bench had predicted a re-sort gain of this size without any fusion. Physics
+features add +0.008 inside the fusion (robust on the bench, cheap) — their main value is
+transfer to novel scaffolds, which only the LB can show.
+
+**What would change it:** the LB is the first check of the honest judge itself. If 010 lands
+≤ 0.25, the hidden test differs from documented nplib in a way the novelty bins do not capture
+(DB recall / documentation profile), and the next lever is coverage, not ranking. If it lands
+≥ 0.30, the judge is trusted and the physics track continues (energy-dependent lability, whole
+window, xTB labels, then ICEBERG/GLACIER as features).
+
+---
+
 ## 2026-11-17 — three ideas of our own first, then ICEBERG/GLACIER
 
 **Decision (user, 2026-11-17):** implement and test, in this order, (2) diversity-aware slot

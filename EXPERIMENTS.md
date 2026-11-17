@@ -1230,3 +1230,27 @@ bounding the coupling inputs and initialising the temperature factor near 1 did 
 chemistry result — an optimisation problem in the shared (μ − E0) term; parked (the free
 `cleave_v1`, AUC 0.90, stays the production cleavage factor). Revisit with separate scales for the
 two heads or by fitting the coupling as a residual on top of the frozen free model.
+
+## 2026-11-17 · Honest fusion rebuild (fusion_v2): 0.436 → 0.552 on the honest judge; gate passed, 010 shipping
+
+Pod `s1b6o1m44jiywd` (RTX PRO 4500, 1 h 57 min ≈ $1.40; `scripts/pod_pipeline.py`, 3 pool shards +
+np_tune in parallel, 2 trainings, 4 evaluation shards, `merge_evals.py`). Features with gpu6
+(validation and pool families excluded from the model), all 47 features incl. `frag_charge`,
+`frag_share_p`, `ffm_cos`, `ffm_share`, `ce_*`; `fusion_v2` (all) and `fusion_v2_nophys` (40 features,
+no physics). Same 425 queries as everything today:
+
+| ranker (gpu6) | nplib c2 (300) | documented nplib c2 (163) | documented novel < 0.70 (61) | documented top-5 | nplib c2e | np_holdout c2 / c2e |
+|---|---|---|---|---|---|---|
+| learned + prior 0.1 | 0.369 | 0.404 | – | – | 0.221 | 0.683 / 0.675 |
+| learned + v4 rerank + frag | 0.392 | 0.436 | 0.415 | 0.66 | 0.238 | 0.685 / 0.677 |
+| fusion_v2_nophys | 0.570 | 0.544 | 0.575 | 0.72 | 0.430 | 0.922 / 0.914 |
+| **fusion_v2** | **0.570** | **0.552** | 0.551 | 0.72 | 0.421 | 0.918 / 0.910 |
+
+Reading: the honest fusion lifts documented nplib c2 by +0.116 over the honest reranked model
+(+0.148 over the model alone), with the novel bin moving as much as the rest (0.415 → 0.55–0.58:
+the gain is not family recall). The physics features add +0.008 on the documented set inside the
+fusion (ffm/charge vs the 40-feature ablation; the bench's +0.02 on top of fwd/frag shrinks when
+the analog, prior and formula features are present) and are a wash on the novel bin (n = 21,
+±0.1). np_holdout 0.92 is the documentation prior learned properly on np_tune (prior alone 0.81).
+Gate (≥ 0.46 documented nplib c2, np_holdout ≥ 0.65) passed → **submission 010** = gpu6 +
+fusion_v2 + physics + v4 + analogs + generation + external libraries, chain `ship010.sh`.
