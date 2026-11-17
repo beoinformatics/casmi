@@ -26,7 +26,8 @@ def test_near_duplicate_of_the_leader_is_demoted():
     assert tanimoto_packed(a, fps[None, 1])[0] > 0.9
     scores = np.array([1.0, 0.9, 0.3])
     plain = diversify(scores, fps, 0.0, 3).tolist()
-    div = diversify(scores, fps, 1.0, 3).tolist()
+    assert diversify(scores, fps, 1.0, 3).tolist() == [0, 1, 2]  # mild lambda: score wins
+    div = diversify(scores, fps, 5.0, 3).tolist()
     assert plain == [0, 1, 2]
     assert div == [0, 2, 1]  # the different scaffold takes slot 2, the isomer slot 3
     assert sorted(div) == [0, 1, 2]  # nothing lost

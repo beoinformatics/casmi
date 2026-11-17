@@ -27,8 +27,8 @@ def diversify(
     if n == 0:
         return np.zeros(0, dtype=np.int64)
     order = np.argsort(-scores, kind="stable")
-    if lam <= 0 or n_out >= n:
-        return order[:n_out] if lam <= 0 else order
+    if lam <= 0:
+        return order[:n_out]
     pool = order[: min(top, n)]
     s = scores[pool]
     sd = s.std()
