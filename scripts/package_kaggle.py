@@ -50,7 +50,8 @@ dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
 fpf = glob.glob("/kaggle/input/**/casmi_fp_full.json", recursive=True)
 models = glob.glob("/kaggle/input/**/casmi_models.json", recursive=True)
 libx = glob.glob("/kaggle/input/**/casmi_libext.json", recursive=True)
-if models or dbf or libx:  # separate datasets (models; full DB; libraries): one merged tree
+tier = glob.glob("/kaggle/input/**/casmi_tier.json", recursive=True)
+if models or dbf or libx or tier:  # separate datasets (models; full DB; libraries): one merged tree
     merged = "/kaggle/working/artifacts"
     os.makedirs(merged, exist_ok=True)
     for name in os.listdir(root):
@@ -66,13 +67,19 @@ if models or dbf or libx:  # separate datasets (models; full DB; libraries): one
                 os.path.join(merged, name)
             ):
                 os.symlink(os.path.join(os.path.dirname(x), name), os.path.join(merged, name))
+    for t in tier:  # two-tier: curated main DB (db_cur/) + the full DB's newer cid_meta
+        src = os.path.join(os.path.dirname(t), "db_cur")
+        if os.path.isdir(src) and not os.path.exists(os.path.join(merged, "db_cur")):
+            os.symlink(src, os.path.join(merged, "db_cur"))
     if dbf:
         dfull = os.path.join(merged, "db_full")
         os.makedirs(dfull, exist_ok=True)
-        ddir = os.path.join(os.path.dirname(dbf[0]), "db")
-        for f in os.listdir(ddir):
-            if not os.path.exists(os.path.join(dfull, f)):
-                os.symlink(os.path.join(ddir, f), os.path.join(dfull, f))
+        ddirs = [os.path.join(os.path.dirname(t), "db_full") for t in tier]
+        ddirs.append(os.path.join(os.path.dirname(dbf[0]), "db"))
+        for ddir in ddirs:  # the tier dataset's cid_meta wins over the db-full copy
+            for f in os.listdir(ddir) if os.path.isdir(ddir) else []:
+                if not os.path.exists(os.path.join(dfull, f)):
+                    os.symlink(os.path.join(ddir, f), os.path.join(dfull, f))
         if fpf and not os.path.exists(os.path.join(dfull, "fp_morgan2_2048_zst")):
             os.symlink(os.path.dirname(fpf[0]), os.path.join(dfull, "fp_morgan2_2048_zst"))
     root = merged
@@ -121,6 +128,13 @@ def main() -> None:
         default=[],
         help="artifacts/<dir> external library indexes (scripts/build_external_library.py) ->"
         " small dataset casmi26-libext; pair with cfg library_extra",
+    )
+    ap.add_argument(
+        "--sources",
+        nargs="*",
+        default=[],
+        help="already-uploaded datasets to attach as they are (e.g. casmi26-tier casmi26-db-full"
+        " casmi26-fp-full for the two-tier config)",
     )
     ap.add_argument("--skip-artifacts", action="store_true", help="don't rebuild kaggle_dataset")
     ap.add_argument("--models", nargs="*", default=["gpu1"], help="artifacts/models/<name> to ship")
@@ -321,6 +335,10 @@ def main() -> None:
         )
         sources.append(f"{args.user}/casmi26-db-full")
 
+    for x in args.sources:
+        ref = x if "/" in x else f"{args.user}/{x}"
+        if ref not in sources:
+            sources.append(ref)
     kn = out / "kaggle_kernel"
     kn.mkdir(parents=True, exist_ok=True)
     nb = {

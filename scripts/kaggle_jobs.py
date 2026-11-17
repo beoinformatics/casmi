@@ -87,6 +87,27 @@ if not os.path.exists(os.path.join(run, "scripts")):
 if not os.path.exists(os.path.join(run, "out")):
     os.symlink("/kaggle/working/out", os.path.join(run, "out"))
 os.makedirs("/kaggle/working/out", exist_ok=True)
+# two-tier inputs: casmi26-tier (db_cur/, db_full/cid_meta.parquet) + casmi26-db-full (db/) +
+# casmi26-fp-full (chunked fingerprints) -> one real artifacts/db_full directory
+tier = glob.glob("/kaggle/input/**/casmi_tier.json", recursive=True)
+dbf = glob.glob("/kaggle/input/**/casmi_db_full.json", recursive=True)
+fpf = glob.glob("/kaggle/input/**/casmi_fp_full.json", recursive=True)
+for t in tier:
+    src = os.path.join(os.path.dirname(t), "db_cur")
+    if os.path.isdir(src) and not os.path.exists(os.path.join(art, "db_cur")):
+        os.symlink(src, os.path.join(art, "db_cur"))
+if dbf:
+    dfull = os.path.join(art, "db_full")
+    os.makedirs(dfull, exist_ok=True)
+    dirs = [os.path.join(os.path.dirname(t), "db_full") for t in tier]
+    dirs.append(os.path.join(os.path.dirname(dbf[0]), "db"))
+    for ddir in dirs:  # the tier dataset's newer cid_meta wins over the db-full copy
+        for f in os.listdir(ddir) if os.path.isdir(ddir) else []:
+            if not os.path.exists(os.path.join(dfull, f)):
+                os.symlink(os.path.join(ddir, f), os.path.join(dfull, f))
+    if fpf and not os.path.exists(os.path.join(dfull, "fp_morgan2_2048_zst")):
+        os.symlink(os.path.dirname(fpf[0]), os.path.join(dfull, "fp_morgan2_2048_zst"))
+    print("db_full:", sorted(os.listdir(dfull)))
 print("artifacts:", sorted(os.listdir(art)))
 print("models:", sorted(os.listdir(os.path.join(art, "models"))))
 print(f"setup {time.time() - t0:.0f}s", flush=True)
@@ -95,7 +116,10 @@ __PIP__
 import base64
 JOBS = json.loads(base64.b64decode("__JOBS__").decode())
 env = {**os.environ, "PYTHONPATH": run, "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "4"}
-r = subprocess.run([sys.executable, "scripts/pod_jobs.py", "--out", "out", "--threads", "4",
+PAR = __PARALLEL__
+env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = str(max(1, 4 // PAR))
+r = subprocess.run([sys.executable, "scripts/pod_jobs.py", "--out", "out",
+                    "--threads", str(max(1, 4 // PAR)), "--parallel", str(PAR),
                     "--tail", "60", "--jobs", json.dumps(JOBS)], cwd=run, env=env)
 print(f"total {time.time() - t0:.0f}s, exit {r.returncode}")
 """
@@ -140,6 +164,13 @@ def main() -> None:
         " --kernel (a different title breaks status polling: 'casmi26 family eval' became"
         " casmi26-family-eval while --kernel said casmi26-fam-eval)",
     )
+    ap.add_argument(
+        "--sources",
+        nargs="*",
+        default=[],
+        help="extra datasets to attach, e.g. casmi26-tier casmi26-db-full casmi26-fp-full",
+    )
+    ap.add_argument("--parallel", type=int, default=1, help="jobs at once (shards), 4 cores shared")
     ap.add_argument("--skip-dataset", action="store_true", help="don't rebuild/upload casmi26-eval")
     ap.add_argument("--internet", action="store_true", help="kernel with internet (pip installs)")
     ap.add_argument("--pip", nargs="*", default=[], help="packages to pip install at kernel start")
@@ -200,7 +231,9 @@ def main() -> None:
         else ""
     )
     (kd / "jobs.py").write_text(
-        NOTEBOOK_CODE.replace("__JOBS__", b64).replace("__PIP__\n", pip_line)
+        NOTEBOOK_CODE.replace("__JOBS__", b64)
+        .replace("__PARALLEL__", str(args.parallel))
+        .replace("__PIP__\n", pip_line)
     )
     (kd / "kernel-metadata.json").write_text(
         json.dumps(
@@ -221,6 +254,7 @@ def main() -> None:
                     f"{args.user}/casmi26-libext",
                     f"{args.user}/casmi26-eval",
                     RDKIT_WHEEL_DS,
+                    *[x if "/" in x else f"{args.user}/{x}" for x in args.sources],
                 ],
                 "competition_sources": [],
                 "kernel_sources": [],
