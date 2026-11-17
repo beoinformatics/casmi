@@ -42,6 +42,7 @@ UPLOAD = [  # relative to the repo root; competition-derived -> never on a persi
     "artifacts/db/fp_morgan2_2048.npy",
     "artifacts/train/index.npz",
     "artifacts/train/info.json",
+    "artifacts/train/struct_meta.parquet",
 ]
 REMOTE = "/workspace/casmi"
 POLL_FAILURES = 10  # consecutive failed 60 s polls tolerated (network blips) before aborting

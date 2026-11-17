@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from casmi.candidates.library import SpectralLibrary
-from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig
+from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig, tanimoto_packed
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
 
 _BITS = None
@@ -87,6 +87,26 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=0, help="forked batch workers (0 = inline)")
     ap.add_argument("--max-minutes", type=float, default=0, help="stop and save after this")
+    # family-aware training (scripts/build_struct_meta.py; EXPERIMENTS 2026-11-17)
+    ap.add_argument("--struct-meta", default="", help="artifacts/train/struct_meta.parquet")
+    ap.add_argument(
+        "--exclude-val-sim",
+        type=float,
+        default=0.0,
+        help="drop training structures with max Tanimoto >= this to any validation answer",
+    )
+    ap.add_argument(
+        "--family-power", type=float, default=0.0, help="positive weight = family size^-power"
+    )
+    ap.add_argument(
+        "--near-neg-frac",
+        type=float,
+        default=0.0,
+        help="share of hard negatives taken as the mass window's most similar structures",
+    )
+    ap.add_argument(
+        "--holdout-by-family", action="store_true", help="monitoring holdout = scaffold families"
+    )
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -110,6 +130,11 @@ def main() -> None:
         e180_weight=args.e180_weight,
         peak_dropout=args.peak_dropout,
         seed=args.seed,
+        struct_meta=args.struct_meta,
+        exclude_val_sim=args.exclude_val_sim,
+        family_power=args.family_power,
+        near_neg_frac=args.near_neg_frac,
+        holdout_by_family=args.holdout_by_family,
     )
     t0 = time.time()
     lib = SpectralLibrary(args.library)
@@ -118,6 +143,14 @@ def main() -> None:
     print(
         f"data ready in {time.time() - t0:.0f}s: {len(sampler):,} train structures, "
         f"{len(sampler.hold_s):,} holdout; device {device}",
+        flush=True,
+    )
+    b0 = sampler.batch()  # sampler check (family-aware options): what do the negatives look like?
+    sims = [tanimoto_packed(b0["pos_fp"][i], b0["neg_fp"][i]) for i in range(len(b0["pos_fp"]))]
+    print(
+        f"sampler check: {getattr(sampler, 'n_excluded', 0):,} structures excluded; first batch "
+        f"Tanimoto(negatives, positive) mean {np.mean([x.mean() for x in sims]):.3f}, "
+        f"max {np.mean([x.max() for x in sims]):.3f}",
         flush=True,
     )
 

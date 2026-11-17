@@ -25,9 +25,25 @@ class SamplerConfig:
     max_peaks: int = 64
     peak_dropout: float = 0.0  # augmentation: drop each peak (never the base peak) with this prob
     seed: int = 0
+    # family-aware training (scripts/build_struct_meta.py; EXPERIMENTS 2026-11-17)
+    struct_meta: str = ""  # artifacts/train/struct_meta.parquet (db_row, max_tan_val, scaffold ...)
+    exclude_val_sim: float = 0.0  # drop training structures this similar to a validation answer
+    family_power: float = 0.0  # positive weight *= scaffold-family size ** -family_power
+    near_neg_frac: float = 0.0  # share of hard negatives = the window's most similar structures
+    holdout_by_family: bool = False  # monitoring holdout = whole scaffold families
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], np.uint8)
+
+
+def tanimoto_packed(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Tanimoto of one bit-packed fingerprint ``a`` (256 uint8) against rows of ``b``."""
+    inter = _POPCOUNT[a & b].sum(1, dtype=np.int32)
+    union = _POPCOUNT[a | b].sum(1, dtype=np.int32)
+    return inter / np.maximum(union, 1)
 
 
 class ContrastiveSampler:
@@ -45,8 +61,26 @@ class ContrastiveSampler:
         only_e180 = np.minimum.reduceat(is_e180[order].astype(np.int8), start).astype(bool)
         w = np.where(only_e180, cfg.e180_weight, 1.0)
         rng = np.random.default_rng(cfg.seed)
-        hold = rng.random(len(self.u)) < cfg.holdout_frac
-        self.train_s, self.hold_s = np.flatnonzero(~hold), np.flatnonzero(hold)
+        keep, family = np.ones(len(self.u), bool), None
+        if cfg.struct_meta:
+            import pandas as pd
+
+            sm = pd.read_parquet(cfg.struct_meta).set_index("db_row").reindex(self.u)
+            if cfg.exclude_val_sim > 0:  # family-level holdout (no training structure near a
+                keep &= ~(sm.max_tan_val.to_numpy(float) >= cfg.exclude_val_sim)  # val answer)
+            if cfg.family_power > 0:
+                fam = np.nan_to_num(sm.fam_size.to_numpy(float), nan=1.0)
+                w = w * fam**-cfg.family_power
+            family = sm.scaffold.fillna("").to_numpy().astype(str)
+            family[family == ""] = [f"_{r}" for r in self.u[family == ""]]
+        if cfg.holdout_by_family and family is not None:
+            fams = np.unique(family)
+            held = set(fams[rng.random(len(fams)) < cfg.holdout_frac])
+            hold = np.array([f in held for f in family])
+        else:
+            hold = rng.random(len(self.u)) < cfg.holdout_frac
+        self.n_excluded = int((~keep).sum())
+        self.train_s, self.hold_s = np.flatnonzero(~hold & keep), np.flatnonzero(hold & keep)
         self.p_train = w[self.train_s] / w[self.train_s].sum()
         self.rng = rng
         meta = lib.meta
@@ -94,10 +128,21 @@ class ContrastiveSampler:
         k = self.cfg.n_hard
         out = np.empty((len(pos), k), np.int64)
         n_db = len(self.fp)
+        k_near = int(round(k * self.cfg.near_neg_frac))
         for i, s in enumerate(pos):
             lo, hi = self.win_lo[s], self.win_hi[s]
             pool = hi - lo - 1
-            if pool >= k:
+            if pool >= k and k_near > 0:
+                # the window's most similar structures (look-alikes) + random isomers
+                cand = np.delete(np.arange(lo, hi), s - lo)
+                if len(cand) > 4096:
+                    cand = self.rng.choice(cand, size=4096, replace=False)
+                sims = tanimoto_packed(np.asarray(self.fp[s]), np.asarray(self.fp[cand]))
+                sims[sims >= 0.999] = -1.0  # identical fingerprints cannot be told apart
+                near = cand[np.argsort(-sims, kind="stable")[:k_near]]
+                rest = np.setdiff1d(cand, near, assume_unique=True)
+                c = np.concatenate([near, self.rng.choice(rest, size=k - k_near, replace=False)])
+            elif pool >= k:
                 c = self.rng.choice(pool, size=k, replace=False) + lo
                 c[c >= s] += 1  # skip the positive itself
             else:
