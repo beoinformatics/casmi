@@ -69,6 +69,7 @@ FEATURES = [
     "frag_n_frac",
     "frag_comp",
     "frag_charge",  # mean P(the explaining half keeps the charge) over depth-1 explained peaks
+    "frag_share_p",  # frag_share_w with depth-1 explanations weighted by 2 * that probability
     "n_spectra",
     "log_mass",
     "positive",
@@ -271,7 +272,10 @@ class FusionFeaturizer:
         sel[np.argsort(-sim_mean, kind="stable")[: cfg.frag_top_k]] = True
         sel |= lib_cos > 0
         ce_f = [_ce_float(v) for v in ces] if ces is not None else [-1.0] * len(spectra)
-        fs = {k: np.full(n, np.nan) for k in ("share", "share_w", "n_frac", "comp", "charge")}
+        fs = {
+            k: np.full(n, np.nan)
+            for k in ("share", "share_w", "share_p", "n_frac", "comp", "charge")
+        }
         for i in np.flatnonzero(sel):
             r = self.fragment.score(
                 smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq], ces=ce_f[:kq]
@@ -280,7 +284,7 @@ class FusionFeaturizer:
                 fs[k][i] = r[k]
         feat["frag_share"], feat["frag_share_w"] = fs["share"], fs["share_w"]
         feat["frag_n_frac"], feat["frag_comp"] = fs["n_frac"], fs["comp"]
-        feat["frag_charge"] = fs["charge"]
+        feat["frag_charge"], feat["frag_share_p"] = fs["charge"], fs["share_p"]
 
         # ---- energy-resolved fragmentation on the same rows (casmi.energy)
         q_ce_n = energy_levels(adducts, ce_f)

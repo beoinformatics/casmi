@@ -26,8 +26,9 @@ def test_charge_weighting_changes_share_and_reports_charge():
         r1 = charged.score_spectrum(smi, mz, it, pmz, "[M+H]+", ce=30.0)
         assert r0["share"] == 1.0 and np.isnan(r0["charge"])
         assert abs(r1["charge"] - expect_charge) < 1e-6
-        # depth-1 weight 1/2 is multiplied by 2 * P(side keeps the charge)
-        assert abs(r1["share_w"] - r0["share_w"] * 2 * expect_charge) < 1e-6
+        # share_w stays unmixed; share_p multiplies the depth-1 weight by 2 * P(side keeps charge)
+        assert abs(r1["share_w"] - r0["share_w"]) < 1e-9
+        assert abs(r1["share_p"] - r0["share_w"] * 2 * expect_charge) < 1e-6
     agg = charged.score(
         smi, [(np.array([amine_peak]), np.array([1.0]))], [pmz], ["[M+H]+"], ces=[30.0]
     )

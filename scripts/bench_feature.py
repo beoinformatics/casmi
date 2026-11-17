@@ -47,7 +47,7 @@ def make_features(frag: FragmentScorer, fwd=None, ffm=None) -> dict:
 
         return f
 
-    feats = {k: frag_feat(k) for k in ("share", "share_w", "n_frac", "comp", "charge")}
+    feats = {k: frag_feat(k) for k in ("share", "share_w", "share_p", "n_frac", "comp", "charge")}
     feats = {f"frag_{k}": v for k, v in feats.items()}
     feats["ce_order"] = energy("ce_order")
     feats["ce_low_share"] = energy("ce_low_share")

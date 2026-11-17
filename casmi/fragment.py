@@ -159,8 +159,9 @@ class FragmentScorer:
     ):
         """``cache_size``: fragment tables kept per scorer (~0.2 MB each for 30 heavy atoms);
         use a small value in multi-process passes, where every worker holds its own cache.
-        ``proton``: casmi.models.proton.ProtonScorer; when given, depth-1 explanations are
-        weighted by 2 * P(this half keeps the charge) and ``score`` reports ``charge``."""
+        ``proton``: casmi.models.proton.ProtonScorer; when given, ``score`` also reports
+        ``share_p`` (depth-1 explanations weighted by 2 * P(this half keeps the charge)) and
+        ``charge`` (mean P over the explained depth-1 peaks); ``share_w`` stays unweighted."""
         self.cfg = cfg
         self.proton = proton
         self._frag = lru_cache(maxsize=cache_size)(self._fragments_uncached)
@@ -245,19 +246,14 @@ class FragmentScorer:
         it = np.asarray(intensity, dtype=np.float64)
         keep = mz < precursor_mz - self.cfg.precursor_gap
         mz, it = mz[keep], it[keep]
-        nan = {
-            "share": np.nan,
-            "share_w": np.nan,
-            "n_frac": np.nan,
-            "comp": np.nan,
-            "charge": np.nan,
-        }
+        nan = {k: np.nan for k in ("share", "share_w", "share_p", "n_frac", "comp", "charge")}
         if len(mz) == 0 or it.sum() <= 0:
             return nan
         shallow: list[set[int]] = []
         d, which = self.explain(smiles, mz, precursor_mz, adduct, shallow)
         ok = d >= 0
         w = np.where(ok, 1.0 / (1.0 + np.maximum(d, 0)), 0.0)
+        w_p = w  # proton-weighted variant (separate feature; the plain share_w stays unmixed)
         charge = np.nan
         if self.proton is not None:
             try:
@@ -268,7 +264,7 @@ class FragmentScorer:
             if p is not None:
                 d1 = ok & (d == 1)
                 pk = np.where(d1, p[np.maximum(which, 0)], 0.5)
-                w = w * np.where(d1, 2.0 * pk, 1.0)
+                w_p = w * np.where(d1, 2.0 * pk, 1.0)
                 if it[d1].sum() > 0:
                     charge = float((it[d1] * pk[d1]).sum() / it[d1].sum())
         # complementary pairs: two explained peaks that are the two halves of one cleavage
@@ -287,6 +283,7 @@ class FragmentScorer:
         return {
             "share": float(it[ok].sum() / it.sum()),
             "share_w": float((it * w).sum() / it.sum()),
+            "share_p": float((it * w_p).sum() / it.sum()) if self.proton is not None else np.nan,
             "n_frac": float(ok.mean()),
             "comp": float(it[comp].sum() / it.sum()),
             "charge": charge,
@@ -301,7 +298,7 @@ class FragmentScorer:
             for (mz, it), p, a, ce in zip(spectra, precursor_mz, adducts, ces, strict=True)
         ]
         out = {}
-        for k in ("share", "share_w", "n_frac", "comp", "charge"):
+        for k in ("share", "share_w", "share_p", "n_frac", "comp", "charge"):
             v = [x[k] for x in vals if not np.isnan(x[k])]
             out[k] = float(np.mean(v)) if v else np.nan
         return out
