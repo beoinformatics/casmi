@@ -91,6 +91,7 @@ print("artifacts:", sorted(os.listdir(art)))
 print("models:", sorted(os.listdir(os.path.join(art, "models"))))
 print(f"setup {time.time() - t0:.0f}s", flush=True)
 
+__PIP__
 import base64
 JOBS = json.loads(base64.b64decode("__JOBS__").decode())
 env = {**os.environ, "PYTHONPATH": run, "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "4"}
@@ -140,6 +141,8 @@ def main() -> None:
         " casmi26-family-eval while --kernel said casmi26-fam-eval)",
     )
     ap.add_argument("--skip-dataset", action="store_true", help="don't rebuild/upload casmi26-eval")
+    ap.add_argument("--internet", action="store_true", help="kernel with internet (pip installs)")
+    ap.add_argument("--pip", nargs="*", default=[], help="packages to pip install at kernel start")
     ap.add_argument("--push", action="store_true", help="upload the dataset version + kernel")
     ap.add_argument("--wait", action="store_true", help="poll the kernel and download its output")
     args = ap.parse_args()
@@ -189,7 +192,16 @@ def main() -> None:
     kd = out / "kaggle_jobs"
     kd.mkdir(parents=True, exist_ok=True)
     b64 = base64.b64encode(json.dumps(jobs).encode()).decode()
-    (kd / "jobs.py").write_text(NOTEBOOK_CODE.replace("__JOBS__", b64))
+    pip_line = (
+        "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', "
+        + ", ".join(repr(p) for p in args.pip)
+        + "], check=True)\n"
+        if args.pip
+        else ""
+    )
+    (kd / "jobs.py").write_text(
+        NOTEBOOK_CODE.replace("__JOBS__", b64).replace("__PIP__\n", pip_line)
+    )
     (kd / "kernel-metadata.json").write_text(
         json.dumps(
             {
@@ -201,7 +213,7 @@ def main() -> None:
                 "is_private": True,
                 "enable_gpu": False,
                 "enable_tpu": False,
-                "enable_internet": False,
+                "enable_internet": bool(args.internet),
                 "dataset_sources": [
                     f"{args.user}/casmi26-artifacts",
                     f"{args.user}/casmi26-code",
