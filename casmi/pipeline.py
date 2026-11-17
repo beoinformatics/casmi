@@ -81,6 +81,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     analog_exact = cfg.pop("analog_exact", 0)  # modified-cosine re-scored analog rows
     generate = cfg.pop("generate", False)  # analog-derived candidates
     fwd_model = cfg.pop("fwd_model", "")
+    proton_model = cfg.pop("proton_model", "")
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
@@ -120,13 +121,21 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
 
         fwd = ForwardScorer(str(art / fwd_model))
         print(f"forward model: {fwd_model}", flush=True)
+    # cfg "proton_model": casmi.models.proton model dir; weights the fragment explainer's depth-1
+    # assignments by P(this half keeps the charge) and adds the frag_charge feature
+    proton = None
+    if proton_model:
+        from casmi.models.proton import ProtonScorer
+
+        proton = ProtonScorer(str(art / proton_model))
+        print(f"proton model: {proton_model}", flush=True)
     if frag_weight > 0:
         from casmi.fragment import FragmentScorer
 
         # small cache: the default 50k tables (0.1-4 MB each) grew by ~100 MB per molecule and
         # killed the Kaggle kernel at ~270 molecules (009 v16); structures recur only within a
         # molecule (learned reranker + fusion), so a few hundred entries are enough
-        frag = FragmentScorer(cache_size=256)
+        frag = FragmentScorer(cache_size=256, proton=proton)
     learned = LearnedRanker(base, fp, net, lcfg, fwd=fwd, frag=frag)
     if kind == "learned":
         return learned
@@ -157,7 +166,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     if frag is None:
         from casmi.fragment import FragmentScorer
 
-        frag = FragmentScorer(cache_size=256)
+        frag = FragmentScorer(cache_size=256, proton=proton)
     fz = FusionFeaturizer(learned, fcfg, fragment=frag, analog=aidx)
     ranker = FusionRanker.load(fz, str(art / fusion))
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)

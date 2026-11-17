@@ -154,11 +154,50 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
 
 
 class FragmentScorer:
-    def __init__(self, cfg: FragmentConfig = FragmentConfig(), cache_size: int = 50_000):
+    def __init__(
+        self, cfg: FragmentConfig = FragmentConfig(), cache_size: int = 50_000, proton=None
+    ):
         """``cache_size``: fragment tables kept per scorer (~0.2 MB each for 30 heavy atoms);
-        use a small value in multi-process passes, where every worker holds its own cache."""
+        use a small value in multi-process passes, where every worker holds its own cache.
+        ``proton``: casmi.models.proton.ProtonScorer; when given, depth-1 explanations are
+        weighted by 2 * P(this half keeps the charge) and ``score`` reports ``charge``."""
         self.cfg = cfg
+        self.proton = proton
         self._frag = lru_cache(maxsize=cache_size)(self._fragments_uncached)
+        self._charge = lru_cache(maxsize=cache_size)(self._charge_uncached)
+
+    def _charge_uncached(self, smiles: str, mode: str, ce: float) -> np.ndarray | None:
+        """P(fragment keeps the charge) per fragment of ``smiles``: the proton model for the two
+        halves of every depth-1 split, 0.5 elsewhere (intact, depth >= 2, unknown)."""
+        fr = self._frag(smiles)
+        mol = Chem.MolFromSmiles(smiles)
+        if fr is None or mol is None or self.proton is None:
+            return None
+        p = np.full(len(fr.masses), 0.5)
+        pairs, orders, idx = [], [], []
+        for i in range(len(fr.masses)):
+            j = int(fr.partner[i])
+            if fr.depth[i] != 1 or j < 0 or j < i:
+                continue
+            a, b = fr.atoms[i], fr.atoms[j]
+            try:
+                sa = Chem.MolFragmentToSmiles(mol, atomsToUse=sorted(a), canonical=True)
+                sb = Chem.MolFragmentToSmiles(mol, atomsToUse=sorted(b), canonical=True)
+            except Exception:
+                continue
+            cut = [
+                bd
+                for bd in mol.GetBonds()
+                if (bd.GetBeginAtomIdx() in a) != (bd.GetEndAtomIdx() in a)
+            ]
+            orders.append(cut[0].GetBondTypeAsDouble() if len(cut) == 1 else 1.0)
+            pairs.append((sa, sb))
+            idx.append((i, j))
+        if pairs:
+            prob = self.proton.prob(pairs, mode, orders, [ce] * len(pairs))
+            for (i, j), q in zip(idx, prob, strict=True):
+                p[i], p[j] = float(q), 1.0 - float(q)
+        return p
 
     def _fragments_uncached(self, smiles: str) -> Fragments | None:
         mol = Chem.MolFromSmiles(smiles)
@@ -199,17 +238,39 @@ class FragmentScorer:
                     shallow[i].update(cand_idx[sl][cand_depth[sl] <= 1].tolist())
         return best, which
 
-    def score_spectrum(self, smiles: str, mz, intensity, precursor_mz: float, adduct: str):
+    def score_spectrum(
+        self, smiles: str, mz, intensity, precursor_mz: float, adduct: str, ce: float = -1.0
+    ):
         mz = np.asarray(mz, dtype=np.float64)
         it = np.asarray(intensity, dtype=np.float64)
         keep = mz < precursor_mz - self.cfg.precursor_gap
         mz, it = mz[keep], it[keep]
+        nan = {
+            "share": np.nan,
+            "share_w": np.nan,
+            "n_frac": np.nan,
+            "comp": np.nan,
+            "charge": np.nan,
+        }
         if len(mz) == 0 or it.sum() <= 0:
-            return {"share": np.nan, "share_w": np.nan, "n_frac": np.nan, "comp": np.nan}
+            return nan
         shallow: list[set[int]] = []
-        d, _which = self.explain(smiles, mz, precursor_mz, adduct, shallow)
+        d, which = self.explain(smiles, mz, precursor_mz, adduct, shallow)
         ok = d >= 0
         w = np.where(ok, 1.0 / (1.0 + np.maximum(d, 0)), 0.0)
+        charge = np.nan
+        if self.proton is not None:
+            try:
+                mode = "positive" if chem.parse_adduct(adduct).charge > 0 else "negative"
+            except ValueError:
+                mode = "positive"
+            p = self._charge(smiles, mode, float(round(ce if ce is not None else -1.0)))
+            if p is not None:
+                d1 = ok & (d == 1)
+                pk = np.where(d1, p[np.maximum(which, 0)], 0.5)
+                w = w * np.where(d1, 2.0 * pk, 1.0)
+                if it[d1].sum() > 0:
+                    charge = float((it[d1] * pk[d1]).sum() / it[d1].sum())
         # complementary pairs: two explained peaks that are the two halves of one cleavage
         comp = np.zeros(len(mz), dtype=bool)
         fr = self._frag(smiles)
@@ -228,16 +289,19 @@ class FragmentScorer:
             "share_w": float((it * w).sum() / it.sum()),
             "n_frac": float(ok.mean()),
             "comp": float(it[comp].sum() / it.sum()),
+            "charge": charge,
         }
 
-    def score(self, smiles: str, spectra, precursor_mz, adducts) -> dict[str, float]:
-        """Mean over a molecule's spectra (nan if no usable peaks)."""
+    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> dict[str, float]:
+        """Mean over a molecule's spectra (nan if no usable peaks). ``ces``: collision energy per
+        spectrum (floats; -1 unknown), used by the proton model."""
+        ces = list(ces) if ces is not None else [-1.0] * len(spectra)
         vals = [
-            self.score_spectrum(smiles, mz, it, p, a)
-            for (mz, it), p, a in zip(spectra, precursor_mz, adducts, strict=True)
+            self.score_spectrum(smiles, mz, it, p, a, ce)
+            for (mz, it), p, a, ce in zip(spectra, precursor_mz, adducts, ces, strict=True)
         ]
         out = {}
-        for k in ("share", "share_w", "n_frac", "comp"):
+        for k in ("share", "share_w", "n_frac", "comp", "charge"):
             v = [x[k] for x in vals if not np.isnan(x[k])]
             out[k] = float(np.mean(v)) if v else np.nan
         return out

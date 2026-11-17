@@ -179,7 +179,7 @@ class LearnedRanker:
                 v = self.fwd.score(smi, sp, pm, ad, ce)
                 bonus[i] += cfg.fwd_weight * (0.0 if np.isnan(v) else v)
             if cfg.frag_weight > 0 and self.frag is not None:
-                v = self.frag.score(smi, sp, pm, ad)["share_w"]
+                v = self.frag.score(smi, sp, pm, ad, ces=ce)["share_w"]
                 bonus[i] += cfg.frag_weight * (0.0 if np.isnan(v) else v)
         score = win.score.to_numpy(float).copy()
         score[win.index.get_indexer(top.index)] += bonus

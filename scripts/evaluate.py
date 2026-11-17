@@ -255,18 +255,23 @@ class Learned(Baseline):
         )
 
         fwd_model = cfg.pop("fwd_model", "")
+        proton_model = cfg.pop("proton_model", "")
         if "rerank_adducts" in cfg:
             cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
-        fwd = frag = None
+        fwd = frag = proton = None
         if lcfg.fwd_weight > 0 and fwd_model:
             from casmi.models.cleavage import ForwardScorer
 
             fwd = ForwardScorer(fwd_model)
-        if lcfg.frag_weight > 0:
+        if proton_model:
+            from casmi.models.proton import ProtonScorer
+
+            proton = ProtonScorer(proton_model)
+        if lcfg.frag_weight > 0 or proton is not None:
             from casmi.fragment import FragmentScorer
 
-            frag = FragmentScorer()
+            frag = FragmentScorer(proton=proton)
         net, _ = load_model(model)
         fps = load_fp(fp or fp_path(Path(db).parent))
         if len(fps) != len(self.ranker.db):
