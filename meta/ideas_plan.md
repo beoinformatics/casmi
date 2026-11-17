@@ -79,3 +79,30 @@ GPU: none for ideas 1–3 (CPU features + LightGBM); ICEBERG inference on Kaggle
 GPU pod (≈ $0.5). Calendar: idea 2 by 18 Nov, idea 1 by 21 Nov, idea 3 by 23 Nov,
 ICEBERG/GLACIER by 27 Nov; the 30 Nov milestone (LB median 0.435) stays the target but is not
 expected from ideas 1–3 alone.
+
+## Track 4 — physics of the top-10: proton retention and cleavage energies (added 2026-11-17)
+
+Headroom (honest ranker gpu4_fam, documented nplib c2): the answer is rank 1 for 24 %, in the
+top 5 for 63 %, in the top 10 for 72 %, missed for 17 %. A reranker that orders the top 10
+correctly lifts the judge from 0.40 to 0.72; expensive candidate-specific physics is affordable
+there (400 × 10 structures per run; ≈ 25 core-seconds per candidate inside Kaggle's 9 h).
+
+1. **Learned "who gets the proton"** (first; labels are free). For every training spectrum,
+   enumerate depth-1 cleavages; each gives two complementary fragments and two possible m/z (one
+   per side keeping the proton); the spectrum says which side appears and how strongly → tens of
+   millions of labelled pairs. A small model over the two fragment substructures + protonation
+   context predicts P(side keeps H+); it is local chemistry (amines, amides, carbonyls near the
+   cut), so it generalises across scaffolds. Use: weight each peak explanation in
+   `casmi.fragment.FragmentScorer.explain` (today either side with ±2 H is accepted), tighten the
+   frag_* and ce_* features and the biotransformation mass rules. Validation: held-out structures
+   (family holdout), agreement of predicted and observed side; QM proton affinities on a subset.
+   Cost: hours of CPU for labels, < 1 h GPU.
+2. **xTB experiment** (CPU only, tens of core-hours): top-10 candidates of the honest ranker for
+   the 300 nplib queries; GFN2-xTB proton affinities and cleavage (reaction) energies for the
+   depth-1 fragments; replace the depth weights in the fragment / energy features by them; does
+   the correct isomer move up? If yes → a learned surrogate for the energies (QM labels on our
+   own training structures) so inference fits Kaggle.
+3. Full QM dynamics (QCxMS-style) is out: hours per molecule and, in benchmarks, below trained
+   models for CID; QM energies as features is the pragmatic path.
+
+Gate for the track: ≥ +0.03 on the judge with no loss on np_holdout; the novel bin must move.
