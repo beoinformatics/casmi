@@ -92,6 +92,9 @@ FEATURES = [
     "ce_order",
     "ce_low_share",
     "q_ce_n",
+    # factorised forward model (casmi.models.ffm: proton x cleavage factors, depth 1), same rows
+    "ffm_cos",
+    "ffm_share",
 ]
 ANALOG_FEATURES = [f for f in FEATURES if f.startswith(("an_", "q_an_"))]
 
@@ -137,12 +140,15 @@ class FusionFeaturizer:
         formula: FormulaScorer | None = None,
         fragment: FragmentScorer | None = None,
         analog: AnalogIndex | None = None,
+        ffm=None,
     ):
         """``analog``: an AnalogIndex built over the same library layout (train, then the same
-        external libraries) as ``learned.base.lib``; without it the an_* features are zero."""
+        external libraries) as ``learned.base.lib``; without it the an_* features are zero.
+        ``ffm``: casmi.models.ffm.FactorisedForward; without it ffm_* are NaN."""
         self.learned, self.cfg = learned, cfg
         self.base = learned.base
         self.analog = analog
+        self.ffm = ffm
         if analog is not None:
             analog.cfg = replace(
                 analog.cfg,
@@ -320,6 +326,18 @@ class FusionFeaturizer:
                             continue
                     fwd_cos[i] = fwd.score(smiles[i], fsp, fpm, fad, fce)
         feat["fwd_cos"] = fwd_cos
+
+        # ---- factorised forward model on the same rows (casmi.models.ffm)
+        ffm_cos, ffm_share = np.full(n, np.nan), np.full(n, np.nan)
+        if self.ffm is not None:
+            for i in np.flatnonzero(sel):
+                ffm_cos[i] = self.ffm.score(
+                    smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq], ce_f[:kq]
+                )
+                ffm_share[i] = self.ffm.score_share(
+                    smiles[i], spectra[:kq], precursor_mz[:kq], adducts[:kq], ce_f[:kq]
+                )
+        feat["ffm_cos"], feat["ffm_share"] = ffm_cos, ffm_share
 
         # ---- analog propagation
         an_vote = top1 = tmax = np.zeros(n)

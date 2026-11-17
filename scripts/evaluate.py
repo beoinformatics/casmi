@@ -260,6 +260,7 @@ class Learned(Baseline):
 
         fwd_model = cfg.pop("fwd_model", "")
         proton_model = cfg.pop("proton_model", "")
+        cleave_model = cfg.pop("cleave_model", "")
         if "rerank_adducts" in cfg:
             cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
@@ -268,10 +269,16 @@ class Learned(Baseline):
             from casmi.models.cleavage import ForwardScorer
 
             fwd = ForwardScorer(fwd_model)
+        self.ffm = None
         if proton_model:
             from casmi.models.proton import ProtonScorer
 
             proton = ProtonScorer(proton_model)
+            if cleave_model:
+                from casmi.models.ffm import FactorisedForward
+                from casmi.models.proton import CleavageProbScorer
+
+                self.ffm = FactorisedForward(proton, CleavageProbScorer(cleave_model))
         if lcfg.frag_weight > 0 or proton is not None:
             from casmi.fragment import FragmentScorer
 
@@ -361,7 +368,9 @@ class Fusion(Learned):
             diversity=kw.get("diversity", 0.0),
         )
         # share the learned ranker's (bounded, proton-aware) fragment scorer
-        fz = FusionFeaturizer(self.learned, fcfg, fragment=self.learned.frag, analog=self.aidx)
+        fz = FusionFeaturizer(
+            self.learned, fcfg, fragment=self.learned.frag, analog=self.aidx, ffm=self.ffm
+        )
         self.fusion = FusionRanker.load(fz, fusion)
 
     def prepare(self, ctx: Context) -> None:

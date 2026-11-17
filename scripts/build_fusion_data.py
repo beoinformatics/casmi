@@ -45,6 +45,7 @@ def main() -> None:
     ap.add_argument("--frag-top-k", type=int, default=20)
     ap.add_argument("--fwd-model", default="", help="cleavage model dir (fwd_cos feature)")
     ap.add_argument("--proton-model", default="", help="casmi.models.proton dir (frag_charge)")
+    ap.add_argument("--cleave-model", default="", help="with --proton-model: ffm_* features")
     ap.add_argument("--fwd-max-heavy", type=int, default=45)
     ap.add_argument("--analog", default="", help="AnalogIndex dir (adds the an_* features)")
     ap.add_argument("--analog-exact", type=int, default=0, help="modified-cosine re-scored rows")
@@ -96,6 +97,8 @@ def main() -> None:
         args.out = str(Path(args.out).with_suffix(f".s{si}of{sn}.parquet"))
     if args.proton_model:
         fwd_kw["proton_model"] = args.proton_model
+    if args.cleave_model:
+        fwd_kw["cleave_model"] = args.cleave_model
     pred = Learned(model=args.model, library_extra=tuple(args.library_extra), **fwd_kw)
     aidx = None
     if args.analog:
@@ -107,7 +110,7 @@ def main() -> None:
     fcfg = FusionConfig(
         frag_top_k=args.frag_top_k, analog_exact_rows=args.analog_exact, generate=args.generate
     )
-    fz = FusionFeaturizer(pred.learned, fcfg, fragment=pred.learned.frag, analog=aidx)
+    fz = FusionFeaturizer(pred.learned, fcfg, fragment=pred.learned.frag, analog=aidx, ffm=pred.ffm)
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     out = Path(args.out)

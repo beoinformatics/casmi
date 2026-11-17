@@ -82,6 +82,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     generate = cfg.pop("generate", False)  # analog-derived candidates
     fwd_model = cfg.pop("fwd_model", "")
     proton_model = cfg.pop("proton_model", "")
+    cleave_model = cfg.pop("cleave_model", "")  # with proton_model: factorised forward (ffm_*)
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
@@ -129,6 +130,13 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
 
         proton = ProtonScorer(str(art / proton_model))
         print(f"proton model: {proton_model}", flush=True)
+    ffm = None
+    if proton is not None and cleave_model:
+        from casmi.models.ffm import FactorisedForward
+        from casmi.models.proton import CleavageProbScorer
+
+        ffm = FactorisedForward(proton, CleavageProbScorer(str(art / cleave_model)))
+        print(f"factorised forward model: {proton_model} x {cleave_model}", flush=True)
     if frag_weight > 0:
         from casmi.fragment import FragmentScorer
 
@@ -167,7 +175,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         from casmi.fragment import FragmentScorer
 
         frag = FragmentScorer(cache_size=256, proton=proton)
-    fz = FusionFeaturizer(learned, fcfg, fragment=frag, analog=aidx)
+    fz = FusionFeaturizer(learned, fcfg, fragment=frag, analog=aidx, ffm=ffm)
     ranker = FusionRanker.load(fz, str(art / fusion))
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
     return ranker
