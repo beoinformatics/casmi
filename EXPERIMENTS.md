@@ -1027,3 +1027,33 @@ Evaluation (Kaggle CPU, `casmi26-fam-eval`): learned ranker, prior 0.1 and 0.0, 
 nplib (300), c2 / c2e / c1, then `novelty_analysis.py` by similarity bin. Decision metric:
 documented nplib c2 on the < 0.70 bins (61 queries) and the whole documented set (163, now
 honest for these two models).
+
+**Results (Kaggle CPU `casmi26-family-eval`, 05:41; learned ranker, 300 nplib / 125 np_holdout):**
+
+| | np_holdout c1 / c2 / c2e | nplib c1 / c2 / c2e | nplib c2, prior 0 |
+|---|---|---|---|
+| gpu3 (random holdout; validation families in training) | 0.870 / 0.707 / 0.699 | 0.712 / 0.474 / 0.274 | 0.493 |
+| **gpu4_fam** (families within 0.70 of a validation answer excluded) | 0.855 / 0.672 / 0.664 | 0.659 / **0.367** / 0.220 | 0.367 |
+| gpu5_famneg (+ scaffold weighting, near-relative negatives) | 0.852 / 0.677 / 0.669 | 0.655 / 0.352 / 0.214 | 0.376 |
+
+Documented nplib c2 by max Tanimoto of the answer to the model's training structures
+(n = 21 / 40 / 56 / 46):
+
+| | < 0.55 | 0.55–0.70 | 0.70–0.85 | ≥ 0.85 | all 163 |
+|---|---|---|---|---|---|
+| gpu3 | 0.28 | 0.51 | 0.53 | 0.57 | 0.50 |
+| gpu4_fam | 0.26 | 0.45 | 0.45 | **0.37** | **0.40** |
+| gpu5_famneg | 0.26 | 0.46 | 0.41 | 0.38 | 0.39 |
+| gpu3 / gpu4_fam / gpu5_famneg, prior 0 | 0.24 / 0.27 / 0.24 | 0.33 / 0.28 / 0.30 | 0.47 / 0.39 / 0.37 | 0.52 / 0.31 / 0.31 | 0.42 / 0.33 / 0.32 |
+
+Reading: (1) **a fifth of the documented-nplib score was family recall** — removing the
+validation answers' relatives from training takes the ≥ 0.85 bin from 0.57 to 0.37 and the whole
+documented set from 0.50 to 0.40 (prior 0: 0.42 → 0.33); the novel bin is unchanged (0.28 →
+0.26), as it should be. The curve is now flat-ish (0.26–0.45): that is what the contrastive
+model really does on chemistry it has not seen relatives of. (2) **Scaffold-family weighting
+and look-alike negatives did not help** (0.39 vs 0.40; prior 0: 0.32 vs 0.33) at this training
+budget — the sampling was not the limit. (3) The honest model level (0.33 without prior, 0.40
+with) is still 2× the hidden-test no-hit estimate (≈ 0.17); the rest is the hidden set's
+novelty / documentation distribution and DB recall (46 % of NP-like library compounds are not in
+the 2.84M DB). Judge from now on: documented nplib c2 with the family holdout in training
+(gpu4_fam-style models) — 0.40 is the number to beat; np_holdout c2 stays prior-dominated.

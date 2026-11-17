@@ -5,6 +5,31 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 — no inference bug; a fifth of the validation score was family recall; the model's honest class-2 level is 0.40
+
+**Evidence:** parity run (pipeline on Kaggle vs evaluator on the same 425 queries): 0.844 / 0.601
+vs 0.844 / 0.600 — the code is right. Stand-in submission: 1.000. Novelty analysis: validation
+answers have a training relative at Tanimoto ≥ 0.70 in 74 % of cases (train among itself: 39 %);
+model MRR on documented nplib falls from 0.57 (near-duplicates) to 0.28 (novel). Family holdout
+in training (gpu4_fam, 4.4 % of structures excluded): documented nplib c2 0.50 → 0.40, the
+near-duplicate bin 0.57 → 0.37; scaffold weighting + look-alike negatives (gpu5_famneg): no gain.
+
+**Decision:** (1) every contrastive model from now on trains with `--exclude-val-sim 0.7`
+(family-level holdout, protein-style), and the judge is documented nplib c2 under that rule
+(0.40 to beat; the sampling tricks are dropped). (2) The validation → LB gap is data, not code:
+stop looking for bugs. (3) The remaining 2× gap (0.40 vs ≈ 0.17 on the hidden no-hit molecules)
+is the model's generalisation to novel scaffolds plus DB recall; the levers are the model's
+objective and pretraining (explicit substructure prediction head; DreaMS-style pretrained
+spectrum encoder, on the approved list), not sampling. The 2.84M DB's 46 % miss rate on NP-like
+library compounds needs a decision too (full DB lost 0.018 in 007 because the ranker could not
+cope with 30× more decoys).
+
+**What would change it:** a model whose novel-bin MRR (< 0.55, n = 21; SE ≈ 0.1) moves clearly
+above 0.3 while the family-holdout judge improves — that is the first thing expected to move the
+LB.
+
+---
+
 ## 2026-11-17 — 009 scored 0.237: the pool-trained fusion does not transfer; next recipe needs unseen answers
 
 **Evidence:** 009 (fusion_pool_mono + analogs + generation + v4 + external libraries) 0.237 vs
