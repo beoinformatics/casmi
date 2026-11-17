@@ -1057,3 +1057,15 @@ with) is still 2× the hidden-test no-hit estimate (≈ 0.17); the rest is the h
 novelty / documentation distribution and DB recall (46 % of NP-like library compounds are not in
 the 2.84M DB). Judge from now on: documented nplib c2 with the family holdout in training
 (gpu4_fam-style models) — 0.40 is the number to beat; np_holdout c2 stays prior-dominated.
+
+## 2026-11-17 · Idea 1 ceiling: a spectral network over the validation queries is mostly noise
+
+`scripts/network_ceiling.py` on the 1,000 nplib structures (one spectrum each, pairwise modified
+cosine with shift = mass difference, same ion mode, |Δ| ≤ 200 Da): 23,619 pairs ≥ 0.2. Queries
+whose best neighbour's answer is a structural relative (Tanimoto ≥ 0.6): 33 % at cos ≥ 0.3 but
+only **15 % of the documented queries** (12 % at cos ≥ 0.5, 5 % at 0.7); with a biotransformation
+or isomer mass shift 11 / 6 / 3 %. **73 % of the pairs with cos ≥ 0.5 connect unrelated
+structures** (Tanimoto < 0.3). On this bed, joint reasoning over the sample could touch ≤ 12 % of
+the documented queries through edges that are wrong 3 times out of 4 — a ceiling of a few
+hundredths at best. The hidden test may be richer in families, but it cannot be validated here;
+idea 1 is demoted behind ideas 2 and 3 and ICEBERG/GLACIER (meta/ideas_plan.md).

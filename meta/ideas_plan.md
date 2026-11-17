@@ -26,6 +26,11 @@ model's rank-1 share is low, so hedging has room).
 
 ## Idea 1 — the test set as one sample: joint reasoning across molecules (2–3 days)
 
+**Status 2026-11-17: demoted.** Ceiling measured (`scripts/network_ceiling.py`, EXPERIMENTS
+2026-11-17): on nplib only 12 % of documented queries have a spectral neighbour (cos ≥ 0.5) whose
+answer is a relative, and 73 % of such edges are false. Revisit only if a family-rich test bed
+appears.
+
 Natural-product samples contain biosynthetic families; a class-1 identification should anchor
 its class-2 relatives. Build a network over the molecules of a run: edges where two molecules'
 spectra are similar (modified cosine, our `AnalogIndex` code) *and* their neutral-mass difference
