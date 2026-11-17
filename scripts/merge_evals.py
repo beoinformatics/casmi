@@ -42,7 +42,7 @@ def main() -> None:
             ranks = [seqs[k % n][k // n] for k in range(total)]
             merged["ranks"][split][cond] = ranks
             fl = None
-            if cond in base.get("flags", {}).get(split, {}):
+            if cond in ("c1", "c1s", "c1x", "c2h") and cond in base.get("flags", {}).get(split, {}):
                 fseqs = [parts[i][1]["flags"][split][cond] for i in range(n)]
                 fl = [fseqs[k % n][k // n] for k in range(total)]
                 merged["flags"][split][cond] = fl
