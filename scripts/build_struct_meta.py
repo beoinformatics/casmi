@@ -32,6 +32,13 @@ def main() -> None:
     ap.add_argument("--library", default="artifacts/library")
     ap.add_argument("--split-dir", default="artifacts/splits")
     ap.add_argument("--out", default="artifacts/train/struct_meta.parquet")
+    ap.add_argument(
+        "--extra-holdout",
+        nargs="*",
+        default=[],
+        help="files with one metric IK14 per line treated like validation answers (e.g. the"
+        " fusion pool, artifacts/splits/pool_ik14.txt), so their families can be excluded too",
+    )
     args = ap.parse_args()
     t0 = time.time()
 
@@ -56,7 +63,10 @@ def main() -> None:
 
     val = pd.read_parquet(Path(args.split_dir) / "structures.parquet")
     lib = pd.read_parquet(Path(args.library) / "structures.parquet").drop_duplicates("ik14")
-    vsmi = lib[lib.ik14.isin(set(val.ik14))].smiles
+    hold = set(val.ik14)
+    for f in args.extra_holdout:
+        hold |= set(Path(f).read_text().split())
+    vsmi = lib[lib.ik14.isin(hold)].smiles
     best = np.zeros(len(struct))
     tfp_ok = [f for f in tfp if f is not None]
     for s in vsmi:

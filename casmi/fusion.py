@@ -35,6 +35,7 @@ from casmi.candidates.analog import AnalogIndex, vote_features
 from casmi.candidates.baseline import query_mass
 from casmi.candidates.generate import GenerateConfig, generate_candidates
 from casmi.candidates.learned import SPECTRAL_FLAGS, LearnedRanker, _ce_float
+from casmi.energy import energy_features, energy_levels
 from casmi.formula import FormulaScorer
 from casmi.fragment import FragmentScorer
 from casmi.models import featurize as F
@@ -84,6 +85,11 @@ FEATURES = [
     # forward (cleavage) model: cosine of the simulated spectrum, top-K by model score + hits,
     # [M+-H] spectra only, <= rerank_max_heavy heavy atoms; NaN where not scored or no model
     "fwd_cos",
+    # energy-resolved fragmentation (casmi.energy): first-appearance collision energy vs cleavage
+    # depth under the candidate, on the same top-K rows; NaN with < 2 energies (q_ce_n = 0)
+    "ce_order",
+    "ce_low_share",
+    "q_ce_n",
 ]
 ANALOG_FEATURES = [f for f in FEATURES if f.startswith(("an_", "q_an_"))]
 
@@ -269,6 +275,17 @@ class FusionFeaturizer:
                 fs[k][i] = r[k]
         feat["frag_share"], feat["frag_share_w"] = fs["share"], fs["share_w"]
         feat["frag_n_frac"], feat["frag_comp"] = fs["n_frac"], fs["comp"]
+
+        # ---- energy-resolved fragmentation on the same rows (casmi.energy)
+        ce_f = [_ce_float(v) for v in ces] if ces is not None else [-1.0] * len(spectra)
+        q_ce_n = energy_levels(adducts, ce_f)
+        ce_order, ce_low = np.full(n, np.nan), np.full(n, np.nan)
+        if q_ce_n >= 2:
+            for i in np.flatnonzero(sel):
+                r = energy_features(self.fragment, smiles[i], spectra, precursor_mz, adducts, ce_f)
+                ce_order[i], ce_low[i] = r["ce_order"], r["ce_low_share"]
+        feat["ce_order"], feat["ce_low_share"] = ce_order, ce_low
+        feat["q_ce_n"] = np.full(n, float(q_ce_n))
 
         # ---- forward model on the same rows (cleavage GNN; casmi.models.cleavage.ForwardScorer)
         fwd_cos = np.full(n, np.nan)
