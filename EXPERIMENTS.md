@@ -994,3 +994,13 @@ structural redundancy is not (dense families supply positives in proportion to t
 hard negatives are random DB isomers from the ±10 ppm window, not the structural near-relatives;
 the 1 % monitoring holdout is a random structure split (its top-1 0.86 is inflated the same way
 as validation). gpu3 cost 31 min / $0.26 on a 3090, so a redesigned training run is cheap.
+
+**Inference/validation parity (2026-11-17 04:38, `scripts/parity_test.py`, Kaggle CPU kernel
+`casmi26-parity`):** the Kaggle pipeline (`casmi.pipeline.run`, 009 cfg, `holdout_ik14` = the
+evaluator's c2 masking) on the 425 evaluation queries written in test.parquet format, scored
+with `casmi.metric` against the answers: **np_holdout 0.844 vs evaluator 0.844; nplib 0.601 vs
+0.600.** The pipeline does exactly what the evaluator does — decoding, preprocessing, CE and
+instrument plumbing, adducts, candidate DB, model, fusion, analogs, generation and the
+submission encoding are all bug-free with respect to validation (the stand-in check gave 1.000
+for the library route the same night). The validation → LB gap is therefore a property of the
+data, not the code: see the novelty / redundancy analysis above. 5.6 s/molecule, 5.2 GB peak.

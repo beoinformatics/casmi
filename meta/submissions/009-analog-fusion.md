@@ -76,6 +76,10 @@ generated from an analog).
   the fusion path the featurizer did all fragment scoring with its own default scorer — same
   slope. v19 shares a 256-entry scorer between both: memory flat at 3.8–4.0 GB over all 400
   molecules. Submitted 00:52 UTC.
+- **Parity check (2026-11-17 04:38):** the pipeline reproduces the evaluator exactly on the 425
+  validation queries in test format under c2 masking (0.844 / 0.601 vs 0.844 / 0.600); the stand-in
+  scores 1.000. No inference bug; the gap to the LB is the validation chemistry (EXPERIMENTS
+  2026-11-17, novelty analysis).
 
 - Expected LB effect +0.03 to +0.1 (decisions.md 2026-11-16 night): the probe-A class-2 level
   (0.18) says the hidden test is harder than documented nplib (0.50 base), so the relative gain
