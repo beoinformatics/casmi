@@ -175,3 +175,29 @@ class CleavageProbScorer:
         )
         out = self.model(fa.to(self.device), fb.to(self.device), ctx.to(self.device)).cpu().numpy()
         return 1 / (1 + np.exp(-out[:, 0])), np.expm1(np.maximum(out[:, 1], 0.0))
+
+
+class ProtonAdditiveModel(nn.Module):
+    """Additive variant: logit(A keeps the charge) = f(A, ctx) - f(B, ctx), with f a learned
+    per-fragment "gas-phase basicity". If it matches the pairwise model, charge retention is an
+    absolute per-fragment property (the kinetic method at scale) and f can be compared with
+    quantum-chemical proton affinities; if it falls short, the context terms matter."""
+
+    def __init__(self, cfg: ProtonConfig = ProtonConfig()):
+        super().__init__()
+        self.cfg = cfg
+        self.f = nn.Sequential(
+            nn.Linear(cfg.n_bits + N_CTX, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, cfg.hidden),
+            nn.ReLU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.hidden, 1),
+        )
+
+    def basicity(self, fp: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        return self.f(torch.cat([fp, ctx], dim=1)).squeeze(1)
+
+    def forward(self, fa: torch.Tensor, fb: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        return self.basicity(fa, ctx) - self.basicity(fb, ctx)

@@ -22,7 +22,13 @@ import torch
 from rdkit import Chem
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.models.proton import ProtonConfig, ProtonModel, context, frag_fingerprint
+from casmi.models.proton import (  # noqa: E402
+    ProtonAdditiveModel,
+    ProtonConfig,
+    ProtonModel,
+    context,
+    frag_fingerprint,
+)
 
 
 def fingerprints(smiles: pd.Series, cfg: ProtonConfig) -> np.ndarray:
@@ -57,6 +63,9 @@ def main() -> None:
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--max-rows", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--additive", action="store_true", help="logit = f(A) - f(B): per-fragment basicity scale"
+    )
     args = ap.parse_args()
     t0 = time.time()
     torch.manual_seed(args.seed)
@@ -85,7 +94,7 @@ def main() -> None:
         flush=True,
     )
 
-    model = ProtonModel(cfg).to(device)
+    model = (ProtonAdditiveModel(cfg) if args.additive else ProtonModel(cfg)).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     tr = np.flatnonzero(~hold)
     T = {
@@ -147,7 +156,13 @@ def main() -> None:
     torch.save(model.state_dict(), out / "model.pt")
     (out / "config.json").write_text(
         json.dumps(
-            {"model": cfg.to_dict(), "train": vars(args), "holdout": ev, "n_rows": len(df)},
+            {
+                "model": cfg.to_dict(),
+                "additive": args.additive,
+                "train": vars(args),
+                "holdout": ev,
+                "n_rows": len(df),
+            },
             indent=2,
         )
     )
