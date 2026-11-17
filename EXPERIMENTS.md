@@ -1069,3 +1069,14 @@ structures** (Tanimoto < 0.3). On this bed, joint reasoning over the sample coul
 the documented queries through edges that are wrong 3 times out of 4 — a ceiling of a few
 hundredths at best. The hidden test may be richer in families, but it cannot be validated here;
 idea 1 is demoted behind ideas 2 and 3 and ICEBERG/GLACIER (meta/ideas_plan.md).
+
+**Idea 3 applicability (2026-11-17):** molecules with ≥ 2 distinct collision energies — stand-in
+test 81 % (≥ 3: 35 %), np_holdout 58 %, np_tune 62 %, nplib 19 % (library spectra are mostly one
+energy per structure); ≥ 2 adducts: test 27 %, np_holdout 68 %, nplib 38 %. The energy features
+(`casmi/energy.py`) therefore matter for the test more than nplib can show; judge on np_holdout
+and the multi-energy nplib subset. Fusion rebuild for the honest judge: model gpu6_fam_pool
+(`struct_meta_pool.parquet`: 13,607 structures within 0.70 of a validation answer *or* a pool
+structure excluded), pool (800 × c2/c1) + np_tune features built on Kaggle CPU, fusions
+`fusion_fam_ce` / `fusion_fam_noce` (features with / without ce_*), evaluated on nplib /
+np_holdout c2 / c2e with gpu6 — the same run re-judges analog propagation and generation on the
+honest judge.

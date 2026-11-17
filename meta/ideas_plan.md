@@ -14,6 +14,9 @@ documented-nplib judge and its novel bins improve and np_holdout does not fall.
 
 ## Idea 2 first — diversity-aware slot allocation (1 day)
 
+**Status 2026-11-17:** implemented (`casmi/candidates/slots.py`, cfg `diversity` for both rankers);
+λ sweep {0.25, 0.5, 1, 2} with gpu4_fam running on Kaggle (`casmi26-div-eval`).
+
 MRR@25 pays for the first correct guess; our 25 slots are filled greedily by score, i.e. with
 isomers of the top hypothesis. When the model is uncertain, hedging across distinct scaffolds
 raises the expected reciprocal rank. Maximal marginal relevance: pick slot by slot
@@ -45,6 +48,13 @@ Gate: ≥ +0.03 on documented nplib c2 of the queries that have a network neighb
 the rest.
 
 ## Idea 3 — energy-resolved fragmentation as physics (2 days)
+
+**Status 2026-11-17:** features implemented (`casmi/energy.py`: `ce_order`, `ce_low_share`,
+`q_ce_n`, computed on the fusion's top-K rows). Applicability: ≥ 2 distinct collision energies
+for 81 % of stand-in test molecules, 58 % of np_holdout, 19 % of nplib (library spectra are
+single-energy), so the judge for this idea is np_holdout plus the 190 multi-energy nplib
+structures. Honest fusion rebuild in progress: gpu6_fam_pool (validation *and* pool families
+excluded), pool + np_tune features on Kaggle, fusions with / without the ce features.
 
 Each molecule has several spectra (collision energies, adducts). We average scores over them.
 The energy at which a fragment first appears says which bond breaks first; our `FragmentScorer`
