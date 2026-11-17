@@ -1,0 +1,66 @@
+# Three ideas of our own, then ICEBERG/GLACIER (plan, 2026-11-17)
+
+Status: **approved 2026-11-17** ("lets implement and test those 3 ideas, then after that start
+joining the club of Iceberg users"). Context: decisions.md 2026-11-17 — no inference bug (parity
+exact), a fifth of the validation score was family recall, the honest judge is **documented
+nplib c2 with the family holdout in training** (model `gpu4_fam`, 0.40 to beat; novel bin
+< 0.55 Tanimoto to training structures: 0.26, n = 21). The public 0.48 lineage = ICEBERG/GLACIER
+forward-model engines + analog propagation + PubChem prior + engine fusion; none of the three
+ideas below is in it as far as the public notebooks show.
+
+All evaluation on Kaggle CPU (`scripts/kaggle_jobs.py`), model `gpu4_fam`, 300 nplib / 125
+np_holdout queries, conditions c2 / c2e (+ c1 where slots matter). Nothing ships unless the
+documented-nplib judge and its novel bins improve and np_holdout does not fall.
+
+## Idea 2 first — diversity-aware slot allocation (1 day)
+
+MRR@25 pays for the first correct guess; our 25 slots are filled greedily by score, i.e. with
+isomers of the top hypothesis. When the model is uncertain, hedging across distinct scaffolds
+raises the expected reciprocal rank. Maximal marginal relevance: pick slot by slot
+`argmax score_z − λ · max Tanimoto(candidate, already selected)` (score standardised within the
+window; λ in SD units), fingerprints from the DB (generated rows: on the fly). Applies to both
+rankers' final selection (`casmi/candidates/slots.py`, cfg `diversity`). Sweep λ ∈ {0.1, 0.2,
+0.4, 0.8} on np_tune, judge on documented nplib c2 / c2e and np_holdout.
+Gate: ≥ +0.02 on the judge, no loss on np_holdout c2. Expected: small but real (the honest
+model's rank-1 share is low, so hedging has room).
+
+## Idea 1 — the test set as one sample: joint reasoning across molecules (2–3 days)
+
+Natural-product samples contain biosynthetic families; a class-1 identification should anchor
+its class-2 relatives. Build a network over the molecules of a run: edges where two molecules'
+spectra are similar (modified cosine, our `AnalogIndex` code) *and* their neutral-mass difference
+matches a biotransformation (`generate.TRANSFORMS`) or is zero (isomers). Propagate: a candidate
+gains when it is structurally consistent (Tanimoto, or exactly one transformation apart) with the
+top candidates / library hits of its neighbours; a few iterations of label propagation; the
+result is a fusion feature (`net_support`) or a re-ranking bonus.
+Validation bed: nplib_holdout — 34 % of its 1,000 answers have another nplib answer at Tanimoto
+≥ 0.70 (np examples: 19 %), so evaluate on all 1,000 nplib queries as one "sample" (and on the
+250 np examples). Unknown: how family-rich the hidden test is; the idea only pays if it is.
+Gate: ≥ +0.03 on documented nplib c2 of the queries that have a network neighbour; no loss on
+the rest.
+
+## Idea 3 — energy-resolved fragmentation as physics (2 days)
+
+Each molecule has several spectra (collision energies, adducts). We average scores over them.
+The energy at which a fragment first appears says which bond breaks first; our `FragmentScorer`
+gives per peak the cleavage depth and the bond type of the simplest explaining fragment. Feature
+per candidate: consistency between observed appearance order (low-CE peaks) and predicted
+lability (depth-1 cleavages of glycosidic / ester / amide bonds first), plus the share of low-CE
+intensity explained by depth-1 fragments. Fusion features (`ce_order`, `ce_low_share`), fusion
+retrained on gpu4_fam features with the family holdout (pool recipe or np_tune + nplib-700 —
+needs a decision; see decisions.md).
+Gate: ≥ +0.02 on the judge for molecules with ≥ 2 collision energies.
+
+## Then — ICEBERG / GLACIER (3 days; external models, approved to *evaluate*, ship on evidence)
+
+ms-pred (Coley group, MIT): predicted spectra for the top-k candidates per molecule, cosine to
+the observed spectra as a fusion feature next to `fwd_cos` (our cleavage v4). CPU inference is
+the constraint: top-30 candidates × 400 molecules must fit the 9 h; measure on Kaggle first.
+Gate: ≥ +0.03 on the judge.
+
+## Cost and time
+
+GPU: none for ideas 1–3 (CPU features + LightGBM); ICEBERG inference on Kaggle CPU or a short
+GPU pod (≈ $0.5). Calendar: idea 2 by 18 Nov, idea 1 by 21 Nov, idea 3 by 23 Nov,
+ICEBERG/GLACIER by 27 Nov; the 30 Nov milestone (LB median 0.435) stays the target but is not
+expected from ideas 1–3 alone.

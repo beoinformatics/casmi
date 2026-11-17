@@ -5,6 +5,25 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 — three ideas of our own first, then ICEBERG/GLACIER
+
+**Decision (user, 2026-11-17):** implement and test, in this order, (2) diversity-aware slot
+allocation, (1) joint reasoning across the molecules of a run (biosynthetic families), (3)
+energy-resolved fragmentation as physics; then integrate ICEBERG/GLACIER (ms-pred, MIT; external
+models — approved to evaluate). Plan and gates: `meta/ideas_plan.md`. Judge for everything:
+documented nplib c2 with the family holdout (model gpu4_fam; 0.40 to beat; novel bins reported).
+
+**Why:** honest stock-taking — every component built so far re-implements published ideas
+(CSI:FingerID/MIST, ICEBERG, the public analog/prior/fusion lineage) with less data; the three
+ideas are not in the public notebooks; they are CPU-only and cheap to test now that the judge
+exists. No more GPU for the contrastive model until a lever is shown to move novel-chemistry
+ranking.
+
+**What would change it:** an idea that fails its gate is dropped without a second attempt;
+ICEBERG/GLACIER move up if ideas 1–3 all fail.
+
+---
+
 ## 2026-11-17 — no inference bug; a fifth of the validation score was family recall; the model's honest class-2 level is 0.40
 
 **Evidence:** parity run (pipeline on Kaggle vs evaluator on the same 425 queries): 0.844 / 0.601
