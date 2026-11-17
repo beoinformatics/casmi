@@ -1129,3 +1129,11 @@ Both factors of the factorised forward model now exist (proton_v1: which side ke
 0.93; cleave_v1: whether and how strongly a cleavage shows at this energy, AUC 0.90). Next: their
 product as a depth-1 forward spectrum per candidate (`casmi/models/ffm.py`, feature `ffm_cos`),
 judged on the candidate bench next to v4's `fwd_cos`.
+
+**Proton gate (2026-11-17 10:01, Kaggle `casmi26-proton-gate`):** learned ranker gpu6 + prior
+0.1 + v4 rerank (fwd 0.15, frag 0.1), 425 queries, c2 / c2e, with vs without the proton model
+weighting the fragment explainer: documented nplib c2 **0.436 vs 0.438**, novel bin 0.270 vs 0.290
+(n = 21), np_holdout 0.685 both — no measurable effect at this weight; the charge rule is right
+(0.93) but, folded into frag_share_w at weight 0.1, not decisive. Side result: the v4 + fragment
+rerank itself adds +0.034 on documented nplib (0.402 → 0.436) for the honest model. Decisive test
+pending on the candidate bench (frag_charge, ffm_cos / ffm_share as separate features).
