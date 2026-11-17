@@ -61,6 +61,7 @@ class FactorisedForward:
         self.proton, self.cleave, self.ppm, self.min_da = proton, cleave, ppm, min_da
         self._pairs = lru_cache(maxsize=cache)(fragment_pairs)
         self._pred = lru_cache(maxsize=cache)(self._predict_uncached)
+        self._pred2 = lru_cache(maxsize=cache)(self._predict2_uncached)
 
     def _predict_uncached(self, smiles: str, mode: str, ce: float):
         """(masses, intensities) of the predicted depth-1 ions (neutral fragment masses; the
@@ -74,13 +75,46 @@ class FactorisedForward:
         p_obs, inten = self.cleave.predict(frags, mode, orders, ces)
         p_a = self.proton.prob(frags, mode, orders, ces)
         masses = np.array([[ma, mb] for _, _, _, ma, mb, _, _, _ in pairs]).ravel()
-        weight = (p_obs * inten)[:, None] * np.column_stack([p_a, 1.0 - p_a])
+        # intensities on the 0..1 relative scale (the model predicts log1p(100 * I))
+        weight = (p_obs * inten / 100.0)[:, None] * np.column_stack([p_a, 1.0 - p_a])
         return masses, weight.ravel()
 
-    def predict(self, smiles: str, mode: str, ce: float = -1.0):
-        return self._pred(smiles, mode, float(round(ce if ce is not None else -1.0)))
+    def predict(self, smiles: str, mode: str, ce: float = -1.0, depth: int = 1):
+        ce = float(round(ce if ce is not None else -1.0))
+        if depth <= 1:
+            return self._pred(smiles, mode, ce)
+        return self._pred2(smiles, mode, ce)
 
-    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None) -> float:
+    def _predict2_uncached(self, smiles: str, mode: str, ce: float, top: int = 8, decay=0.5):
+        """Depth 2: the charged half of each strong depth-1 cleavage fragments again with the same
+        two factors; secondary ions get weight = parent weight * decay * P(obs) * I * P(side)."""
+        pairs = self._pairs(smiles)
+        m1, w1 = self._pred(smiles, mode, ce)
+        if not pairs or len(m1) == 0:
+            return m1, w1
+        halves = [h for _, _, _, _, _, fa, fb, _ in pairs for h in (fa, fb)]  # aligned with w1
+        order = np.argsort(-w1)[:top]
+        masses, weights = [m1], [w1]
+        for i in order:
+            if w1[i] <= 0:
+                continue
+            sub_pairs = self._pairs(halves[i])
+            if not sub_pairs:
+                continue
+            frags = [(fa, fb) for _, _, _, _, _, fa, fb, _ in sub_pairs]
+            orders = [o for *_, o in sub_pairs]
+            ces = [ce] * len(sub_pairs)
+            p_obs, inten = self.cleave.predict(frags, mode, orders, ces)
+            p_a = self.proton.prob(frags, mode, orders, ces)
+            m2 = np.array([[ma, mb] for _, _, _, ma, mb, _, _, _ in sub_pairs]).ravel()
+            w2 = (w1[i] * decay * p_obs * inten / 100.0)[:, None] * np.column_stack(
+                [p_a, 1.0 - p_a]
+            )
+            masses.append(m2)
+            weights.append(w2.ravel())
+        return np.concatenate(masses), np.concatenate(weights)
+
+    def score(self, smiles: str, spectra, precursor_mz, adducts, ces=None, depth: int = 1) -> float:
         """Mean over spectra of cos(sqrt predicted, sqrt observed) over distinct predicted masses,
         each matched to the best observed peak within tolerance over H shifts -2..+2; nan if the
         candidate has no bridge cleavage."""
@@ -91,7 +125,7 @@ class FactorisedForward:
                 pos = chem.parse_adduct(add).charge > 0
             except ValueError:
                 pos = True
-            masses, w = self.predict(smiles, "positive" if pos else "negative", ce)
+            masses, w = self.predict(smiles, "positive" if pos else "negative", ce, depth)
             if len(masses) == 0 or w.sum() <= 0:
                 continue
             # merge predictions per distinct mass (10 mDa bins)
@@ -122,7 +156,14 @@ class FactorisedForward:
         return float(np.mean(vals)) if vals else float("nan")
 
     def score_share(
-        self, smiles: str, spectra, precursor_mz, adducts, ces=None, min_rel: float = 0.02
+        self,
+        smiles: str,
+        spectra,
+        precursor_mz,
+        adducts,
+        ces=None,
+        min_rel: float = 0.02,
+        depth: int = 1,
     ) -> float:
         """Share of observed intensity (below the precursor) explained by predicted depth-1 ions
         whose predicted weight is >= min_rel of the strongest prediction; mean over spectra."""
@@ -133,7 +174,7 @@ class FactorisedForward:
                 pos = chem.parse_adduct(add).charge > 0
             except ValueError:
                 pos = True
-            masses, w = self.predict(smiles, "positive" if pos else "negative", ce)
+            masses, w = self.predict(smiles, "positive" if pos else "negative", ce, depth)
             mz, it = np.asarray(mz, float), np.asarray(it, float)
             keep = mz < pmz - 0.5
             mz, it = mz[keep], it[keep]
