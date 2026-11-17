@@ -223,7 +223,10 @@ def main() -> None:
             r = run(["kaggle", "datasets", "create", "-p", str(ds), "--dir-mode", "zip"])
         print(r.stdout.strip()[-200:])
         for _ in range(90):  # wait until the new version is the one kernels will attach
-            s = run(["kaggle", "datasets", "files", f"{args.user}/casmi26-eval"], check=False)
+            s = run(
+                ["kaggle", "datasets", "files", f"{args.user}/casmi26-eval", "--page-size", "500"],
+                check=False,
+            )
             if stamp in s.stdout:
                 print(f"dataset version with {stamp} is live", flush=True)
                 break
