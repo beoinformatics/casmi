@@ -1137,3 +1137,13 @@ weighting the fragment explainer: documented nplib c2 **0.436 vs 0.438**, novel 
 (0.93) but, folded into frag_share_w at weight 0.1, not decisive. Side result: the v4 + fragment
 rerank itself adds +0.034 on documented nplib (0.402 → 0.436) for the honest model. Decisive test
 pending on the candidate bench (frag_charge, ffm_cos / ffm_share as separate features).
+
+**Additive proton model = a learned basicity scale (2026-11-17 10:38):** logit = f(A) − f(B) with
+one per-fragment network f (`ProtonAdditiveModel`, `train_proton.py --additive`, same labels and
+scaffold-family holdout): **0.923** vs 0.927 for the full pairwise model. Charge retention is an
+absolute per-fragment property to within the noise — the kinetic method at the scale of 1.4M
+competitive dissociations. Consequence: basicity is computed once per fragment and any pathway
+(depth 2, sequential) is decided by comparing numbers; P(A) = sigmoid(f(A) − f(B)) is the
+two-state Boltzmann split with a learned temperature (CE enters f). Model:
+`artifacts/models/proton_additive`. Next: compare f with xTB proton affinities on a sample; make
+bond lability additive too; depth-2 simulator.
