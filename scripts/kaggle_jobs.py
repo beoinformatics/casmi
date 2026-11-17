@@ -158,10 +158,10 @@ def main() -> None:
                 link_or_copy(art / f, ds / f)
         for f in (root / "scripts").glob("*.py"):
             link_or_copy(f, ds / "scripts" / f.name)
-        for d in args.analog + args.dirs:
-            for f in (art / d).iterdir():
+        for d in args.analog + args.dirs:  # whole trees (binaries such as artifacts/xtb included)
+            for f in (art / d).rglob("*"):
                 if f.is_file():
-                    link_or_copy(f, ds / Path(d).name / f.name)
+                    link_or_copy(f, ds / Path(d).name / f.relative_to(art / d))
         for m in args.models:
             for f in (art / "models" / m).iterdir():
                 if f.is_file():
