@@ -18,10 +18,14 @@ documented-nplib judge and its novel bins improve and np_holdout does not fall.
 
 ## Idea 2 first — diversity-aware slot allocation (1 day)
 
-**Status 2026-11-17: dropped.** λ sweep {0.25, 0.5, 1, 2} with gpu4_fam: monotone loss (documented
-nplib c2 0.402 → 0.401 / 0.398 / 0.394 / 0.380; novel bin 0.26 → 0.24). The answer is not hidden
-behind isomers of the top hypothesis. Code kept (`casmi/candidates/slots.py`, cfg `diversity`),
-default 0.
+**Status 2026-11-17: parked (one variant tested).** Similarity-penalty MMR, λ sweep {0.25, 0.5,
+1, 2} with gpu4_fam: monotone loss (documented nplib c2 0.402 → 0.401 / 0.398 / 0.394 / 0.380;
+novel bin 0.26 → 0.24): when the answer is not first it is usually a near relative of the top
+guess, so similarity to the leader is evidence, not redundancy. Untested variants of the idea:
+interleaving *sources* (library hit / model / analog vote / generated) by calibrated confidence
+(AGENTS.md Phase 5 slot allocation), hedging only when the top-score gap is small. The rank data
+(24 % rank 1, 63 % top 5) say the order of the first five slots is where the value is. Code kept
+(`casmi/candidates/slots.py`, cfg `diversity`), default 0.
 
 MRR@25 pays for the first correct guess; our 25 slots are filled greedily by score, i.e. with
 isomers of the top hypothesis. When the model is uncertain, hedging across distinct scaffolds
@@ -35,10 +39,12 @@ model's rank-1 share is low, so hedging has room).
 
 ## Idea 1 — the test set as one sample: joint reasoning across molecules (2–3 days)
 
-**Status 2026-11-17: demoted.** Ceiling measured (`scripts/network_ceiling.py`, EXPERIMENTS
-2026-11-17): on nplib only 12 % of documented queries have a spectral neighbour (cos ≥ 0.5) whose
-answer is a relative, and 73 % of such edges are false. Revisit only if a family-rich test bed
-appears.
+**Status 2026-11-17: parked, conditional.** Ceiling measured on nplib (`scripts/network_ceiling.py`):
+only 12 % of documented queries have a spectral neighbour (cos ≥ 0.5) whose answer is a relative,
+73 % of such edges are false — but nplib was never one sample, so the premise (biosynthetic
+families in the hidden test) is untested, not refuted. Reopens if the competition's description of
+the test's origin (extracts vs purchased standards) supports family richness; edge and mass-shift
+code exists.
 
 Natural-product samples contain biosynthetic families; a class-1 identification should anchor
 its class-2 relatives. Build a network over the molecules of a run: edges where two molecules'
