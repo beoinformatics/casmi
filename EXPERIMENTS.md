@@ -1222,3 +1222,11 @@ the energy transport while admitting the charge-direction effect. Models:
 to the cosine and nothing to the explained share at this fixed decay; secondary ions come out
 ≈ 10× weaker than primaries, which is probably too weak at ≥ 40 eV — the decay should depend on
 the energy (the parametric lability work). Kept as an option (depth 1 stays the default: faster).
+
+**Coupled lability model (2026-11-17, two Kaggle CPU runs):** barrier = e(A) + e(B) + c(basicity
+difference, sum) with the additive proton model frozen. Both runs failed to train the
+observed/not head (AUC 0.66 then 0.74, BCE ≈ log 2) while the intensity head trained normally;
+bounding the coupling inputs and initialising the temperature factor near 1 did not fix it. Not a
+chemistry result — an optimisation problem in the shared (μ − E0) term; parked (the free
+`cleave_v1`, AUC 0.90, stays the production cleavage factor). Revisit with separate scales for the
+two heads or by fitting the coupling as a residual on top of the frozen free model.
