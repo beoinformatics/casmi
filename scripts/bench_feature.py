@@ -179,7 +179,9 @@ def main() -> None:
         if k % 50 == 0:
             print(f"  {k}/{len(qids)} queries ({(time.time() - t0) / k:.1f} s/query)", flush=True)
     flush()
-    df = pd.read_parquet(parts_dir)
+    df = pd.concat(
+        [pd.read_parquet(f) for f in sorted(parts_dir.glob("part-*.parquet"))], ignore_index=True
+    )
     df.to_parquet(out, index=False)
 
     doc = ans.documented.to_dict() if "documented" in ans else {}
