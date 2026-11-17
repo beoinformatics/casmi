@@ -49,6 +49,8 @@ class LearnedConfig:
     # rerank_adducts and the candidate has <= rerank_max_heavy heavy atoms (0 = no limit)
     rerank_max_heavy: int = 0
     rerank_adducts: tuple[str, ...] = ()
+    # diversity-aware slot allocation of the DB window (casmi.candidates.slots; 0 = plain order)
+    diversity: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -260,7 +262,13 @@ class LearnedRanker:
                 info["n_window"] = len(win)
                 info["top_score"] = float(sc[0])
                 info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
-                for smi in win.smiles:
+                smiles = win.smiles.to_numpy()
+                if cfg.diversity > 0:
+                    from casmi.candidates.slots import diversify
+
+                    fps = np.asarray(self.fp[win.index.to_numpy()])
+                    smiles = smiles[diversify(sc, fps, cfg.diversity, cfg.n_out - len(out))]
+                for smi in smiles:
                     if len(out) >= cfg.n_out:
                         break
                     add(smi)

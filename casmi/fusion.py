@@ -102,6 +102,7 @@ class FusionConfig:
     analog_w_inst: float = 0.0  # AnalogConfig.w_inst (instrument-family comparability)
     analog_ce_tau: float = 0.0  # AnalogConfig.ce_tau (collision-energy comparability)
     generate: bool = False  # analog-derived candidates (casmi.candidates.generate) join the window
+    diversity: float = 0.0  # diversity-aware slot allocation (casmi.candidates.slots)
     # documentation prior added to the booster's score at ranking time (the 003 rule:
     # in_coconut + log1p(n_pmid) / 5), so a fusion trained without documentation features can
     # still be combined with it, with a weight tuned separately
@@ -362,6 +363,17 @@ class FusionRanker:
         if self.fz.cfg.prior_weight:
             score = with_prior(score, cand, self.fz.cfg.prior_weight)
         order = np.argsort(-score, kind="stable")
+        if self.fz.cfg.diversity > 0:  # hedge the slots across distinct structures
+            from casmi.candidates.slots import diversify
+
+            idx = cand.index.to_numpy()
+            fps = np.zeros((len(cand), self.fz.learned.fp.shape[1]), np.uint8)
+            fps[idx >= 0] = np.asarray(self.fz.learned.fp[idx[idx >= 0]])
+            for j in np.flatnonzero(idx < 0):  # generated candidates: fingerprint on the fly
+                f = F.fingerprint(cand.smiles.iat[j])
+                if f is not None:
+                    fps[j] = f
+            order = diversify(score, fps, self.fz.cfg.diversity, self.fz.cfg.n_out)
         out, seen = [], set()
         for i in order:
             k = chem.inchikey14(cand.smiles.iat[i])

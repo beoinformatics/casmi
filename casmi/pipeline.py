@@ -86,7 +86,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
     rerank_adducts = tuple(cfg.pop("rerank_adducts", ()))
     # documentation-prior weights and the per-spectrum aggregation rule (LearnedConfig fields)
-    lkeys = ("w_coconut", "w_pmid", "w_spectral", "w_np", "w_sid", "w_syn", "agg")
+    lkeys = ("w_coconut", "w_pmid", "w_spectral", "w_np", "w_sid", "w_syn", "agg", "diversity")
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
@@ -139,6 +139,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         prior_weight=fusion_prior,
         analog_exact_rows=analog_exact,
         generate=generate,
+        diversity=lextra.get("diversity", 0.0),
     )
     aidx = None
     if analog:

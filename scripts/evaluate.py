@@ -320,6 +320,7 @@ class Fusion(Learned):
             prior_weight=fusion_prior,
             analog_exact_rows=analog_exact,
             generate=generate,
+            diversity=kw.get("diversity", 0.0),
         )
         fz = FusionFeaturizer(self.learned, fcfg, analog=self.aidx)
         self.fusion = FusionRanker.load(fz, fusion)

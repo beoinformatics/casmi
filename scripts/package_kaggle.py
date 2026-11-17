@@ -208,20 +208,26 @@ def main() -> None:
         )
     )
     if args.push_code:
+        # per-version stamp: `datasets status` says "ready" for the previous version while the
+        # new one processes (009 v15 ran stale inputs); wait until the file list shows the stamp
+        stamp = f"stamp-{int(time.time())}.txt"
+        (cd / "code" / stamp).write_text(stamp)
         subprocess.run(
             ["kaggle", "datasets", "version", "-p", str(cd), "--dir-mode", "zip", "-m", "code"],
             check=True,
         )
-        for _ in range(60):
+        for _ in range(90):
             r = subprocess.run(
-                ["kaggle", "datasets", "status", f"{args.user}/casmi26-code"],
+                ["kaggle", "datasets", "files", f"{args.user}/casmi26-code", "--page-size", "500"],
                 capture_output=True,
                 text=True,
             )
-            if r.stdout.strip().startswith("ready"):
+            if stamp in r.stdout:
                 break
             time.sleep(20)
-        print("code dataset:", r.stdout.strip()[:60], flush=True)
+        else:
+            raise SystemExit("casmi26-code: new version not visible after 30 min")
+        print(f"code dataset: version with {stamp} is live", flush=True)
     # models dataset (optional, small): models/<name>/{model.pt, config.json} (+ fusion)
     sources = [f"{args.user}/{args.dataset}", f"{args.user}/casmi26-code", RDKIT_WHEEL_DS]
     if args.models_dataset:
