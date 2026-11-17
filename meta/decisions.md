@@ -5,6 +5,24 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 (late) — no fork of public notebooks for submission; own MIT pipeline, judged on the LB
+
+**Evidence:** 006–010 moved validation by 0.1–0.4 and the public LB by < 0.02 (0.237–0.247);
+probe A: 0.09 from library hits, ≈ 0.18 on no-hit molecules vs ≈ 0.4 for the public stack.
+
+**Decision (user):** prize eligibility matters, and the project is above all a portfolio piece
+for job applications. Final submissions stay our own MIT-releasable pipeline; public notebooks
+are a source of ideas rebuilt from primary sources, never forked for submission. A fork may be
+run only as a private diagnostic (swap our components in to find the weak one), never selected
+as final. Structural changes are now tested directly on the LB (2–3 slots/day, expected effect
+≥ 0.05), with np_holdout c2 ≥ 0.80 as the only pipeline-sanity guard; 011 (two-tier) is the
+first. The Phase 7 write-up is a deliverable in its own right.
+
+**What would change it:** if 011 and the PubChem-channel probes all stay below ~0.30, run the
+public 0.488 stack once as a diagnostic baseline (component swaps), not as a submission.
+
+---
+
 ## 2026-11-17 (evening) — 010 scored 0.247: the honest judge does not track the LB either; next lever is coverage
 
 **Evidence:** 010 (gpu6_fam_pool + fusion_v2 + physics) 0.247 on the public LB, equal to 008 and
