@@ -950,3 +950,34 @@ libraries for most of them (54 % have a Tanimoto ≥ 0.5 neighbour), which the h
 documented-but-unmeasured compounds need not have. What the point does not tell: whether the
 class-3 route (generated candidates) or the analog features helped or hurt on their own; a
 probe (009 with generation off, or analog features zeroed) would need another LB slot each.
+
+## 2026-11-17 · Is the ranker a memoriser? MRR vs similarity of the answer to training chemistry
+
+`scripts/novelty_analysis.py`: for the 300 nplib / 125 np_holdout evaluation queries, the max
+Tanimoto (Morgan2/2048) of the answer to any split-0 training structure, and documented-only c2
+MRR per bin (documented = PubChem literature or COCONUT; the undocumented answers are in the DB
+only through train, so their c2 numbers are not test-like). **Validation chemistry is familiar:**
+221/300 nplib answers (102/163 documented) and 90/125 np_holdout answers have a training
+structure with Tanimoto ≥ 0.70.
+
+| documented nplib c2, n = 21 / 40 / 56 / 46 | < 0.55 | 0.55–0.70 | 0.70–0.85 | ≥ 0.85 | all |
+|---|---|---|---|---|---|
+| learned gpu3 + prior 0.1 (003-style) | 0.28 | 0.51 | 0.53 | 0.58 | 0.50 |
+| learned + v4 rerank | 0.30 | 0.57 | 0.53 | 0.60 | 0.53 |
+| combined (analog vote + prior, no model) | 0.36 | 0.35 | 0.41 | 0.46 | 0.40 |
+| fusion_an_doc (np_tune + e180) | 0.33 | 0.50 | 0.57 | 0.58 | 0.52 |
+| **fusion_pool_mono (009)** | 0.35 | 0.60 | 0.64 | 0.76 | 0.63 |
+
+Every model-based ranker scores novel answers (no training relative above 0.55) at 0.28–0.35
+and near-duplicates of training structures at 0.58–0.76; the 009 fusion's +0.13 over the learned
+ranker is +0.07 on novel answers and +0.18 on near-duplicates. The hidden test's no-hit molecules
+earn ≈ 0.17 (EXPERIMENTS 2026-11-16, probe A) — the level of our novel bin, not of the familiar
+bins that make up 87 % of the documented validation set. Reading: the contrastive model (and the
+fusion trained on its scores) recognises chemistry it has seen relatives of; on new scaffolds it
+is little better than the analog vote. The analog vote itself is flat across bins (it does not
+use the model). Consequence for judging: report documented nplib c2 **on the < 0.70 bins**
+(61 queries, SE ≈ 0.06) as the test-like subset; the ≥ 0.85 bin is where validation gains come
+from and where the LB does not follow. Stand-in check the same night: the v19 submission scores
+1.000 on the 364 stand-in molecules with a recoverable truth, so decoding/encoding and the
+library route are correct; the inference/validation parity run (scripts/parity_test.py) is the
+remaining bug check for the class-2 route.
