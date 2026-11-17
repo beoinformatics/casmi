@@ -121,7 +121,10 @@ there (400 × 10 structures per run; ≈ 25 core-seconds per candidate inside Ka
    frag_* and ce_* features and the biotransformation mass rules. Validation: held-out structures
    (family holdout), agreement of predicted and observed side; QM proton affinities on a subset.
    Cost: hours of CPU for labels, < 1 h GPU.
-2. **xTB experiment** (CPU only, tens of core-hours): top-10 candidates of the honest ranker for
+2. **xTB experiment** (CPU only, tens of core-hours). *Started 2026-11-17 13:10:* `scripts/xtb_pa.py`
+   (GFN2-xTB via tblite + ASE on Kaggle CPU with internet) computes proton affinities of the 1,500
+   most frequent cleavage fragments (33 % of label sides) for comparison with the learned basicity
+   scale f (proton_additive); then QM labels for out-of-library fragments. Original plan: top-10 candidates of the honest ranker for
    the 300 nplib queries; GFN2-xTB proton affinities and cleavage (reaction) energies for the
    depth-1 fragments; replace the depth weights in the fragment / energy features by them; does
    the correct isomer move up? If yes → a learned surrogate for the energies (QM labels on our
