@@ -242,10 +242,14 @@ class Learned(Baseline):
         db: str = "artifacts/db/candidates.parquet",
         library: str = "artifacts/library",
         library_extra=(),
+        dump_candidates: str = "",
         **cfg,
     ):
-        """``fp`` defaults to the fingerprints next to ``db`` (chunked store or .npy)."""
+        """``fp`` defaults to the fingerprints next to ``db`` (chunked store or .npy).
+        ``dump_candidates``: parquet path; the ranked DB window (top 30) of every query and
+        condition is recorded there (scripts/bench_feature.py)."""
         super().__init__(db=db, library=library, library_extra=library_extra)
+        self.dump_path, self.dump_rows, self._cond = dump_candidates, [], ""
         from casmi.candidates.fpstore import fp_path, load_fp
         from casmi.candidates.learned import (
             LearnedConfig,
@@ -277,11 +281,17 @@ class Learned(Baseline):
         if len(fps) != len(self.ranker.db):
             raise ValueError(f"{len(fps):,} fingerprints vs {len(self.ranker.db):,} DB rows")
         self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
+        if dump_candidates:
+            self.learned.dump_top = 30
         self.ce, self.inst = ce_instrument_columns(train)
+
+    def prepare(self, ctx: Context) -> None:
+        super().prepare(ctx)
+        self._cond = ctx.condition
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]
-        out, _ = self.learned.rank(
+        out, info = self.learned.rank(
             q.precursor_mz,
             q.adducts,
             spectra,
@@ -289,7 +299,30 @@ class Learned(Baseline):
             self.ce[q.rows],
             self.inst[q.rows],
         )
+        if self.dump_path and "top" in info:
+            answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
+            for r, (smi, sc, ik) in enumerate(info["top"], 1):
+                self.dump_rows.append(
+                    (q.qid, q.split, self._cond, r, smi, sc, ik, ik in answer, len(q.rows))
+                )
         return out
+
+    def write_dump(self) -> None:
+        if self.dump_path and self.dump_rows:
+            cols = [
+                "qid",
+                "split",
+                "condition",
+                "rank",
+                "smiles",
+                "score",
+                "ik14",
+                "is_answer",
+                "n_spectra",
+            ]
+            Path(self.dump_path).parent.mkdir(parents=True, exist_ok=True)
+            pd.DataFrame(self.dump_rows, columns=cols).to_parquet(self.dump_path, index=False)
+            print(f"candidate dump: {len(self.dump_rows):,} rows -> {self.dump_path}", flush=True)
 
 
 class Fusion(Learned):
@@ -575,8 +608,9 @@ def main() -> None:
     print(f"{len(queries)} queries; loaded in {time.time() - t0:.0f}s", flush=True)
 
     kw = json.loads(args.cfg) if args.cfg else {}
+    predictor = PREDICTORS[args.predictor](**kw)
     res = evaluate(
-        PREDICTORS[args.predictor](**kw),
+        predictor,
         queries,
         rows,
         assign,
@@ -584,6 +618,8 @@ def main() -> None:
         args.workers,
         max_rank=args.max_rank,
     )
+    if hasattr(predictor, "write_dump"):
+        predictor.write_dump()
     table = summarise(res)
     pd.set_option("display.width", 200)
     print(table.to_string(index=False, float_format=lambda x: f"{x:.4f}"))

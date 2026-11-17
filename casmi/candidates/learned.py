@@ -147,6 +147,7 @@ class LearnedRanker:
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
+        self.dump_top = 0  # > 0: rank() puts the top rows (smiles, score, ik14) into info['top']
 
     def rerank(self, win: pd.DataFrame, spectra, precursor_mz, adducts, ces) -> pd.DataFrame:
         """Add forward-model / fragmenter evidence to the top-K rows of ``win`` (by score)."""
@@ -263,6 +264,11 @@ class LearnedRanker:
                 info["top_score"] = float(sc[0])
                 info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
                 smiles = win.smiles.to_numpy()
+                if self.dump_top:
+                    top = win.head(self.dump_top)
+                    info["top"] = list(
+                        zip(top.smiles, top.score.astype(float), top.ik14, strict=True)
+                    )
                 if cfg.diversity > 0:
                     from casmi.candidates.slots import diversify
 
