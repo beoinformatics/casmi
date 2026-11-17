@@ -1097,3 +1097,20 @@ ranker gpu4_fam + prior 0.1, Kaggle CPU (`casmi26-div-eval`):
 Monotone loss with λ on every split and bin: the answer, when not first, is not hiding behind a
 cluster of isomers of the top hypothesis; the score order among similar structures carries
 information that the penalty throws away. Idea dropped (cfg `diversity` stays 0; code kept).
+
+## 2026-11-17 · Track 4 step 1: the "who keeps the charge" model learns what the rules cannot
+
+Labels (`scripts/build_proton_labels.py`, Kaggle CPU, 11 min): 400,000 family-honest training
+spectra (structures within 0.70 of a validation / pool answer excluded) → **1,423,775 labelled
+depth-1 cleavages** from 376,426 spectra (82 % positive mode); 77 % with exactly one side
+observed, 23 % both. Rule baselines on the decisive rows: heavier side keeps the charge 0.49,
+nitrogen side 0.42 (positive) / 0.53 (negative), basic-amine side 0.38 — the textbook rules are
+coin flips on drug-like CID data (aryl / benzylic cations are common).
+Model (`casmi/models/proton.py`, antisymmetric pairwise MLP over Morgan-1024 fingerprints of the
+two fragments + mode / bond order / log CE; `scripts/train_proton.py`, 6 epochs, 10 min CPU),
+holdout = whole Murcko scaffold families of the parent molecules (106,625 decisive rows):
+**accuracy 0.93** (0.54 untrained, 0.91 after one epoch). The charge side is predictable from
+local fragment chemistry across scaffolds. Model: `artifacts/models/proton_v1`.
+Next: weight the fragment explainer's peak assignments by P(side keeps charge) (depth-1 cuts),
+new feature `frag_charge`; first gate on the learned ranker's rerank (frag_weight 0.1) with and
+without the model, then the fusion.
