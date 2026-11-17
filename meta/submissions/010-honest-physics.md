@@ -1,12 +1,12 @@
 # 010 · honest fusion with the physics features (charge, proton-weighted share, factorised forward)
 
 - **Date:** 2026-11-17
-- **Status:** pending
+- **Status:** scored
 - **Git commit:** see git log at submission time (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` v4 (unchanged), `casmi26-code` (versioned at submission),
   `casmi26-models` v4 (gpu6_fam_pool, cleavage_v4, proton_v1, cleave_v1, fusion_v2),
   `casmi26-libext` v2 (unchanged: external libraries + `analog_ext`)
-- **Kaggle notebook:** `bindewald/casmi26-inference`, version (filled by the chain)
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version 20 (pushed by the chain 14:59 CET; the chain died with the devcontainer's network, so the user submitted v20 by hand)
 - **Config:** `{"ranker": "fusion", "model": "models/gpu6_fam_pool", "prior_weight": 0.1,
   "fwd_model": "models/cleavage_v4", "fwd_weight": 0.15, "frag_weight": 0.1, "rerank_top_k": 30,
   "rerank_max_heavy": 45, "rerank_adducts": ["[M+H]+", "[M-H]-"],
@@ -42,9 +42,9 @@ fusion; shipped because the bench showed them robust and they cost little.
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** –
-- **Notebook runtime:** –
+- **Public LB:** 0.247 (ties 008, the best so far)
+- **Rank:** – (not recorded)
+- **Notebook runtime:** – (not recorded; run completed)
 - **Submission message:** "010 = honest fusion (gpu6, family holdout) + physics features (charge
   model, factorised forward model) + v4 + analogs + external libraries"
 
@@ -52,3 +52,6 @@ fusion; shipped because the bench showed them robust and they cost little.
 
 - First submission chosen on the honest judge; it is also the first check of that judge against
   the leaderboard. 009 (chosen on the leaky judge) lost 0.010 against 008's 0.247.
+- **Result (2026-11-17):** 0.247, equal to 008 and +0.010 over 009, against +0.116 on the honest
+  judge. Inside the ≤ 0.25 band the decision entry named: the honest judge does not track the
+  hidden test either, so the gap is DB recall / the documentation profile, not ranking.

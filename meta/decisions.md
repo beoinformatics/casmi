@@ -5,6 +5,23 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-17 (evening) — 010 scored 0.247: the honest judge does not track the LB either; next lever is coverage
+
+**Evidence:** 010 (gpu6_fam_pool + fusion_v2 + physics) 0.247 on the public LB, equal to 008 and
++0.010 over 009, against +0.116 on documented nplib c2 (0.436 → 0.552) and np_holdout c2 0.92.
+Removing family recall from the judge did not make validation gains transfer.
+
+**Decision:** per the afternoon entry's rule (≤ 0.25), stop optimising ranking on the current
+judge. The next lever is coverage: the 2.84M DB misses 46 % of NP-like library compounds, and the
+hidden test differs from documented nplib in DB recall / documentation profile in a way the
+novelty bins do not capture. Physics track and ICEBERG/GLACIER wait until coverage is addressed.
+008 and 010 are tied best; 010 is the better-founded pipeline.
+
+**What would change it:** a coverage change that lifts recall on validation without an LB gain
+would point back at ranking (or at a test distribution we cannot simulate).
+
+---
+
 ## 2026-11-17 (afternoon) — ship 010: the first submission chosen on the honest judge
 
 **Decision:** 010 = gpu6_fam_pool (family holdout) + fusion_v2 (pool + np_tune windows featurised

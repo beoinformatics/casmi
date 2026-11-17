@@ -90,6 +90,12 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     # documentation-prior weights and the per-spectrum aggregation rule (LearnedConfig fields)
     lkeys = ("w_coconut", "w_pmid", "w_spectral", "w_np", "w_sid", "w_syn", "agg", "diversity")
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
+    # two-tier candidates (casmi.candidates.tiered): cfg "tier2_db" = artifacts subdirectory of
+    # the big tier (e.g. "db_full"), ranked by the contrastive model + prior and given the ranks
+    # "tier2_slots" unless the best library cosine reaches "tier2_gate"
+    tier2_db = cfg.pop("tier2_db", "")
+    tier2_slots = tuple(cfg.pop("tier2_slots", (2, 4, 6)))
+    tier2_gate = cfg.pop("tier2_gate", 0.9)
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
@@ -178,7 +184,29 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     fz = FusionFeaturizer(learned, fcfg, fragment=frag, analog=aidx, ffm=ffm)
     ranker = FusionRanker.load(fz, str(art / fusion))
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
+    if tier2_db:
+        ranker = with_tier2(
+            ranker, art, lib, st, bcfg, lcfg, net, tier2_db, tier2_slots, tier2_gate
+        )
     return ranker
+
+
+def with_tier2(main, art: Path, lib, st, bcfg, lcfg, net, tier2_db, slots, gate):
+    """Wrap ``main`` in a TieredRanker whose big tier is the contrastive model + prior (no
+    forward/fragment rerank: tier 2 only fills a few gated slots) on ``artifacts/<tier2_db>``."""
+    from casmi.candidates.fpstore import fp_path, load_fp
+    from casmi.candidates.learned import LearnedRanker
+    from casmi.candidates.tiered import TierConfig, TieredRanker
+
+    db2 = CandidateDB(str(art / tier2_db / "candidates.parquet"))
+    fp2 = load_fp(fp_path(art / tier2_db))
+    if len(fp2) != len(db2):
+        raise ValueError(f"tier 2: {len(fp2):,} fingerprints vs {len(db2):,} DB rows")
+    base2 = BaselineRanker(lib, db2, st, bcfg)
+    t2 = LearnedRanker(base2, fp2, net, replace(lcfg, fwd_weight=0.0, frag_weight=0.0))
+    tcfg = TierConfig(slots=tuple(slots), gate_cos=gate)
+    print(f"tier 2: {tier2_db} ({len(db2):,} structures), {tcfg}", flush=True)
+    return TieredRanker(main, t2, tcfg)
 
 
 def run(
@@ -227,7 +255,7 @@ def run(
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
-    learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker")
+    learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker", "TieredRanker")
     base_cfg = ranker.cfg
     if holdout:
         hold = set(Path(holdout).read_text().split())
@@ -236,6 +264,8 @@ def run(
         mask = ~library_junk(lib.meta) & ~lib.meta.ik14.isin(hold).to_numpy()
         lib.set_mask(mask, exclude_extra_ik14=hold)
         base.mask_spectral_std = {s for k in hold for s in base.std_of.get(k, [])}
+        if getattr(ranker, "tier2", None) is not None:
+            ranker.tier2.base.mask_spectral_std = base.mask_spectral_std
         if fz is not None and fz.analog is not None:
             fz.analog.set_mask(mask, hold)
         print(

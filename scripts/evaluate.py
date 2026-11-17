@@ -22,7 +22,7 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -193,12 +193,12 @@ class Baseline:
         st = load_structures(library, tuple(library_extra))
         self.ranker = BaselineRanker(self.lib, CandidateDB(db), st, BaselineConfig(**cfg))
 
-    def external_std(self, std_ik14s: set[str]) -> set[str]:
+    def external_std(self, std_ik14s: set[str], db_path: str = "") -> set[str]:
         """Standard IK14s among ``std_ik14s`` that an external source (PubChem/COCONUT) holds."""
         import pyarrow.parquet as pq
 
         t = pq.read_table(
-            self.ranker.db.path,
+            db_path or self.ranker.db.path,
             columns=["ik14", "in_pubchem", "in_coconut"],
             filters=[("ik14", "in", sorted(std_ik14s))],
         ).to_pandas()
@@ -207,23 +207,33 @@ class Baseline:
     def prepare(self, ctx: Context) -> None:
         public = ctx.condition in ("c1", "c1s", "c1x")
         self.lib.set_mask(ctx.library, exclude_extra_ik14=None if public else ctx.extra["val_ik14"])
+        self.apply_condition(self.ranker, ctx)
+
+    def apply_condition(self, base, ctx: Context) -> None:
+        """Set ``base`` (a BaselineRanker over some DB)'s truth exclusion and flag masking for the
+        condition; c2e asks *that* DB whether an external source holds the truth."""
+        public = ctx.condition in ("c1", "c1s", "c1x")
         ex, mask = set(), set()
-        val_std = {s for k in ctx.extra["val_ik14"] for s in self.ranker.std_of.get(k, [])}
-        ext = self.external_std(val_std) if ctx.condition == "c2e" else set()
+        val_std = {s for k in ctx.extra["val_ik14"] for s in base.std_of.get(k, [])}
+        ext = self.external_std(val_std, base.db.path) if ctx.condition == "c2e" else set()
         for k in ctx.extra["val_ik14"]:
-            std = self.ranker.std_of.get(k, [])
+            std = base.std_of.get(k, [])
             if ctx.condition == "c3":
                 ex.update(std)
             if ctx.condition == "c2e":  # keep the truth only where an external source has it
                 ex.update(s for s in std if s not in ext)
             if not public:  # no public spectra -> no deposit flags
                 mask.update(std)
-        self.ranker.exclude_std = ex
-        self.ranker.mask_spectral_std = mask
+        base.exclude_std = ex
+        base.mask_spectral_std = mask
         if ctx.condition == "c2e":
             val = ctx.extra["val_ik14"]
-            n = sum(any(s in ext for s in self.ranker.std_of.get(k, [])) for k in val)
-            print(f"c2e: {n}/{len(val)} validation structures have an external source", flush=True)
+            n = sum(any(s in ext for s in base.std_of.get(k, [])) for k in val)
+            print(
+                f"c2e: {n}/{len(val)} validation structures have an external source"
+                f" ({Path(base.db.path).parent.name})",
+                flush=True,
+            )
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]
@@ -343,10 +353,14 @@ class Fusion(Learned):
         fusion_prior: float = 0.0,
         analog_exact: int = 0,
         generate: bool = False,
+        tier2_db: str = "",
+        tier2_slots=(2, 4, 6),
+        tier2_gate: float = 0.9,
         **kw,
     ):
         """``analog``: AnalogIndex dir built over this predictor's library layout (train + the
-        same ``library_extra``); its spectra are masked per condition like the library."""
+        same ``library_extra``); its spectra are masked per condition like the library.
+        ``tier2_db``: candidates.parquet of the big tier (casmi.candidates.tiered)."""
         super().__init__(**kw)
         from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
 
@@ -372,9 +386,30 @@ class Fusion(Learned):
             self.learned, fcfg, fragment=self.learned.frag, analog=self.aidx, ffm=self.ffm
         )
         self.fusion = FusionRanker.load(fz, fusion)
+        self.tier2_base = None
+        if tier2_db:
+            from casmi.candidates.baseline import BaselineRanker
+            from casmi.candidates.db import CandidateDB
+            from casmi.candidates.fpstore import fp_path, load_fp
+            from casmi.candidates.learned import LearnedRanker
+            from casmi.candidates.tiered import TierConfig, TieredRanker
+
+            db2 = CandidateDB(tier2_db)
+            fp2 = load_fp(fp_path(Path(tier2_db).parent))
+            if len(fp2) != len(db2):
+                raise ValueError(f"tier 2: {len(fp2):,} fingerprints vs {len(db2):,} DB rows")
+            r = self.ranker
+            self.tier2_base = BaselineRanker(r.lib, db2, r.structures, r.cfg)
+            t2cfg = replace(self.learned.cfg, fwd_weight=0.0, frag_weight=0.0)
+            t2 = LearnedRanker(self.tier2_base, fp2, self.learned.model, t2cfg)
+            tcfg = TierConfig(slots=tuple(tier2_slots), gate_cos=tier2_gate)
+            self.fusion = TieredRanker(self.fusion, t2, tcfg)
+            print(f"tier 2: {tier2_db} ({len(db2):,} structures), {tcfg}", flush=True)
 
     def prepare(self, ctx: Context) -> None:
         super().prepare(ctx)
+        if self.tier2_base is not None:
+            self.apply_condition(self.tier2_base, ctx)
         if self.aidx is not None:
             public = ctx.condition in ("c1", "c1s", "c1x")
             self.aidx.set_mask(ctx.library, None if public else ctx.extra["val_ik14"])

@@ -15,3 +15,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 007 | 2026-11-16 | [007-full-db-learned](007-full-db-learned.md) | nplib c2e 0.363 | 0.225 | (005 remains best) full-PubChem DB (90M) under the learned ranker | scored |
 | 008 | 2026-11-16 | [008-external-libraries](008-external-libraries.md) | c1x np_tune 0.895 / nplib 0.849 | 0.247 | **best so far** (+0.004, noise); 005 + MassBank/GNPS reference spectra | scored |
 | 009 | 2026-11-17 | [009-analog-fusion](009-analog-fusion.md) | documented nplib c2 0.626 (008: 0.512); np_holdout c2 0.844 | 0.237 | −0.010 (noise): pool-trained fusion + analog propagation + generated candidates + cleavage v4; validation gain did not transfer | scored |
+| 010 | 2026-11-17 | [010-honest-physics](010-honest-physics.md) | documented nplib c2 0.552 (honest judge); np_holdout c2 0.918 | 0.247 | ties 008 (best); +0.010 vs 009; honest fusion + physics features | scored |

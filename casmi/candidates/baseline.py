@@ -71,6 +71,7 @@ class BaselineRanker:
     ):
         """structures: ik14 (metric), smiles, std_ik14 for every library structure."""
         self.lib, self.db, self.cfg = lib, db, cfg
+        self.structures = structures  # kept for rankers over a second DB (candidates.tiered)
         s = structures.drop_duplicates("ik14")
         self.smiles_of = dict(zip(s.ik14, s.smiles, strict=True))
         self.std_of = structures.groupby("ik14").std_ik14.agg(list).to_dict()

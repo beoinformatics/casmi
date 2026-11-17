@@ -136,9 +136,80 @@ def stage_join(args) -> None:
     print(meta.drop(columns="ik14").mean(numeric_only=True).to_string(float_format="{:.4f}".format))
 
 
+def dense_counts(path: Path, max_cid: int) -> np.ndarray:
+    """cid \\t count TSV -> int32 array indexed by cid (0 where absent); ~0.7 GB for PubChem."""
+    from pyarrow import csv
+
+    out = np.zeros(max_cid + 1, np.int32)
+    reader = csv.open_csv(
+        str(path),
+        read_options=csv.ReadOptions(column_names=["cid", "n"], block_size=1 << 24),
+        parse_options=csv.ParseOptions(delimiter="\t"),
+        convert_options=csv.ConvertOptions(column_types={"cid": pa.int64(), "n": pa.int64()}),
+    )
+    for batch in reader:
+        cid = batch.column(0).to_numpy()
+        n = batch.column(1).to_numpy()
+        ok = cid <= max_cid
+        out[cid[ok]] = np.minimum(n[ok], np.iinfo(np.int32).max)
+    return out
+
+
+def stage_join_stream(args) -> None:
+    """Row-group-streamed join for the 90M full DB (the pandas merge of stage_join needs far more
+    than the container's 11 GB). Same columns as stage_join; flags from --flags."""
+    pf = pq.ParquetFile(args.db)
+    flags = pq.read_table(args.flags)
+    dep_src = [c for c in flags.column_names if c.startswith("dep_")]
+    fk = pd.Index(flags["ik14"].to_numpy(zero_copy_only=False))  # hashed once
+    max_cid = 0
+    for i in range(pf.num_row_groups):
+        c = pc_.max(pf.read_row_group(i, columns=["cid"])["cid"]).as_py()
+        max_cid = max(max_cid, c or 0)
+    print(f"max cid {max_cid:,}; loading counts", flush=True)
+    counts = Path(args.counts)
+    nsid = dense_counts(counts / "cid_nsid.tsv", max_cid)
+    nsyn = dense_counts(counts / "cid_nsyn.tsv", max_cid)
+    writer = None
+    t0 = time.time()
+    for i in range(pf.num_row_groups):
+        rg = pf.read_row_group(i, columns=["ik14", "cid"])
+        pos = fk.get_indexer(rg["ik14"].to_numpy(zero_copy_only=False))  # -1 = no flags
+        hit = pos >= 0
+        cols = {"ik14": rg["ik14"]}
+        hidx = np.where(hit, pos, 0)
+        for c in dep_src:
+            v = flags[c].to_numpy(zero_copy_only=False)[hidx]
+            cols[c] = pa.array(v & hit)
+        spec = np.zeros(rg.num_rows, bool)
+        npf = np.zeros(rg.num_rows, bool)
+        for s in SPECTRAL:
+            if f"dep_{s}" in cols:
+                spec |= cols[f"dep_{s}"].to_numpy(zero_copy_only=False)
+        for s in NP:
+            if f"dep_{s}" in cols:
+                npf |= cols[f"dep_{s}"].to_numpy(zero_copy_only=False)
+        cols["dep_spectral"], cols["dep_np"] = pa.array(spec), pa.array(npf)
+        cid = rg["cid"].fill_null(0).to_numpy()
+        cid = np.clip(cid, 0, max_cid)
+        cols["n_sid"] = pa.array(np.where(cid > 0, nsid[cid], 0).astype(np.int32))
+        cols["n_syn"] = pa.array(np.where(cid > 0, nsyn[cid], 0).astype(np.int32))
+        t = pa.table(cols)
+        if writer is None:
+            writer = pq.ParquetWriter(args.out, t.schema)
+        writer.write_table(t)
+        if i % 100 == 0:
+            print(f"  row group {i}/{pf.num_row_groups} ({time.time() - t0:.0f}s)", flush=True)
+    writer.close()
+    print(f"{pf.metadata.num_rows:,} rows -> {args.out}", flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["flags", "join"], required=True)
+    ap.add_argument("--stage", choices=["flags", "join", "join_stream"], required=True)
+    ap.add_argument(
+        "--flags", default="artifacts/db/source_ik14.parquet", help="join_stream: IK14 flags"
+    )
     ap.add_argument("--pubchem", default="data/external/pubchem")
     ap.add_argument("--counts", default="data/external/pubchem", help="dir with cid_n{sid,syn}.tsv")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
@@ -146,7 +217,7 @@ def main() -> None:
     args = ap.parse_args()
     if not re.match(r"[\w./-]+$", args.out):
         raise SystemExit("bad --out")
-    stage_flags(args) if args.stage == "flags" else stage_join(args)
+    {"flags": stage_flags, "join": stage_join, "join_stream": stage_join_stream}[args.stage](args)
 
 
 if __name__ == "__main__":
