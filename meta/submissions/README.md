@@ -18,3 +18,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 010 | 2026-11-17 | [010-honest-physics](010-honest-physics.md) | documented nplib c2 0.552 (honest judge); np_holdout c2 0.918 | 0.247 | ties 008 (best); +0.010 vs 009; honest fusion + physics features | scored |
 | 011 | 2026-11-17 | [011-two-tier](011-two-tier.md) | np_holdout c2 0.905; nplib c2 0.529 | 0.238 | (008/010 remain best) | scored; no gain: curated main pool + gated full-PubChem slots 2/4/6 |
 | 012 | 2026-11-18 | [012-ref-public-488](012-ref-public-488.md) | – (not our code) | – | – | REF diagnostic: unchanged public 0.488 notebook; never a final candidate |
+| 013 | 2026-11-18 | [013-strict-mode](013-strict-mode.md) | = 011 | – | – | tripwire: error ⇒ hidden-test input anomaly; else compare to 0.238 |
