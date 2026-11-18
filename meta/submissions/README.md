@@ -19,5 +19,5 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 011 | 2026-11-17 | [011-two-tier](011-two-tier.md) | np_holdout c2 0.905; nplib c2 0.529 | 0.238 | (008/010 remain best) | scored; no gain: curated main pool + gated full-PubChem slots 2/4/6 |
 | 012 | 2026-11-18 | [012-ref-public-488](012-ref-public-488.md) | – (not our code) | 0.485 | reproduced | REF diagnostic: unchanged public 0.488 notebook; never a final candidate |
 | 013 | 2026-11-18 | [013-strict-mode](013-strict-mode.md) | = 011 | 0.238 | = 011 | tripwire passed: no input anomaly on hidden test; gap is model/prior quality |
-| 014 | 2026-11-18 | [014-ref-abl-noforward](014-ref-abl-noforward.md) | – (not our code) | – | – | REF ablation: 012 with ICEBERG / GLACIER / N1 scoring budgets set to 1 s (frozen cell 41, 3 lines) |
-| 015 | 2026-11-18 | [015-ref-abl-noforward-nopubchem](015-ref-abl-noforward-nopubchem.md) | – (not our code) | – | – | REF ablation: 014 + PubChem channel off (frozen cell 34 subprocess try-block replaced by pass; PC = {}) |
+| 014 | 2026-11-18 | [014-ref-abl-noforward](014-ref-abl-noforward.md) | – (not our code) | 0.388 | −0.097 vs 012 | REF ablation: 012 with ICEBERG / GLACIER / N1 scoring budgets set to 1 s (frozen cell 41, 3 lines) |
+| 015 | 2026-11-18 | [015-ref-abl-noforward-nopubchem](015-ref-abl-noforward-nopubchem.md) | – (not our code) | 0.378 | −0.010 vs 014 | REF ablation: 014 + PubChem channel off (frozen cell 34 subprocess try-block replaced by pass; PC = {}) |
