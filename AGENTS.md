@@ -199,6 +199,8 @@ inference fits the budget on T4/P100.
 time.
 
 ### Phase 7 — Freeze & final selection (10–14 Dec)
+- **Select the 2 finals manually** (never leave it to Kaggle's auto-selection: submission 012 is a
+  public-notebook reproduction and must not be picked).
 - Code freeze on 12 Dec. Pick 2 final submissions: (1) best blended validation score, (2) a robust
   alternative (e.g. no optional extensions).
 - Re-run both notebooks from clean artifacts. Confirm runtime < 6 h.
