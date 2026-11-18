@@ -333,6 +333,11 @@ def run(
     )
     db = CandidateDB(db_path or str(art / db_dir / "candidates.parquet"))
     print(f"candidate DB: {len(db):,} structures ({db_path or 'artifacts/' + db_dir})", flush=True)
+    # cfg "db_keep": restrict candidates to rows with any of these flags, e.g. ["in_train",
+    # "in_coconut"] = the public engines' 0.7M pool (no PubChem-only structures)
+    db_keep = cfg.pop("db_keep", [])
+    if db_keep:
+        print(f"candidate pool restricted to {db_keep}: {db.restrict(db_keep):,} rows", flush=True)
     if probe:
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     st = load_structures(str(art / "library"), lib_extra)

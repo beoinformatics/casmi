@@ -48,6 +48,7 @@ class CandidateDB:
         sizes = [self.pf.metadata.row_group(i).num_rows for i in range(self.pf.num_row_groups)]
         self.rg_start = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
         self._cache: dict[int, pa.Table] = {}
+        self.keep: np.ndarray | None = None
         self.meta: dict[str, np.ndarray] = {}
         if meta == "":
             cand = Path(path).with_name("cid_meta.parquet")
@@ -100,7 +101,16 @@ class CandidateDB:
         df.index = pd.RangeIndex(lo, hi)
         for c, arr in self.meta.items():
             df[c] = arr[lo:hi]
+        if self.keep is not None:  # index labels stay row positions (fingerprint alignment)
+            df = df[self.keep[lo:hi]]
         return df
+
+    def restrict(self, flags: list[str]) -> int:
+        """Keep only rows where any of the boolean DB columns ``flags`` is true (e.g.
+        ``["in_train", "in_coconut"]``); returns the number of rows kept."""
+        t = self.pf.read(columns=flags).to_pandas()
+        self.keep = t.any(axis=1).to_numpy()
+        return int(self.keep.sum())
 
     def query(
         self,
@@ -113,4 +123,4 @@ class CandidateDB:
 
     def count(self, mass: float, ppm: float | None = 5.0, lo_ppm=None, hi_ppm=None) -> int:
         lo, hi = self.window(mass, ppm, lo_ppm, hi_ppm)
-        return hi - lo
+        return hi - lo if self.keep is None else int(self.keep[lo:hi].sum())

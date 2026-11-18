@@ -38,3 +38,20 @@ def test_asymmetric_and_spanning_row_groups(db):
 def test_empty(db):
     d, _ = db
     assert len(d.query(100.0, ppm=1)) == 0
+
+
+def test_restrict_keeps_row_positions(tmp_path):
+    mass = np.linspace(200, 300, 1000)
+    flag_a, flag_b = np.arange(1000) % 3 == 0, np.arange(1000) % 5 == 0
+    df = pd.DataFrame(
+        {"ik14": [f"K{i:013d}" for i in range(1000)], "mass": mass, "a": flag_a, "b": flag_b}
+    )
+    p = tmp_path / "db.parquet"
+    df.to_parquet(p, row_group_size=128, index=False)
+    d = CandidateDB(str(p))
+    assert d.restrict(["a", "b"]) == int((flag_a | flag_b).sum())
+    got = d.query(250.0, ppm=20000)
+    inwin = np.flatnonzero((mass >= 250 * 0.98) & (mass < 250 * 1.02))
+    want = inwin[(flag_a | flag_b)[inwin]]
+    assert got.index.tolist() == want.tolist()  # labels = DB row positions (fingerprint index)
+    assert d.count(250.0, ppm=20000) == len(want)
