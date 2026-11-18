@@ -69,6 +69,85 @@ def library_junk(meta: pd.DataFrame, junk_ppm: float = 100.0) -> np.ndarray:
     return junk
 
 
+class InputDataError(ValueError):
+    """The test file does not look like what the pipeline was validated on (strict mode)."""
+
+
+REQUIRED_COLS = (
+    "molecule_id",
+    "ms2_mzs",
+    "ms2_normalized_intensities",
+    "adduct",
+    "ionization_mode",
+    "instrument_type",
+    "precursor_mz",
+    "collision_energy_ev",
+)
+MAX_CE_UNKNOWN = 0.05  # share of spectra without a usable collision energy
+MAX_SHORT_LISTS = 0.02  # share of molecules with fewer than 25 guesses after window widening
+
+
+def validate_test(test: pd.DataFrame) -> dict:
+    """Strict input checks (2026-11-18: during debugging, fail loudly instead of degrading).
+    Raises InputDataError listing every problem; returns summary counts otherwise."""
+    from casmi.models.featurize import instrument_family
+
+    problems = []
+    missing = [c for c in REQUIRED_COLS if c not in test.columns]
+    if missing:
+        raise InputDataError(f"test file lacks columns {missing}")
+    adducts = test.adduct.astype(str)
+    bad_add = sorted(set(adducts) - set(chem.TEST_ADDUCTS))
+    if bad_add:
+        problems.append(f"adducts outside the 10 test adducts: {bad_add}")
+    sign = {}
+    for a in set(adducts) - set(bad_add):
+        try:
+            sign[a] = "positive" if chem.parse_adduct(a).charge > 0 else "negative"
+        except ValueError:
+            problems.append(f"adduct {a!r} does not parse")
+    mode = test.ionization_mode.astype(str)
+    if not mode.isin(["positive", "negative"]).all():
+        problems.append(f"ionization modes {sorted(set(mode) - {'positive', 'negative'})}")
+    mismatch = adducts.map(sign).notna() & (adducts.map(sign) != mode)
+    if mismatch.any():
+        problems.append(f"{int(mismatch.sum())} spectra whose adduct polarity != ionization_mode")
+    fam = test.instrument_type.map(instrument_family)
+    if (fam != "timstof").any():
+        vc = test.instrument_type[fam != "timstof"].astype(str).value_counts().head(5).to_dict()
+        problems.append(f"{int((fam != 'timstof').sum())} spectra not recognised as timsTOF: {vc}")
+
+    def ce_ok(v) -> bool:
+        try:
+            a = np.asarray(v, float).ravel()
+        except (TypeError, ValueError):
+            return False
+        return bool(a.size and np.isfinite(a).any())
+
+    ce_unknown = 1.0 - float(test.collision_energy_ev.map(ce_ok).mean())
+    if ce_unknown > MAX_CE_UNKNOWN:
+        ex = test.collision_energy_ev.head(3).tolist()
+        problems.append(f"collision energy unusable for {ce_unknown:.1%} of spectra (e.g. {ex})")
+    pmz = pd.to_numeric(test.precursor_mz, errors="coerce")
+    if not (np.isfinite(pmz) & (pmz > 50)).all():
+        problems.append(f"{int((~(np.isfinite(pmz) & (pmz > 50))).sum())} bad precursor m/z")
+    n_mz = test.ms2_mzs.map(lambda v: 0 if v is None else len(v))
+    n_it = test.ms2_normalized_intensities.map(lambda v: 0 if v is None else len(v))
+    if (n_mz == 0).any() or (n_mz != n_it).any():
+        problems.append(
+            f"{int((n_mz == 0).sum())} spectra without peaks, {int((n_mz != n_it).sum())} with"
+            " m/z / intensity length mismatch"
+        )
+    if problems:
+        raise InputDataError("strict input check failed:\n  " + "\n  ".join(problems))
+    return {
+        "n_spectra": len(test),
+        "n_molecules": int(test.molecule_id.nunique()),
+        "ce_unknown": ce_unknown,
+        "adducts": adducts.value_counts().to_dict(),
+    }
+
+
 def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig.
     ``db_dir``: the artifacts subdirectory holding candidates.parquet and its fingerprints."""
@@ -234,6 +313,9 @@ def run(
     # the Kaggle pipeline can be scored on validation queries written in test.parquet format
     # (scripts/parity_test.py) and compared with evaluate.py on the same queries.
     holdout = cfg.pop("holdout_ik14", "")
+    # cfg "strict" (default on): validate the test file upfront, raise on empty answer lists and
+    # on more than MAX_SHORT_LISTS molecules with < 25 guesses instead of degrading silently
+    strict = bool(cfg.pop("strict", True))
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
         db_path = None
@@ -276,6 +358,10 @@ def run(
     print(f"loaded artifacts in {time.time() - t0:.0f}s (memory {mem_gb()})", flush=True)
 
     test = io.load_test(test_path)
+    if strict:
+        print(f"STRICT: input checks passed {validate_test(test)}", flush=True)
+    else:
+        print("strict mode OFF: fallbacks are silent", flush=True)
     groups = list(test.groupby("molecule_id", sort=False))
     if limit:
         groups = groups[:limit]
@@ -291,14 +377,26 @@ def run(
         spectra = io.preprocess_frame(g, pcfg)
         modes = g.ionization_mode.to_numpy()
         extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
-        out, info = [], {}
-        for ppm in FALLBACK_PPM:  # widen the window only if nothing was found
-            ranker.cfg = replace(base_cfg, ppm=ppm)
-            out, info = ranker.rank(
+        out, info, seen, ppm, fill_ppm = [], {}, set(), FALLBACK_PPM[0], None
+        n_want = getattr(base_cfg, "n_out", 25)
+        for p in FALLBACK_PPM:  # widen the window until the list is full (new structures appended)
+            ranker.cfg = replace(base_cfg, ppm=p)
+            o, inf = ranker.rank(
                 g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
             )
-            if out:
+            if not out and o:
+                info, ppm = inf, p
+            elif o:
+                fill_ppm = p
+            for smi in o:
+                k = chem.inchikey14(smi) or smi
+                if k not in seen and len(out) < n_want:
+                    seen.add(k)
+                    out.append(smi)
+            if len(out) >= n_want:
                 break
+        if strict and not out:
+            raise RuntimeError(f"STRICT: no candidates for {mid} at any window {FALLBACK_PPM}")
         if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
             out = []
         rows.append((mid, ";".join(out) if out else "C"))
@@ -312,15 +410,21 @@ def run(
                 "adducts": ",".join(sorted(set(g.adduct.tolist()))),
                 "precursor_mz": float(g.precursor_mz.median()),
                 "ppm": ppm,
+                "fill_ppm": fill_ppm,
                 "n_out": len(out),
                 **{k: v for k, v in info.items() if k != "fusion"},
             }
         )
     ranker.cfg = base_cfg
+    dg = pd.DataFrame(diag)
+    short = float((dg.n_out < 25).mean()) if len(dg) and not probe else 0.0
+    print(f"lists filled from a wider window: {int(dg.fill_ppm.notna().sum())}; short: {short:.1%}")
+    if strict and short > MAX_SHORT_LISTS:
+        raise RuntimeError(f"STRICT: {short:.1%} of molecules have fewer than 25 guesses")
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
     diag_path = Path(out_path).with_name("diagnostics.csv")
-    pd.DataFrame(diag).to_csv(diag_path, index=False)
+    dg.to_csv(diag_path, index=False)
     print(f"diagnostics -> {diag_path}", flush=True)
     dt = time.time() - t1
     print(
