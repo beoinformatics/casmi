@@ -1,7 +1,7 @@
 # 014 · ref-abl-noforward (diagnostic, not our code)
 
 - **Date:** 2026-11-18
-- **Status:** submitted, scoring
+- **Status:** submitted 15:30 CET (ref 58513518), scoring
 - **Git commit:** `2659733` (scripts/ref_ablation.py)
 - **Kaggle notebook:** `bindewald/casmi26-ref-noforward`, version 1 (private)
 - **Never a final candidate** (public-notebook derivative).
