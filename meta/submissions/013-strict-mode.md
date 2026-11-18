@@ -1,7 +1,7 @@
 # 013 · strict mode (tripwire)
 
 - **Date:** 2026-11-18
-- **Status:** pending
+- **Status:** scored
 - **Git commit:** `693e22a` (branch `phase-3-baseline`)
 - **Kaggle dataset:** `bindewald/casmi26-code` (new version with strict pipeline), artifacts as 011
 - **Kaggle notebook:** `bindewald/casmi26-inference`, version 22
@@ -26,7 +26,7 @@ Same as 011 (ranking unchanged). Stand-in commit run: input checks passed, 13 li
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** 0.238 (identical to 011): no tripwire fired, hidden-test inputs are as assumed
 - **Rank:** –
 - **Notebook runtime:** –
 - **Submission message:** "013 = 011 + strict mode (input tripwires raise on hidden-test anomalies; short lists filled from wider windows)"
