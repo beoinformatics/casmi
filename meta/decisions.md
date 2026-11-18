@@ -5,6 +5,26 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-18 — 011 scored 0.238; substructure model parked; reproduce the public 0.488 stack
+
+**Evidence:** 011 (two-tier, full-PubChem slots 2/4/6) 0.238 vs best 0.247: since 003 (0.239)
+no submission has moved the LB beyond noise, whatever validation said. The substructure model
+(subform_v1, EXPERIMENTS 2026-11-18) fails its gate: alone 0.19 on documented nplib c2 vs 0.405,
+novel bin 0.07; best mix +0.02. Leaderboard (5,485 teams): 1,557 at 0.48–0.50 (the public
+lineage), flat ~90 per 0.02 bin around our 0.25, 36 above 0.50.
+
+**Decision (user):** stop own-development experiments; reproduce
+`zz3t3rn41/casmi26-peaks-to-structures-v2` (0.488) unchanged as a private kernel
+(`bindewald/casmi26-ref-488`), confirm its LB score with one submission, then swap our
+components in to locate the gap. This is the diagnostic named in the 17 Nov (late) entry, whose
+trigger (011 below 0.30) is met. Whether a reproduction may become a final submission is the
+user's call (licences: much of the stack is CC BY-NC-SA / unknown, meta/public_notebooks_review.md).
+
+**What would change it:** a reproduction far from 0.488 (then the notebook needs inputs we
+lack), or a component swap that closes most of the gap with our own code.
+
+---
+
 ## 2026-11-17 (late) — no fork of public notebooks for submission; own MIT pipeline, judged on the LB
 
 **Evidence:** 006–010 moved validation by 0.1–0.4 and the public LB by < 0.02 (0.237–0.247);

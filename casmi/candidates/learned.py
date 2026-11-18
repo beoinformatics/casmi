@@ -51,6 +51,10 @@ class LearnedConfig:
     rerank_adducts: tuple[str, ...] = ()
     # diversity-aware slot allocation of the DB window (casmi.candidates.slots; 0 = plain order)
     diversity: float = 0.0
+    # substructure model (casmi.candidates.subform_scorer): score = model_weight * sim
+    #   + subform_weight * z(window log-likelihood of the candidate's bits) + prior
+    model_weight: float = 1.0
+    subform_weight: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -147,6 +151,9 @@ class LearnedRanker:
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
+        self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
+        self.diag = False  # True: rank() keeps the scored window in self.diag_win
+        self.diag_win = None
         self.dump_top = 0  # > 0: rank() puts the top rows (smiles, score, ik14) into info['top']
 
     def rerank(self, win: pd.DataFrame, spectra, precursor_mz, adducts, ces) -> pd.DataFrame:
@@ -255,7 +262,46 @@ class LearnedRanker:
                 s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 mol = self.model.mol(bits.to(self.device))
-                sim = aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
+                sim = cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
+                if self.diag and self.subform is not None:
+                    fpw = np.asarray(self.fp[win.index.to_numpy()])
+                    d = self.subform.score(
+                        win.formula.to_numpy(),
+                        fpw,
+                        spectra,
+                        precursor_mz,
+                        adducts,
+                        modes,
+                        ces,
+                        instruments,
+                        all_scores=True,
+                    )
+                    self.diag_win = pd.DataFrame(
+                        {
+                            "ik14": win.ik14.to_numpy(),
+                            "formula": win.formula.to_numpy(),
+                            "sim": sim,
+                            "prior": doc_prior(win, cfg),
+                            "sf_ll": d["ll"],
+                            "sf_cos": d["cos"],
+                            "sf_tan": d["tan"],
+                            "n_bits": np.unpackbits(fpw, axis=1).sum(1),
+                        }
+                    )
+                if cfg.subform_weight > 0 and self.subform is not None:
+                    ll = self.subform.score(
+                        win.formula.to_numpy(),
+                        np.asarray(self.fp[win.index.to_numpy()]),
+                        spectra,
+                        precursor_mz,
+                        adducts,
+                        modes,
+                        ces,
+                        instruments,
+                    )
+                    if np.isfinite(ll).sum() > 1:
+                        z = (ll - np.nanmean(ll)) / (np.nanstd(ll) + 1e-6)
+                        sim = sim + cfg.subform_weight * np.nan_to_num(z, nan=-3.0)
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 win = win.sort_values("score", ascending=False, kind="stable")

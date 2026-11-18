@@ -1254,3 +1254,45 @@ the analog, prior and formula features are present) and are a wash on the novel 
 ±0.1). np_holdout 0.92 is the documentation prior learned properly on np_tune (prior alone 0.81).
 Gate (≥ 0.46 documented nplib c2, np_holdout ≥ 0.65) passed → **submission 010** = gpu6 +
 fusion_v2 + physics + v4 + analogs + generation + external libraries, chain `ship010.sh`.
+
+## 2026-11-18 · Substructure model (subform_v1): formula-annotated peaks -> bits, per-peak fragment supervision
+
+Data (`scripts/build_subform_data.py`, local, 8 min; `prep_subform.py`): 717,856 family-honest
+training spectra (no structure ≥ 0.70 Tanimoto to a validation / pool answer) of 252,787
+structures; top-64 peaks below the precursor annotated with the true formula
+(`casmi/annotate.py`); per-peak labels from depth-1 bridge cleavages of the true structure
+(charged fragment + neutral piece, Morgan 1024 each). Coverage on 2,968 spectra
+(`annot_coverage.py`): sub-formula explains 0.84 of intensity (decoy −0.4 Da: 0.01), depth-1
+fragment 0.27; 2–4 sub-formulas fit a typical peak. Model (`casmi/models/subform.py`, 12.9M
+params, 6 × 384 transformer over peak tokens + CLS): BCE on molecule Morgan2/2048 bits + BCE on
+per-peak fragment bits. RTX 4090 community pod, 40k steps × 256, 20 min training, 27 min total
+(≈ $0.40). Scaffold-family holdout (4,906 structures), true among ≤ 127 window isomers by bit
+log-likelihood: MRR 0.17 (2k) → 0.77, top-1 0.685 (40k), still rising.
+
+Gate (`evaluate.py --predictor learned`, gpu6_fam_pool + prior 0.1, c2, 425 queries; subform
+score = within-window z of the mean log-likelihood, `subform_weight`):
+
+| config | np_holdout c2 | nplib c2 | doc nplib <0.55 (21) | 0.55–0.70 | 0.70–0.85 | ≥0.85 | doc all (163) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base (gpu6 + prior 0.1) | 0.683 | 0.370 | 0.252 | 0.454 | 0.445 | 0.384 | 0.405 |
+| subform only (model 0) | 0.206 | 0.275 | 0.071 | 0.164 | 0.237 | 0.211 | 0.190 |
+| base + subform 0.05 | 0.642 | 0.408 | 0.221 | 0.453 | 0.481 | 0.428 | 0.426 |
+| base + subform 0.2 | 0.435 | 0.325 | 0.139 | 0.312 | 0.396 | 0.335 | 0.325 |
+
+Reading: the gate fails. Alone the model is half the contrastive model on documented nplib
+and worst on the novel bin (0.07); as a small additive term it helps the familiar bins
+(+0.04) and not the novel one. The 0.77 holdout MRR does not carry to validation windows:
+those hold up to thousands of candidates of several formulas, the holdout ≤ 127 and scored
+under the true formula's annotation. Suspects, in order: cross-formula calibration (a wrong
+formula's annotation still explains ~90 % of intensity, EXPERIMENTS 2026-11-15), the
+size bias of a summed 2048-bit log-likelihood, and drug-like training chemistry.
+
+**Diagnostics (2026-11-18, `windows_v1.parquet`, full scored c2 windows of the 425 queries; MRR@25
+within the DB window only, no prior / library):** formula calibration costs the substructure
+score ≈ 0.09 (log-likelihood, nplib: all window 0.355 → answer's formula only 0.443; np 0.182 →
+0.282), the size bias is real (corr(log-lik, n_bits) = −0.64 per window; answer at the 33rd
+bits percentile) and cosine / soft-Tanimoto scoring recovers part of it (0.399). But within the
+answer's formula the model still trails gpu6 (0.443–0.466 vs 0.516), and the best mix
+(z(gpu6) + 0.5 z(cosine)) adds only +0.02 (0.476 → 0.498; np 0.246 → 0.265). Verdict: not a
+lever at this data scale; parked. The 0.77 training-holdout MRR was an artefact of true-formula
+annotation and small candidate sets.

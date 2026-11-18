@@ -1,7 +1,7 @@
 # 011 · two-tier candidates: curated main pool + gated full-PubChem slots
 
 - **Date:** 2026-11-17
-- **Status:** pending
+- **Status:** scored 0.238 (ref 58495216)
 - **Git commit:** see git log at submission time (branch `phase-3-baseline`)
 - **Kaggle datasets:** as 010 (`casmi26-artifacts` v4, `casmi26-models` v4, `casmi26-libext` v2,
   `casmi26-code` versioned 2026-11-17 22:47 CET) + `casmi26-tier` v1 (new: `db_cur/`, the
@@ -30,14 +30,16 @@ user agreed (2026-11-17 late) to judge structural changes on the LB directly, wi
 | config | np_holdout c2 | np_holdout c2e | nplib c2 | documented nplib c2 | nplib c2e |
 |---|---:|---:|---:|---:|---:|
 | 010 (2.84M DB; pod numbers) | 0.918 | 0.910 | 0.570 | 0.552 | 0.421 |
-| cur (db_cur only) | | | | | |
-| cur_t2 (shipped) | | | | | |
+| cur (db_cur only) | 0.920 | 0.912 | 0.567 | | 0.421 |
+| cur_t2 (shipped) | 0.905 | 0.897 | 0.529 | | 0.394 |
+
+n = 125 np_holdout / 300 nplib_holdout queries (capped); documented-nplib subset not split out.
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Rank:** –
-- **Notebook runtime:** –
+- **Public LB:** 0.238 (008/010: 0.247; −0.009, noise)
+- **Rank:** ~4110 / 5485
+- **Notebook runtime:** 6140 s total (14.7 s/molecule, 400 molecules; Kaggle CPU)
 - **Submission message:** "011 = two-tier: 010 fusion on curated db_cur (1.1M) + full-PubChem
   tier (90M, contrastive + prior) at slots 2/4/6, gated by library cosine 0.9"
 

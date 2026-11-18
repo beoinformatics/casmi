@@ -271,6 +271,8 @@ class Learned(Baseline):
         fwd_model = cfg.pop("fwd_model", "")
         proton_model = cfg.pop("proton_model", "")
         cleave_model = cfg.pop("cleave_model", "")
+        subform_model = cfg.pop("subform_model", "")
+        cfg_diag = cfg.pop("diag_windows", "")  # parquet path: full scored windows (diagnostics)
         if "rerank_adducts" in cfg:
             cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
@@ -298,6 +300,13 @@ class Learned(Baseline):
         if len(fps) != len(self.ranker.db):
             raise ValueError(f"{len(fps):,} fingerprints vs {len(self.ranker.db):,} DB rows")
         self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
+        if subform_model:
+            from casmi.candidates.subform_scorer import SubformScorer
+
+            self.learned.subform = SubformScorer(subform_model)
+        self.diag_path, self.diag_rows = cfg_diag, []
+        if cfg_diag:
+            self.learned.diag = True
         if dump_candidates:
             self.learned.dump_top = 30
         self.ce, self.inst = ce_instrument_columns(train)
@@ -316,6 +325,13 @@ class Learned(Baseline):
             self.ce[q.rows],
             self.inst[q.rows],
         )
+        if self.diag_path and self.learned.diag_win is not None:
+            w = self.learned.diag_win
+            answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
+            self.diag_rows.append(
+                w.assign(qid=q.qid, split=q.split, cond=self._cond, is_answer=w.ik14.isin(answer))
+            )
+            self.learned.diag_win = None
         if self.dump_path and "top" in info:
             answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
             for r, (smi, sc, ik) in enumerate(info["top"], 1):
@@ -325,6 +341,8 @@ class Learned(Baseline):
         return out
 
     def write_dump(self) -> None:
+        if getattr(self, "diag_path", "") and self.diag_rows:
+            pd.concat(self.diag_rows, ignore_index=True).to_parquet(self.diag_path, index=False)
         if self.dump_path and self.dump_rows:
             cols = [
                 "qid",
