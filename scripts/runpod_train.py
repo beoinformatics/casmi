@@ -313,10 +313,17 @@ def main() -> None:
         log("remote: " + " | ".join(r.stdout.split("\n")))
         if args.probe:
             return
-        pod.ssh(  # the image ships without rsync
-            "command -v rsync >/dev/null || "
-            "(apt-get update -qq && apt-get install -y -qq rsync) >/dev/null 2>&1"
-        )
+        for attempt in range(3):  # the image ships without rsync; apt mirrors sometimes hang
+            r = pod.ssh(
+                "command -v rsync >/dev/null || (timeout 240 apt-get update -qq && "
+                "timeout 240 apt-get install -y -qq rsync) >/dev/null 2>&1; command -v rsync",
+                check=False,
+            )
+            if r.returncode == 0:
+                break
+            log(f"rsync install attempt {attempt + 1} failed")
+        else:
+            raise RuntimeError("could not install rsync on the pod")
 
         # code: tracked + untracked, minus data/artifacts/secrets
         files = subprocess.check_output(
