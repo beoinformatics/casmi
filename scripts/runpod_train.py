@@ -46,6 +46,13 @@ UPLOAD = [  # relative to the repo root; competition-derived -> never on a persi
     "artifacts/train/struct_meta_pool.parquet",
     "artifacts/train_alladd/index.npz",  # --all-adducts index (build_train_data.py)
     "artifacts/train_alladd/info.json",
+    "artifacts/library_sim/peaks.npz",  # simulated COCONUT spectra (simulate_library.py)
+    "artifacts/library_sim/meta.parquet",
+    "artifacts/library_sim/structures.parquet",
+    "artifacts/library_sim/config.json",
+    "artifacts/train_sim/index.npz",
+    "artifacts/train_sim/info.json",
+    "artifacts/train_sim/struct_meta_pool.parquet",
 ]
 REMOTE = "/workspace/casmi"
 POLL_FAILURES = 10  # consecutive failed 60 s polls tolerated (network blips) before aborting
@@ -373,6 +380,7 @@ def main() -> None:
         pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
         log("code uploaded")
         uploads = args.upload if args.upload is not None else ([] if args.reuse_pod else UPLOAD)
+        uploads = [u for u in uploads if Path(u).exists()]  # optional data sets not built yet
         if uploads:
             pod.rsync(uploads, f"{REMOTE}/", extra=["--relative"])
             log(f"data uploaded ({time.time() - t0:.0f}s so far)")
