@@ -53,3 +53,37 @@ def test_spec_interface_returns_one_row():
             torch.full((s,), 450.0),
         )
     assert row.shape == (1, 16) and torch.isfinite(row).all()
+
+
+def test_z_head_score_modes():
+    from dataclasses import replace
+
+    m = MergedModel(replace(CFG, z_head=True)).eval()
+    s, p = 2, 8
+    peaks = torch.rand(s, p, 2) * torch.tensor([400.0, 1.0])
+    peaks[..., 0] = peaks[..., 0].sort(-1).values
+    args = (
+        peaks,
+        torch.ones(s, p, dtype=torch.bool),
+        torch.zeros(s, dtype=torch.long),
+        torch.zeros(s, dtype=torch.long),
+        torch.zeros(s, dtype=torch.long),
+        torch.tensor([10.0, 40.0]),
+        torch.full((s,), 450.0),
+    )
+    bits = (torch.rand(5, 64) > 0.5).float()
+    with torch.no_grad():
+        for mode, d in (("emb", 16), ("fz", 64), ("sum", 80)):
+            m.score_mode = mode
+            row, cols = m.spec(*args), m.score_cols(bits)
+            assert row.shape == (1, d) and cols.shape == (5, d)
+        m.score_mode = "sum"
+        m.score_mode = "emb"
+        e = m.spec(*args) @ m.score_cols(bits).T
+        m.score_mode = "fz"
+        f = m.spec(*args) @ m.score_cols(bits).T
+        m.score_mode = "sum"
+        both = m.spec(*args) @ m.score_cols(bits).T
+    assert torch.allclose(both, e + f / 100.0, atol=1e-5)
+    # a checkpoint without the head still loads into a model without it
+    MergedModel(CFG).load_state_dict(MergedModel(CFG).state_dict())

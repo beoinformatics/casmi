@@ -52,6 +52,9 @@ class MergedConfig:
     per_spectrum_peaks: int = 64  # each spectrum's top peaks before merging (as at inference)
     tol_ppm: float = 10.0
     tol_da: float = 0.003
+    z_head: bool = False  # fingerprint-bit logits head (f·z score, as setfp / reference FPNet)
+    score_mode: str = "emb"  # emb | fz | sum (inference; overridable after loading)
+    fz_weight: float = 1.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -189,10 +192,16 @@ class MergedEncoder(nn.Module):
         self.encoder = nn.TransformerEncoder(layer, cfg.n_layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d)
         self.out = nn.Linear(d, cfg.d_emb)
+        if cfg.z_head:
+            self.z = nn.Sequential(nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, cfg.fp_bits))
 
-    def forward(self, tokens, mask, ptok, adduct, mode, instrument, ce, counts, precursor_mz):
+    def forward(self, *a):
+        """L2-normalised embedding (B, d_emb)."""
+        return self.heads(*a)[0]
+
+    def heads(self, tokens, mask, ptok, adduct, mode, instrument, ce, counts, precursor_mz):
         """tokens (B, P, 1 + N_EXTRA), mask (B, P), ptok (B, P) per-token precursor; meta (B,)
-        and counts (B, 2). Returns (B, d_emb) L2-normalised."""
+        and counts (B, 2). Returns (emb (B, d_emb) L2-normalised, z (B, fp_bits) or None)."""
         mz = tokens[..., 0]
         loss = (ptok - mz).clamp(min=0)
         x = torch.cat([self.fourier(mz), self.fourier(loss), tokens[..., 1:]], -1)
@@ -208,7 +217,9 @@ class MergedEncoder(nn.Module):
         x = torch.cat([self.cls.expand(x.shape[0], -1, -1) + meta.unsqueeze(1), x], 1)
         pad = torch.cat([torch.zeros_like(mask[:, :1]), ~mask], 1)
         x = self.encoder(x, src_key_padding_mask=pad)
-        return F.normalize(self.out(self.norm(x[:, 0])), dim=-1)
+        h = self.norm(x[:, 0])
+        z = self.z(h) if self.cfg.z_head else None
+        return F.normalize(self.out(h), dim=-1), z
 
 
 class MergedModel(nn.Module):
@@ -225,12 +236,17 @@ class MergedModel(nn.Module):
             )
         )
         self.logit_scale = nn.Parameter(torch.tensor(math.log(1 / 0.07)))
+        self.score_mode = cfg.score_mode if cfg.z_head else "emb"
+        self.fz_weight = cfg.fz_weight
 
     def scale(self) -> torch.Tensor:
         return self.logit_scale.exp().clamp(max=100.0)
 
     def encode_batch(self, b: dict) -> torch.Tensor:
-        return self.enc(
+        return self.heads_batch(b)[0]
+
+    def heads_batch(self, b: dict):
+        return self.enc.heads(
             b["tokens"],
             b["mask"],
             b["ptok"],
@@ -243,7 +259,7 @@ class MergedModel(nn.Module):
         )
 
     def spec(self, peaks, mask, adduct, mode, instrument, ce, precursor_mz):
-        """The S spectra of ONE molecule (ranker interface) -> (1, d_emb)."""
+        """The S spectra of ONE molecule (ranker interface) -> (1, D) score row (see score_cols)."""
         pk, mk = peaks.cpu().numpy(), mask.cpu().numpy()
         spectra = [(pk[i, mk[i], 0], pk[i, mk[i], 1]) for i in range(len(pk))]
         c, md, pr = ce.cpu().numpy(), mode.cpu().numpy(), precursor_mz.cpu().numpy()
@@ -251,7 +267,7 @@ class MergedModel(nn.Module):
         meta = merged_meta(adduct.cpu().numpy(), md, instrument.cpu().numpy(), c, pr)
         dev = peaks.device
         t = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x), dtype=dt, device=dev)[None]  # noqa: E731
-        return self.enc(
+        emb, z = self.enc.heads(
             t(tok),
             t(m, torch.bool),
             t(ptok),
@@ -262,3 +278,18 @@ class MergedModel(nn.Module):
             t(meta["counts"]),
             t(meta["precursor_mz"]),
         )
+        if self.score_mode == "emb":
+            return emb
+        z = z.float()
+        if self.score_mode == "fz":
+            return z
+        return torch.cat([emb, z * (self.fz_weight / 100.0)], -1)
+
+    def score_cols(self, bits):
+        """(C, fp_bits) -> (C, D) candidate columns matching ``spec`` (``self.mol`` is the
+        MolEncoder, kept under that name so older checkpoints load)."""
+        if self.score_mode == "emb":
+            return self.mol(bits)
+        if self.score_mode == "fz":
+            return bits
+        return torch.cat([self.mol(bits), bits], -1)

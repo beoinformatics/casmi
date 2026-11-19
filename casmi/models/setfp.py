@@ -174,8 +174,6 @@ class SetModel(nn.Module):
 
 def set_losses(model: SetModel, b: dict, w_bce: float = 1.0, w_fz: float = 1.0) -> dict:
     """b: torch batch with set tensors + pos_fp (B, bits) / neg_fp (B, K, bits) unpacked."""
-    from casmi.models.encoders import info_nce
-
     emb, z = model.enc(
         b["peaks"],
         b["mask"],
@@ -186,11 +184,18 @@ def set_losses(model: SetModel, b: dict, w_bce: float = 1.0, w_fz: float = 1.0) 
         b["ce"],
         b["precursor_mz"],
     )
+    return two_head_losses(emb, z, model.molenc, model.scale(), b, w_bce, w_fz)
+
+
+def two_head_losses(emb, z, molenc, scale, b: dict, w_bce: float = 1.0, w_fz: float = 1.0) -> dict:
+    """InfoNCE on the embedding + BCE and an f·z ranking loss on the fingerprint logits."""
+    from casmi.models.encoders import info_nce
+
     z = z.float()
-    pos = model.molenc(b["pos_fp"])
+    pos = molenc(b["pos_fp"])
     bsz, k, nb = b["neg_fp"].shape
-    neg = model.molenc(b["neg_fp"].view(-1, nb)).view(bsz, k, -1)
-    l_emb = info_nce(emb, pos, neg, model.scale())
+    neg = molenc(b["neg_fp"].view(-1, nb)).view(bsz, k, -1)
+    l_emb = info_nce(emb, pos, neg, scale)
     l_bce = F.binary_cross_entropy_with_logits(z, b["pos_fp"])
     # ranking on f·z: positive vs its own hard negatives (bits only differ where structures do)
     fz_pos = (z * b["pos_fp"]).sum(-1, keepdim=True)
@@ -208,3 +213,9 @@ def set_losses(model: SetModel, b: dict, w_bce: float = 1.0, w_fz: float = 1.0) 
         "pos": pos,
         "neg": neg,
     }
+
+
+def merged_losses(model, b: dict, w_bce: float = 1.0, w_fz: float = 1.0) -> dict:
+    """Merged-spectrum model with ``z_head`` (casmi/models/merged.py)."""
+    emb, z = model.heads_batch(b)
+    return two_head_losses(emb, z, model.mol, model.scale(), b, w_bce, w_fz)

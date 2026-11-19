@@ -24,7 +24,7 @@ from casmi.candidates.library import SpectralLibrary
 from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig, tanimoto_packed
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
 from casmi.models.merged import MergedConfig, MergedModel
-from casmi.models.setfp import SetConfig, SetModel, set_losses
+from casmi.models.setfp import SetConfig, SetModel, merged_losses, set_losses
 
 _BITS = None
 
@@ -58,6 +58,12 @@ def forward(model, b):
     return s, pos, neg
 
 
+def two_head(model, b, w_bce, w_fz):
+    if hasattr(model, "heads_batch"):
+        return merged_losses(model, b, w_bce, w_fz)
+    return set_losses(model, b, w_bce, w_fz)
+
+
 @torch.no_grad()
 def evaluate_set(model, sampler, device, n_batches=4, w_bce=1.0, w_fz=1.0) -> dict:
     """Set model holdout: top-1 vs own hard negatives for the emb and the f·z head."""
@@ -66,12 +72,12 @@ def evaluate_set(model, sampler, device, n_batches=4, w_bce=1.0, w_fz=1.0) -> di
     for _ in range(n_batches):
         b = to_torch(sampler.batch(holdout=True), device)
         with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
-            o = set_losses(model, b, w_bce, w_fz)
+            o = two_head(model, b, w_bce, w_fz)
         sp = (o["e"] * o["pos"]).sum(-1, keepdim=True)
         sn = torch.einsum("bd,bkd->bk", o["e"], o["neg"])
         fp_ = (o["z"] * b["pos_fp"]).sum(-1, keepdim=True)
         fn = torch.einsum("bn,bkn->bk", o["z"], b["neg_fp"])
-        single = ~b["smask"][:, 1]
+        single = ~b["smask"][:, 1] if "smask" in b else b["counts"][:, 0] < 0.2
         vals = {
             "holdout_loss": o["loss"].item(),
             "holdout_bce": o["bce"].item(),
@@ -158,6 +164,7 @@ def main() -> None:
     ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
     ap.add_argument("--w-fz", type=float, default=1.0, help="f·z ranking loss weight")
     ap.add_argument("--merged", action="store_true", help="merged-spectrum model (needs --set-k)")
+    ap.add_argument("--z-head", action="store_true", help="merged model: add the f·z bit head")
     ap.add_argument("--d-ff", type=int, default=0, help="merged model FFN width (0 = 4 x d)")
     args = ap.parse_args()
 
@@ -225,6 +232,7 @@ def main() -> None:
                 d_emb=64,
                 dropout=args.dropout,
                 max_peaks=args.max_peaks,
+                z_head=args.z_head,
             )
             if args.tiny
             else MergedConfig(
@@ -233,6 +241,7 @@ def main() -> None:
                 d_ff=args.d_ff or 4 * args.d_model,
                 dropout=args.dropout,
                 max_peaks=args.max_peaks,
+                z_head=args.z_head,
             )
         )
         sampler.merge_cfg = mcfg
@@ -263,6 +272,7 @@ def main() -> None:
         model = SetModel(setcfg).to(device)
     else:
         model = ContrastiveModel(enc).to(device)
+    two_heads = bool(setcfg) or bool(mcfg and mcfg.z_head)
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     t_start = [time.time()]
@@ -310,8 +320,8 @@ def main() -> None:
     for step in range(1, args.steps + 1):
         b = to_torch(stream.next() if stream else sampler.batch(), device)
         with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
-            if setcfg:
-                loss = set_losses(model, b, args.w_bce, args.w_fz)["loss"]
+            if two_heads:
+                loss = two_head(model, b, args.w_bce, args.w_fz)["loss"]
             else:
                 s, pos, neg = forward(model, b)
                 loss = info_nce(s, pos, neg, model.scale())
@@ -333,7 +343,7 @@ def main() -> None:
                 "s_per_step": (time.time() - t1) / step,
                 **(
                     evaluate_set(model, sampler, device, w_bce=args.w_bce, w_fz=args.w_fz)
-                    if setcfg
+                    if two_heads
                     else evaluate(model, sampler, device)
                 ),
             }

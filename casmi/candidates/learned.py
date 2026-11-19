@@ -159,15 +159,13 @@ class LearnedRanker:
         """``fwd``: casmi.models.cleavage.ForwardScorer (used when cfg.fwd_weight > 0);
         ``frag``: casmi.fragment.FragmentScorer (used when cfg.frag_weight > 0)."""
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
+        from dataclasses import replace as _replace
+
+        if hasattr(model, "score_mode") and cfg.score_mode:  # two-head models: scoring head
+            model.score_mode = cfg.score_mode
         if hasattr(model, "encode_batch"):  # merged model: per-spectrum peaks before merging
-            from dataclasses import replace as _replace
-
             self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.per_spectrum_peaks)
-        if hasattr(model, "score_mode"):  # set model: its peak budget and scoring head
-            from dataclasses import replace as _replace
-
-            if cfg.score_mode:
-                model.score_mode = cfg.score_mode
+        elif hasattr(model, "score_mode"):  # set model: its peak budget
             self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.max_peaks)
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
@@ -281,7 +279,7 @@ class LearnedRanker:
             if len(win):
                 s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
-                mol = self.model.mol(bits.to(self.device))
+                mol = getattr(self.model, "score_cols", self.model.mol)(bits.to(self.device))
                 sim = cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
                 if self.diag and self.subform is None:  # model score alone (channel diagnostics)
                     self.diag_win = pd.DataFrame(
