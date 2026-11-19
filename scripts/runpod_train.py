@@ -180,7 +180,12 @@ class Pod:
         if up:
             tar = subprocess.Popen(["tar", "cf", "-", *src], stdout=subprocess.PIPE)
             r = subprocess.run(
-                [*ssh, f"mkdir -p {dst} && tar xf - -C {dst}"], stdin=tar.stdout, timeout=tmo
+                [
+                    *ssh,
+                    f"mkdir -p {dst} && tar xf - --no-same-owner --no-same-permissions -C {dst}",
+                ],
+                stdin=tar.stdout,
+                timeout=tmo,
             )
             tar.wait()
             if r.returncode or tar.returncode:
