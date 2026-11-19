@@ -1315,3 +1315,19 @@ Calibration: gpu3 (relatives in training, like the reference's sid holdout) on t
 within-formula np **0.463**, nplib **0.678** (pipeline c2 np 0.704 / nplib 0.474). Fair gap to
 the reference: nplib −0.06 (different queries: ~noise), **np −0.18**: the deficit is on
 multi-spectrum timsTOF molecules → meta/plan_set_model.md.
+
+## 2026-11-19 · Set model (setfp_judge) and breakdown-curve agreement
+
+**setfp_judge** (`casmi/models/setfp.py`, meta/plan_set_model.md): 17M params, d 384, 4 local +
+2 joint layers, ≤ 6 spectra/molecule, emb + fingerprint (f·z) heads, gpu6 recipe and family
+exclusion, 40k × 192, RTX PRO 4500 115 min (≈ $1.60 incl. 3 failed setups: apt hangs → tar
+transfer). Holdout top-1 vs 64 hard negatives 0.833 emb / 0.777 f·z (gpu6 peak 0.68). Gate at
+step 17k (within-formula MRR np / nplib): emb 0.398 / 0.530, f·z 0.396 / 0.541 vs gpu6 0.396 /
+0.549 — no gain mid-training. Final gate: below.
+
+**Breakdown-curve agreement** (`scripts/bench_ce_curve.py`): per candidate, concordance of
+predicted (ffm = proton_v1 × cleave_v1, energy-conditioned) and observed intensity changes of
+each matched depth-1 fragment across the energies of one adduct group. Same-formula windows of
+the gpu6 diag run; defined for 37 np / 18 nplib queries. np: random 0.291, curve alone 0.376,
+model 0.428, model + 0.25–0.5 × curve 0.430–0.432 (no gain; n = 37, SE ≈ 0.06). nplib (18): noise.
+Signal exists but is redundant with the model score at this coverage.
