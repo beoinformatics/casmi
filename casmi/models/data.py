@@ -31,6 +31,12 @@ class SamplerConfig:
     family_power: float = 0.0  # positive weight *= scaffold-family size ** -family_power
     near_neg_frac: float = 0.0  # share of hard negatives = the window's most similar structures
     holdout_by_family: bool = False  # monitoring holdout = whole scaffold families
+    # set mode (casmi/models/setfp.py): k spectra of one structure per example
+    set_k: int = 0  # max spectra per example; 0 = single-spectrum batches
+    set_p1: float = 0.25  # share of examples with a single spectrum
+    set_same_inst: float = 0.5  # share of multi-spectrum examples drawn from one instrument
+    int_jitter: float = 0.0  # augmentation: intensity *= lognormal(0, int_jitter), max -> 1
+    mz_jitter_ppm: float = 0.0  # augmentation: m/z *= 1 + N(0, ppm * 1e-6)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -109,6 +115,12 @@ class ContrastiveSampler:
                 keep = self.rng.random(len(mz)) >= pd
                 keep[np.argmax(it)] = True  # the base peak stays, so normalisation is unchanged
                 mz, it = mz[keep], it[keep]
+            if augment and self.cfg.int_jitter > 0 and len(it):
+                it = it * np.exp(self.rng.normal(0, self.cfg.int_jitter, len(it)))
+                it = (it / it.max()).astype(np.float32)
+            if augment and self.cfg.mz_jitter_ppm > 0 and len(mz):
+                mz = mz * (1 + self.rng.normal(0, self.cfg.mz_jitter_ppm * 1e-6, len(mz)))
+                mz = mz.astype(np.float32)
             if len(mz) > p:
                 keep = np.sort(np.argpartition(-it, p - 1)[:p])
                 mz, it = mz[keep], it[keep]
@@ -155,8 +167,58 @@ class ContrastiveSampler:
             out[i] = c
         return out
 
+    def _pick_set(self, s: int) -> np.ndarray:
+        """Positions (into self.rows) of 1..set_k spectra of structure index ``s``."""
+        cfg = self.cfg
+        members = self.order[self.start[s] : self.start[s] + self.counts[s]]
+        if len(members) == 1 or self.rng.random() < cfg.set_p1:
+            return members[self.rng.integers(len(members)) :][:1]
+        if self.rng.random() < cfg.set_same_inst:
+            inst = self.inst[members]
+            same = members[inst == inst[self.rng.integers(len(members))]]
+            if len(same) >= 2:
+                members = same
+        k = int(self.rng.integers(2, min(cfg.set_k, len(members)) + 1))
+        return self.rng.choice(members, size=k, replace=False)
+
+    def batch_set(self, holdout: bool = False) -> dict:
+        """Set batches: peaks (B, K, P, 2), mask (B, K, P), smask (B, K), per-spectrum meta
+        (B, K); K = set_k; absent spectra are zero-padded with smask False."""
+        cfg = self.cfg
+        pool = self.hold_s if holdout else self.train_s
+        n = min(cfg.batch_size, len(pool))
+        s = self.rng.choice(pool, size=n, replace=False, p=None if holdout else self.p_train)
+        picks = [self._pick_set(int(x)) for x in s]
+        flat = np.concatenate(picks)
+        sb = self._spectrum_batch(flat, augment=not holdout)
+        kmax, p = cfg.set_k, cfg.max_peaks
+        out = {
+            "peaks": np.zeros((n, kmax, p, 2), np.float32),
+            "mask": np.zeros((n, kmax, p), bool),
+            "smask": np.zeros((n, kmax), bool),
+            "adduct": np.zeros((n, kmax), np.int64),
+            "mode": np.zeros((n, kmax), np.int64),
+            "instrument": np.zeros((n, kmax), np.int64),
+            "ce": np.full((n, kmax), -1.0, np.float32),
+            "precursor_mz": np.zeros((n, kmax), np.float32),
+        }
+        j = 0
+        for i, pk in enumerate(picks):
+            m = len(pk)
+            for key in ("peaks", "mask", "adduct", "mode", "instrument", "ce", "precursor_mz"):
+                out[key][i, :m] = sb[key][j : j + m]
+            out["smask"][i, :m] = True
+            j += m
+        pos = self.struct[[pk[0] for pk in picks]]
+        neg = self._hard_negatives(pos)
+        out["pos_fp"] = np.ascontiguousarray(self.fp[pos])
+        out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
+        return out
+
     def batch(self, holdout: bool = False) -> dict:
         cfg = self.cfg
+        if cfg.set_k:
+            return self.batch_set(holdout)
         if holdout:
             s = self.rng.choice(
                 self.hold_s, size=min(cfg.batch_size, len(self.hold_s)), replace=False

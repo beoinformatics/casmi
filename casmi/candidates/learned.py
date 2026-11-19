@@ -38,6 +38,7 @@ class LearnedConfig:
     w_syn: float = 0.0
     agg: str = "mean"  # per-spectrum similarity combination, see aggregate()
     max_peaks: int = 64
+    score_mode: str = ""  # set model (setfp): emb | fz | sum; "" = the model's own setting
     n_out: int = 25
     # rerank of the top-K DB candidates (by score) with the forward model and the fragmenter:
     #   score += fwd_weight * fwd_cos + frag_weight * frag_share_w
@@ -130,7 +131,12 @@ def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
 def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
     p = Path(path)
     cfg = json.loads((p / "config.json").read_text())
-    model = ContrastiveModel(EncoderConfig(**cfg["encoder"]))
+    if cfg.get("model_type") == "setfp":
+        from casmi.models.setfp import SetConfig, SetModel
+
+        model = SetModel(SetConfig(**cfg["set"]))
+    else:
+        model = ContrastiveModel(EncoderConfig(**cfg["encoder"]))
     model.load_state_dict(torch.load(p / "model.pt", map_location=device))
     return model.to(device).eval(), cfg
 
@@ -149,6 +155,12 @@ class LearnedRanker:
         """``fwd``: casmi.models.cleavage.ForwardScorer (used when cfg.fwd_weight > 0);
         ``frag``: casmi.fragment.FragmentScorer (used when cfg.frag_weight > 0)."""
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
+        if hasattr(model, "score_mode"):  # set model: its peak budget and scoring head
+            from dataclasses import replace as _replace
+
+            if cfg.score_mode:
+                model.score_mode = cfg.score_mode
+            self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.max_peaks)
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0

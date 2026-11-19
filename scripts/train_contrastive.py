@@ -2,6 +2,7 @@
 
     python scripts/train_contrastive.py --steps 200 --tiny          # CPU smoke test
     python scripts/train_contrastive.py --steps 30000 --out artifacts/models/v1   # GPU
+    python scripts/train_contrastive.py --set-k 6 --tiny --steps 50    # set model smoke test
 
 Saves <out>/model.pt (state_dict) + <out>/config.json (encoder, sampler, preprocessing hash,
 split hash, git commit) + <out>/log.jsonl. fp16 autocast on CUDA (T4/P100-compatible).
@@ -22,6 +23,7 @@ import torch
 from casmi.candidates.library import SpectralLibrary
 from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig, tanimoto_packed
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
+from casmi.models.setfp import SetConfig, SetModel, set_losses
 
 _BITS = None
 
@@ -48,6 +50,36 @@ def forward(model, b):
     bsz, k, nb = b["neg_fp"].shape
     neg = model.mol(b["neg_fp"].view(-1, nb)).view(bsz, k, -1)
     return s, pos, neg
+
+
+@torch.no_grad()
+def evaluate_set(model, sampler, device, n_batches=4, w_bce=1.0, w_fz=1.0) -> dict:
+    """Set model holdout: top-1 vs own hard negatives for the emb and the f·z head."""
+    model.eval()
+    rec: dict = {}
+    for _ in range(n_batches):
+        b = to_torch(sampler.batch(holdout=True), device)
+        with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
+            o = set_losses(model, b, w_bce, w_fz)
+        sp = (o["e"] * o["pos"]).sum(-1, keepdim=True)
+        sn = torch.einsum("bd,bkd->bk", o["e"], o["neg"])
+        fp_ = (o["z"] * b["pos_fp"]).sum(-1, keepdim=True)
+        fn = torch.einsum("bn,bkn->bk", o["z"], b["neg_fp"])
+        single = ~b["smask"][:, 1]
+        vals = {
+            "holdout_loss": o["loss"].item(),
+            "holdout_bce": o["bce"].item(),
+            "holdout_top1_vs_hard": (sp > sn.max(-1, keepdim=True).values).float().mean().item(),
+            "holdout_top1_fz": (fp_ > fn.max(-1, keepdim=True).values).float().mean().item(),
+            "holdout_top1_single": (sp > sn.max(-1, keepdim=True).values)[single]
+            .float()
+            .mean()
+            .item(),
+        }
+        for k_, v in vals.items():
+            rec.setdefault(k_, []).append(v)
+    model.train()
+    return {k_: float(np.nanmean(v)) for k_, v in rec.items()}
 
 
 @torch.no_grad()
@@ -107,6 +139,18 @@ def main() -> None:
     ap.add_argument(
         "--holdout-by-family", action="store_true", help="monitoring holdout = scaffold families"
     )
+    # set model (casmi/models/setfp.py, meta/plan_set_model.md)
+    ap.add_argument("--set-k", type=int, default=0, help="spectra per example (0 = gpu3-style)")
+    ap.add_argument("--set-p1", type=float, default=0.25, help="share of single-spectrum examples")
+    ap.add_argument("--set-same-inst", type=float, default=0.5)
+    ap.add_argument("--int-jitter", type=float, default=0.0)
+    ap.add_argument("--mz-jitter-ppm", type=float, default=0.0)
+    ap.add_argument("--max-peaks", type=int, default=64)
+    ap.add_argument("--d-model", type=int, default=384)
+    ap.add_argument("--n-local", type=int, default=4)
+    ap.add_argument("--n-set", type=int, default=2)
+    ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
+    ap.add_argument("--w-fz", type=float, default=1.0, help="f·z ranking loss weight")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -135,6 +179,12 @@ def main() -> None:
         family_power=args.family_power,
         near_neg_frac=args.near_neg_frac,
         holdout_by_family=args.holdout_by_family,
+        max_peaks=args.max_peaks,
+        set_k=args.set_k,
+        set_p1=args.set_p1,
+        set_same_inst=args.set_same_inst,
+        int_jitter=args.int_jitter,
+        mz_jitter_ppm=args.mz_jitter_ppm,
     )
     t0 = time.time()
     lib = SpectralLibrary(args.library)
@@ -154,14 +204,48 @@ def main() -> None:
         flush=True,
     )
 
-    model = ContrastiveModel(enc).to(device)
+    setcfg = None
+    if args.set_k:
+        setcfg = (
+            SetConfig(
+                d_model=64,
+                n_local=1,
+                n_set=1,
+                n_heads=4,
+                d_ff=128,
+                mol_hidden=256,
+                d_emb=64,
+                dropout=args.dropout,
+                max_peaks=args.max_peaks,
+            )
+            if args.tiny
+            else SetConfig(
+                d_model=args.d_model,
+                n_local=args.n_local,
+                n_set=args.n_set,
+                d_ff=4 * args.d_model,
+                dropout=args.dropout,
+                max_peaks=args.max_peaks,
+            )
+        )
+        model = SetModel(setcfg).to(device)
+    else:
+        model = ContrastiveModel(enc).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    t_start = [time.time()]
+
+    def progress(s: int) -> float:
+        """Share of the run done: by steps, or by wall clock under --max-minutes (whichever is
+        further), so a time-capped run still completes its cosine decay."""
+        p = s / args.steps
+        if args.max_minutes:
+            p = max(p, (time.time() - t_start[0]) / (args.max_minutes * 60))
+        return min(1.0, p)
+
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt,
-        lambda s: (
-            min(1, (s + 1) / args.warmup) * 0.5 * (1 + math.cos(math.pi * min(1, s / args.steps)))
-        ),
+        lambda s: min(1, (s + 1) / args.warmup) * 0.5 * (1 + math.cos(math.pi * progress(s))),
     )
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
 
@@ -173,6 +257,7 @@ def main() -> None:
     except Exception:
         commit = "unknown"
     config = {
+        **({"model_type": "setfp", "set": setcfg.to_dict()} if setcfg else {}),
         "encoder": enc.to_dict(),
         "sampler": scfg.to_dict(),
         "args": vars(args),
@@ -188,11 +273,15 @@ def main() -> None:
     stream = BatchStream(sampler, args.workers, args.seed) if args.workers else None
     model.train()
     t1, run_loss = time.time(), []
+    t_start[0] = t1
     for step in range(1, args.steps + 1):
         b = to_torch(stream.next() if stream else sampler.batch(), device)
         with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
-            s, pos, neg = forward(model, b)
-            loss = info_nce(s, pos, neg, model.scale())
+            if setcfg:
+                loss = set_losses(model, b, args.w_bce, args.w_fz)["loss"]
+            else:
+                s, pos, neg = forward(model, b)
+                loss = info_nce(s, pos, neg, model.scale())
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -209,7 +298,11 @@ def main() -> None:
                 "lr": sched.get_last_lr()[0],
                 "scale": model.scale().item(),
                 "s_per_step": (time.time() - t1) / step,
-                **evaluate(model, sampler, device),
+                **(
+                    evaluate_set(model, sampler, device, w_bce=args.w_bce, w_fz=args.w_fz)
+                    if setcfg
+                    else evaluate(model, sampler, device)
+                ),
             }
             run_loss = []
             print(json.dumps(rec), flush=True)
