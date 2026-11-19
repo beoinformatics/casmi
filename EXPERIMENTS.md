@@ -1377,3 +1377,25 @@ re-centred on [M+H]+ / [M-H]-, peaks above it dropped; +5.4k structures), own fa
 filter (artifacts/train_alladd/struct_meta_pool.parquet). Within-formula MRR emb np 0.448,
 nplib 0.559 (mergedz 0.459 / 0.565): no gain. Public labelled data is exhausted
 (MassBank/GNPS +0.5 % structures); the simulated-COCONUT prototype is paused (decisions.md).
+
+## 2026-11-19 — Frozen DreaMS + adapter (dreams_judge): weaker on timsTOF, best on negative mode
+
+DreaMS ssl_model (own port, casmi/models/dreams.py) frozen; per spectrum [precursor token, mean
+peak token] (2048) cached for the 2.04M training spectra (20 min on an RTX PRO 4500); adapter
+d512 × 2 layers over a molecule's ≤ 9 spectra + conditioning, InfoNCE vs MolEncoder, 64 hard
+negatives, family-excluded; 40k steps in 18 min. Run cost ~$0.50 (+ $4.70 lost to a stalled
+upload on the first attempt; runpod_train now has rsync I/O timeouts).
+
+Within-formula MRR np / nplib: dreams 0.368 / 0.556 (gpu6 0.396 / 0.549, mergedz emb
+0.459 / 0.565). By query polarity (np / nplib):
+
+| | pos only | neg only | both |
+|---|---|---|---|
+| mergedz | 0.438 / 0.567 | 0.488 / 0.617 | 0.473 / 0.505 |
+| dreams | 0.379 / 0.541 | **0.524 / 0.641** | 0.340 / 0.504 |
+
+Not the expected pattern: DreaMS (pretrained positive-mode only) is best on negative-only
+queries and weakest on positive timsTOF (np) and two-polarity molecules. Ensembles: merged + dreams
+np −0.034 (CI −0.068..−0.002), nplib +0.011 (n.s.); gpu6 + dreams nplib +0.027. Reading: the
+gap is on timsTOF positive spectra (instrument domain; DreaMS's GeMS is mostly Orbitrap) and in
+combining polarities (the adapter only sees per-spectrum summaries; merging peaks did better).
