@@ -21,5 +21,5 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 013 | 2026-11-18 | [013-strict-mode](013-strict-mode.md) | = 011 | 0.238 | = 011 | tripwire passed: no input anomaly on hidden test; gap is model/prior quality |
 | 014 | 2026-11-18 | [014-ref-abl-noforward](014-ref-abl-noforward.md) | – (not our code) | 0.388 | −0.097 vs 012 | REF ablation: 012 with ICEBERG / GLACIER / N1 scoring budgets set to 1 s (frozen cell 41, 3 lines) |
 | 015 | 2026-11-18 | [015-ref-abl-noforward-nopubchem](015-ref-abl-noforward-nopubchem.md) | – (not our code) | 0.378 | −0.010 vs 014 | REF ablation: 014 + PubChem channel off (frozen cell 34 subprocess try-block replaced by pass; PC = {}) |
-| 016 | 2026-11-19 | [016-pool-train-coconut](016-pool-train-coconut.md) | – | – | – | 010 + candidate pool train ∪ COCONUT (702k); probe for the pool lever |
+| 016 | 2026-11-19 | [016-pool-train-coconut](016-pool-train-coconut.md) | error | – | – | 010 + candidate pool train ∪ COCONUT (702k); probe for the pool lever |
 | 017 | 2026-11-19 | [017-ref-abl-noforward-noengine2](017-ref-abl-noforward-noengine2.md) | – (not our code) | – | – | REF ablation: 014 + second engine off |

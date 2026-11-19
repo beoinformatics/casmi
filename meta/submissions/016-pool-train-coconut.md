@@ -1,7 +1,7 @@
 # 016 · 010 on the train ∪ COCONUT pool
 
 - **Date:** 2026-11-19 (built 2026-11-18)
-- **Status:** submitted 01:38 CET (ref 58532588, kernel v23), scoring
+- **Status:** submitted 01:38 CET (ref 58532588, kernel v23), **failed: Notebook Threw Exception** (hidden-test rerun)
 - **Git commit:** `6c389a4` (branch `phase-3-baseline`)
 - **Kaggle notebook:** `bindewald/casmi26-inference` (version pushed 2026-11-18 evening)
 - **Config:** 010 config + `"db": "db"`, `"db_keep": ["in_train", "in_coconut"]`
@@ -29,3 +29,12 @@ Median window 70 candidates (vs ~160 with the 2.84M DB); 6/30 lists filled from 
 
 - **Public LB:** –
 - **Notebook runtime:** –
+
+## Failure (2026-11-19)
+
+Hidden-test rerun threw. Reproduced locally (synthetic masses in pool gaps): the 013 strict tripwire
+`STRICT: no candidates for <mid> at any window (10, 30, 100 ppm)`: some hidden-test molecule has no
+train ∪ COCONUT structure within 100 ppm (the stand-in test is all train structures, so the commit
+run passed). Fix `463fb1f`: after the restricted windows, slots still empty are filled from the
+full DB (so PubChem-only structures can only appear below every restricted-pool candidate). List
+lengths now equal 010's on the same input. Resubmit as 016b.
