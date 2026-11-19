@@ -1296,3 +1296,17 @@ answer's formula the model still trails gpu6 (0.443–0.466 vs 0.516), and the b
 (z(gpu6) + 0.5 z(cosine)) adds only +0.02 (0.476 → 0.498; np 0.246 → 0.265). Verdict: not a
 lever at this data scale; parked. The 0.77 training-holdout MRR was an artefact of true-formula
 annotation and small candidate sets.
+
+## 2026-11-19 · Model channel vs the reference FPNet (within-formula MRR)
+
+`evaluate.py --predictor learned` (gpu6_fam_pool, prior 0.1, pool restricted to train ∪ COCONUT,
+c2, `diag_windows`), truth rank by model score alone among window candidates of the truth's
+formula:
+
+| split | ours (gpu6_fam_pool) | reference FPNet f·z (their notes, sim10_s2, own np/nplib folds) |
+|---|---|---|
+| np_holdout (125) | 0.396 (median group 34) | 0.639 |
+| nplib_holdout (299, truth in pool 273) | 0.549 (median group 16) | 0.739 |
+
+Different query sets, so ±0.05 is not meaningful, but a 0.19–0.24 gap is: the model channel is
+the bottleneck (pipeline c2: np 0.681, nplib 0.369). Decision: model work before any ranker work.

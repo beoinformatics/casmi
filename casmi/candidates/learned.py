@@ -263,6 +263,15 @@ class LearnedRanker:
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 mol = self.model.mol(bits.to(self.device))
                 sim = cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
+                if self.diag and self.subform is None:  # model score alone (channel diagnostics)
+                    self.diag_win = pd.DataFrame(
+                        {
+                            "ik14": win.ik14.to_numpy(),
+                            "formula": win.formula.to_numpy(),
+                            "sim": sim,
+                            "prior": doc_prior(win, cfg),
+                        }
+                    )
                 if self.diag and self.subform is not None:
                     fpw = np.asarray(self.fp[win.index.to_numpy()])
                     d = self.subform.score(
