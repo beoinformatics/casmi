@@ -131,7 +131,11 @@ def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
 def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
     p = Path(path)
     cfg = json.loads((p / "config.json").read_text())
-    if cfg.get("model_type") == "setfp":
+    if cfg.get("model_type") == "merged":
+        from casmi.models.merged import MergedConfig, MergedModel
+
+        model = MergedModel(MergedConfig(**cfg["merged"]))
+    elif cfg.get("model_type") == "setfp":
         from casmi.models.setfp import SetConfig, SetModel
 
         model = SetModel(SetConfig(**cfg["set"]))
@@ -155,6 +159,10 @@ class LearnedRanker:
         """``fwd``: casmi.models.cleavage.ForwardScorer (used when cfg.fwd_weight > 0);
         ``frag``: casmi.fragment.FragmentScorer (used when cfg.frag_weight > 0)."""
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
+        if hasattr(model, "encode_batch"):  # merged model: per-spectrum peaks before merging
+            from dataclasses import replace as _replace
+
+            self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.per_spectrum_peaks)
         if hasattr(model, "score_mode"):  # set model: its peak budget and scoring head
             from dataclasses import replace as _replace
 

@@ -23,6 +23,7 @@ import torch
 from casmi.candidates.library import SpectralLibrary
 from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig, tanimoto_packed
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
+from casmi.models.merged import MergedConfig, MergedModel
 from casmi.models.setfp import SetConfig, SetModel, set_losses
 
 _BITS = None
@@ -43,6 +44,11 @@ def to_torch(b: dict, device) -> dict:
 
 
 def forward(model, b):
+    if hasattr(model, "encode_batch"):  # merged-spectrum model
+        s = model.encode_batch(b)
+        pos = model.mol(b["pos_fp"])
+        bsz, k, nb = b["neg_fp"].shape
+        return s, pos, model.mol(b["neg_fp"].view(-1, nb)).view(bsz, k, -1)
     s = model.spec(
         b["peaks"], b["mask"], b["adduct"], b["mode"], b["instrument"], b["ce"], b["precursor_mz"]
     )
@@ -151,6 +157,8 @@ def main() -> None:
     ap.add_argument("--n-set", type=int, default=2)
     ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
     ap.add_argument("--w-fz", type=float, default=1.0, help="f·z ranking loss weight")
+    ap.add_argument("--merged", action="store_true", help="merged-spectrum model (needs --set-k)")
+    ap.add_argument("--d-ff", type=int, default=0, help="merged model FFN width (0 = 4 x d)")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -185,6 +193,7 @@ def main() -> None:
         set_same_inst=args.set_same_inst,
         int_jitter=args.int_jitter,
         mz_jitter_ppm=args.mz_jitter_ppm,
+        merged=args.merged,
     )
     t0 = time.time()
     lib = SpectralLibrary(args.library)
@@ -204,8 +213,31 @@ def main() -> None:
         flush=True,
     )
 
-    setcfg = None
-    if args.set_k:
+    setcfg, mcfg = None, None
+    if args.merged:
+        mcfg = (
+            MergedConfig(
+                d_model=64,
+                n_layers=2,
+                n_heads=4,
+                d_ff=128,
+                mol_hidden=256,
+                d_emb=64,
+                dropout=args.dropout,
+                max_peaks=args.max_peaks,
+            )
+            if args.tiny
+            else MergedConfig(
+                d_model=args.d_model,
+                n_layers=args.n_local,
+                d_ff=args.d_ff or 4 * args.d_model,
+                dropout=args.dropout,
+                max_peaks=args.max_peaks,
+            )
+        )
+        sampler.merge_cfg = mcfg
+        model = MergedModel(mcfg).to(device)
+    elif args.set_k:
         setcfg = (
             SetConfig(
                 d_model=64,
@@ -258,6 +290,7 @@ def main() -> None:
         commit = "unknown"
     config = {
         **({"model_type": "setfp", "set": setcfg.to_dict()} if setcfg else {}),
+        **({"model_type": "merged", "merged": mcfg.to_dict()} if mcfg else {}),
         "encoder": enc.to_dict(),
         "sampler": scfg.to_dict(),
         "args": vars(args),

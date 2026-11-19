@@ -1331,3 +1331,8 @@ each matched depth-1 fragment across the energies of one adduct group. Same-form
 the gpu6 diag run; defined for 37 np / 18 nplib queries. np: random 0.291, curve alone 0.376,
 model 0.428, model + 0.25–0.5 × curve 0.430–0.432 (no gain; n = 37, SE ≈ 0.06). nplib (18): noise.
 Signal exists but is redundant with the model score at this coverage.
+
+**setfp_judge final gate** (within-formula np / nplib): emb **0.409 / 0.559**, f·z 0.400 / 0.555
+vs gpu6 0.396 / 0.549 (+0.01, noise; target was +0.08 on np). Pipeline c2 (emb, prior 0.1): np
+0.634 (gpu6 0.681), nplib 0.407 (0.369). Gate failed: joint reading of ≤ 6 spectra (390 tokens)
+does not transfer to isomer discrimination. Next: merged-spectrum model (casmi/models/merged.py).

@@ -37,6 +37,7 @@ class SamplerConfig:
     set_same_inst: float = 0.5  # share of multi-spectrum examples drawn from one instrument
     int_jitter: float = 0.0  # augmentation: intensity *= lognormal(0, int_jitter), max -> 1
     mz_jitter_ppm: float = 0.0  # augmentation: m/z *= 1 + N(0, ppm * 1e-6)
+    merged: bool = False  # set draws merged into one consensus peak list (casmi/models/merged.py)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -215,8 +216,68 @@ class ContrastiveSampler:
         out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
         return out
 
+    def _raw(self, row: int, augment: bool):
+        """One library spectrum with the configured augmentations, no peak cap."""
+        cfg = self.cfg
+        mz, it = self.lib.spectrum(row)
+        mz, it = np.asarray(mz, np.float32), np.asarray(it, np.float32)
+        if not augment or len(mz) == 0:
+            return mz, it
+        if cfg.peak_dropout > 0 and len(mz) > 1:
+            keep = self.rng.random(len(mz)) >= cfg.peak_dropout
+            keep[np.argmax(it)] = True
+            mz, it = mz[keep], it[keep]
+        if cfg.int_jitter > 0:
+            it = it * np.exp(self.rng.normal(0, cfg.int_jitter, len(it)))
+            it = (it / it.max()).astype(np.float32)
+        if cfg.mz_jitter_ppm > 0:
+            mz = mz * (1 + self.rng.normal(0, cfg.mz_jitter_ppm * 1e-6, len(mz)))
+            mz = mz.astype(np.float32)
+        return mz, it
+
+    def batch_merged(self, holdout: bool = False) -> dict:
+        """Set draws (as batch_set) merged per example: tokens (B, P, 9), mask, ptok, meta."""
+        from casmi.models.merged import MergedConfig, merge, merged_meta
+
+        cfg = self.cfg
+        mcfg = getattr(self, "merge_cfg", None) or MergedConfig()
+        pool = self.hold_s if holdout else self.train_s
+        n = min(cfg.batch_size, len(pool))
+        s = self.rng.choice(pool, size=n, replace=False, p=None if holdout else self.p_train)
+        p = mcfg.max_peaks
+        out = {
+            "tokens": np.zeros((n, p, 9), np.float32),
+            "mask": np.zeros((n, p), bool),
+            "ptok": np.zeros((n, p), np.float32),
+            "adduct": np.zeros(n, np.int64),
+            "mode": np.zeros(n, np.int64),
+            "instrument": np.zeros(n, np.int64),
+            "ce": np.zeros(n, np.float32),
+            "counts": np.zeros((n, 2), np.float32),
+            "precursor_mz": np.zeros(n, np.float32),
+        }
+        pos = np.empty(n, np.int64)
+        for i, x in enumerate(s):
+            k = self._pick_set(int(x))
+            r = self.rows[k]
+            spectra = [self._raw(int(row), not holdout) for row in r]
+            ces = self.ce[k].astype(np.float64)
+            modes, precs = self.mode_idx[r], self.prec[r]
+            tok, m, ptok = merge(spectra, ces, modes, precs, mcfg)
+            meta = merged_meta(self.adduct_idx[r], modes, self.inst[k], ces, precs)
+            out["tokens"][i], out["mask"][i], out["ptok"][i] = tok, m, ptok
+            for key in ("adduct", "mode", "instrument", "ce", "counts", "precursor_mz"):
+                out[key][i] = meta[key]
+            pos[i] = self.struct[k[0]]
+        neg = self._hard_negatives(pos)
+        out["pos_fp"] = np.ascontiguousarray(self.fp[pos])
+        out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
+        return out
+
     def batch(self, holdout: bool = False) -> dict:
         cfg = self.cfg
+        if cfg.merged:
+            return self.batch_merged(holdout)
         if cfg.set_k:
             return self.batch_set(holdout)
         if holdout:
