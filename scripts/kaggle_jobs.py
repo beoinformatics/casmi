@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 RDKIT_WHEEL_DS = "metric/rdkit-2026-3-3-wheel"
+COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
 EVAL_FILES = [
     "splits/row_assign.parquet",
     "splits/structures.parquet",
@@ -87,6 +88,12 @@ if not os.path.exists(os.path.join(run, "scripts")):
 if not os.path.exists(os.path.join(run, "out")):
     os.symlink("/kaggle/working/out", os.path.join(run, "out"))
 os.makedirs("/kaggle/working/out", exist_ok=True)
+# --competition: the competition files (train.parquet ...) as data/raw, read in place
+comp = glob.glob("/kaggle/input/**/train.parquet", recursive=True)
+if comp and not os.path.exists(os.path.join(run, "data", "raw")):
+    os.makedirs(os.path.join(run, "data"), exist_ok=True)
+    os.symlink(os.path.dirname(comp[0]), os.path.join(run, "data", "raw"))
+    print("data/raw ->", os.path.dirname(comp[0]))
 # two-tier inputs: casmi26-tier (db_cur/, db_full/cid_meta.parquet) + casmi26-db-full (db/) +
 # casmi26-fp-full (chunked fingerprints) -> one real artifacts/db_full directory
 tier = glob.glob("/kaggle/input/**/casmi_tier.json", recursive=True)
@@ -171,6 +178,11 @@ def main() -> None:
         help="extra datasets to attach, e.g. casmi26-tier casmi26-db-full casmi26-fp-full",
     )
     ap.add_argument("--parallel", type=int, default=1, help="jobs at once (shards), 4 cores shared")
+    ap.add_argument(
+        "--competition",
+        action="store_true",
+        help="attach the competition data (train.parquet as data/raw) for builds that need peaks",
+    )
     ap.add_argument("--skip-dataset", action="store_true", help="don't rebuild/upload casmi26-eval")
     ap.add_argument("--internet", action="store_true", help="kernel with internet (pip installs)")
     ap.add_argument("--pip", nargs="*", default=[], help="packages to pip install at kernel start")
@@ -256,7 +268,7 @@ def main() -> None:
                     RDKIT_WHEEL_DS,
                     *[x if "/" in x else f"{args.user}/{x}" for x in args.sources],
                 ],
-                "competition_sources": [],
+                "competition_sources": [COMPETITION] if args.competition else [],
                 "kernel_sources": [],
             },
             indent=2,
