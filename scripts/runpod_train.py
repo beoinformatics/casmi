@@ -271,6 +271,7 @@ def main() -> None:
         help="training script; anything but train_contrastive.py is run as "
         "`python SCRIPT --out OUT SCRIPT_ARGS` with --upload inputs instead of the default set",
     )
+    ap.add_argument("--extra-upload", nargs="*", default=[], help="files added to the upload list")
     ap.add_argument("--script-args", default="", help="flags for --script (non-contrastive)")
     ap.add_argument(
         "--keep", action="store_true", help="do NOT terminate the pod at the end (reuse it later)"
@@ -381,7 +382,7 @@ def main() -> None:
         pod.rsync(files, f"{REMOTE}/", extra=["--relative"])
         log("code uploaded")
         uploads = args.upload if args.upload is not None else ([] if args.reuse_pod else UPLOAD)
-        uploads = [u for u in uploads if Path(u).exists()]  # optional data sets not built yet
+        uploads = [u for u in [*uploads, *args.extra_upload] if Path(u).exists()]  # optional sets
         if uploads:
             pod.rsync(uploads, f"{REMOTE}/", extra=["--relative"])
             log(f"data uploaded ({time.time() - t0:.0f}s so far)")

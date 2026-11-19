@@ -131,6 +131,14 @@ def doc_prior(win: pd.DataFrame, cfg: LearnedConfig) -> np.ndarray:
 def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
     p = Path(path)
     cfg = json.loads((p / "config.json").read_text())
+    if cfg.get("model_type") == "dreams":
+        from casmi.models.dreams import load_backbone
+        from casmi.models.dreams_adapter import AdapterConfig, DreamsAdapterModel
+
+        model = DreamsAdapterModel(AdapterConfig(**cfg["adapter"]))
+        model.load_state_dict(torch.load(p / "model.pt", map_location=device))
+        model.attach_backbone(load_backbone(model.cfg.dreams_ckpt).to(device))
+        return model.to(device).eval(), cfg
     if cfg.get("model_type") == "merged":
         from casmi.models.merged import MergedConfig, MergedModel
 
@@ -164,7 +172,8 @@ class LearnedRanker:
         if hasattr(model, "score_mode") and cfg.score_mode:  # two-head models: scoring head
             model.score_mode = cfg.score_mode
         if hasattr(model, "encode_batch"):  # merged model: per-spectrum peaks before merging
-            self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.per_spectrum_peaks)
+            per = getattr(model.cfg, "per_spectrum_peaks", None) or model.cfg.n_peaks
+            self.cfg = cfg = _replace(cfg, max_peaks=per)
         elif hasattr(model, "score_mode"):  # set model: its peak budget
             self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.max_peaks)
         self.device = torch.device(device)

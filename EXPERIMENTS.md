@@ -1369,3 +1369,11 @@ Prior-weight sweep, pipeline c2 (np / nplib): gpu6 0.1 .681/.369, 0.2 .728/.336,
 merged 0.1 .657/.395, 0.2 .714/.359, 0.3 .731/.315. Both models gain equally from the prior on
 np, so the np pipeline score mostly measures the prior; model work is judged on within-formula
 MRR from now on (user decision, meta/decisions.md).
+
+## 2026-11-19 — Extra adducts (mergedz_alladd): no gain
+
+mergedz + 356k spectra in other singly charged adducts (mostly dimers, monomer view: precursor
+re-centred on [M+H]+ / [M-H]-, peaks above it dropped; +5.4k structures), own family-exclusion
+filter (artifacts/train_alladd/struct_meta_pool.parquet). Within-formula MRR emb np 0.448,
+nplib 0.559 (mergedz 0.459 / 0.565): no gain. Public labelled data is exhausted
+(MassBank/GNPS +0.5 % structures); the simulated-COCONUT prototype is paused (decisions.md).

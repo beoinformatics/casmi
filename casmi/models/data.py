@@ -43,6 +43,9 @@ class SamplerConfig:
     # non-test adducts (dimers, multiply charged, ...): precursor re-centred on the monomer
     # [M+H]+ / [M-H]- and peaks above it + 2 Da dropped (index built with --all-adducts)
     monomer_view: bool = False
+    # frozen DreaMS summaries (N_index, 2048) float16, aligned with the index rows
+    # (casmi/models/dreams_adapter.py); batches then carry "emb" instead of peaks
+    dreams_cache: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -291,8 +294,48 @@ class ContrastiveSampler:
         out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
         return out
 
+    def batch_dreams(self, holdout: bool = False) -> dict:
+        """Set draws of cached DreaMS summaries: emb (B, K, 2048), smask (B, K), meta (B, K)."""
+        cfg = self.cfg
+        if getattr(self, "_dcache", None) is None:
+            self._dcache = np.load(cfg.dreams_cache, mmap_mode="r")
+        pool = self.hold_s if holdout else self.train_s
+        n = min(cfg.batch_size, len(pool))
+        s = self.rng.choice(pool, size=n, replace=False, p=None if holdout else self.p_train)
+        kmax = cfg.set_k
+        out = {
+            "emb": np.zeros((n, kmax, self._dcache.shape[1]), np.float16),
+            "smask": np.zeros((n, kmax), bool),
+            "adduct": np.zeros((n, kmax), np.int64),
+            "mode": np.zeros((n, kmax), np.int64),
+            "instrument": np.zeros((n, kmax), np.int64),
+            "ce": np.full((n, kmax), -1.0, np.float32),
+            "precursor_mz": np.zeros((n, kmax), np.float32),
+        }
+        pos = np.empty(n, np.int64)
+        for i, x in enumerate(s):
+            k = np.sort(self._pick_set(int(x)))
+            r, m = self.rows[k], len(k)
+            e = self._dcache[k].astype(np.float32)
+            if not holdout and cfg.int_jitter > 0:  # feature noise as augmentation
+                e = e + self.rng.normal(0, 0.05, e.shape).astype(np.float32) * e.std()
+            out["emb"][i, :m] = e
+            out["smask"][i, :m] = True
+            out["adduct"][i, :m] = self.adduct_idx[r]
+            out["mode"][i, :m] = self.mode_idx[r]
+            out["instrument"][i, :m] = self.inst[k]
+            out["ce"][i, :m] = self.ce[k]
+            out["precursor_mz"][i, :m] = self.prec[r]
+            pos[i] = self.struct[k[0]]
+        neg = self._hard_negatives(pos)
+        out["pos_fp"] = np.ascontiguousarray(self.fp[pos])
+        out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
+        return out
+
     def batch(self, holdout: bool = False) -> dict:
         cfg = self.cfg
+        if cfg.dreams_cache:
+            return self.batch_dreams(holdout)
         if cfg.merged:
             return self.batch_merged(holdout)
         if cfg.set_k:

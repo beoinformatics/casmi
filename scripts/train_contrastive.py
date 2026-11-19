@@ -22,6 +22,7 @@ import torch
 
 from casmi.candidates.library import SpectralLibrary
 from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig, tanimoto_packed
+from casmi.models.dreams_adapter import AdapterConfig, DreamsAdapterModel
 from casmi.models.encoders import ContrastiveModel, EncoderConfig, info_nce
 from casmi.models.merged import MergedConfig, MergedModel
 from casmi.models.setfp import SetConfig, SetModel, merged_losses, set_losses
@@ -56,6 +57,33 @@ def forward(model, b):
     bsz, k, nb = b["neg_fp"].shape
     neg = model.mol(b["neg_fp"].view(-1, nb)).view(bsz, k, -1)
     return s, pos, neg
+
+
+def build_dreams_cache(lib, index_path, out, ckpt, device, chunk=8192) -> None:
+    """One pass of frozen DreaMS over the training index -> (N_index, 2048) float16 .npy."""
+    from casmi.models.dreams import load_backbone
+    from casmi.models.dreams_adapter import D_SUMMARY, embed_rows
+
+    rows = np.load(index_path)["rows"]
+    bb = load_backbone(ckpt).to(device).eval()
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    tmp = str(out) + ".tmp.npy"
+    mm = np.lib.format.open_memmap(tmp, "w+", np.float16, (len(rows), D_SUMMARY))
+    prec = lib.meta.precursor_mz.to_numpy()
+    t0 = time.time()
+    for s in range(0, len(rows), chunk):
+        r = rows[s : s + chunk]
+        mm[s : s + len(r)] = embed_rows(bb, [lib.spectrum(int(x)) for x in r], prec[r], device)
+        if (s // chunk) % 25 == 0:
+            print(
+                f"dreams cache {s + len(r):,}/{len(rows):,} ({time.time() - t0:.0f}s)", flush=True
+            )
+    mm.flush()
+    del mm
+    Path(tmp).rename(out)
+    del bb
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 def two_head(model, b, w_bce, w_fz):
@@ -159,6 +187,14 @@ def main() -> None:
     ap.add_argument("--mz-jitter-ppm", type=float, default=0.0)
     ap.add_argument("--max-peaks", type=int, default=64)
     ap.add_argument("--d-model", type=int, default=384)
+    ap.add_argument(
+        "--dreams-cache",
+        default="",
+        help="frozen DreaMS summaries .npy (built here on first use) -> DreaMS adapter model",
+    )
+    ap.add_argument("--dreams-ckpt", default="data/external/dreams/ssl_model.ckpt")
+    ap.add_argument("--adapter-d", type=int, default=512)
+    ap.add_argument("--adapter-layers", type=int, default=2)
     ap.add_argument("--n-local", type=int, default=4)
     ap.add_argument("--n-set", type=int, default=2)
     ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
@@ -207,12 +243,15 @@ def main() -> None:
         mz_jitter_ppm=args.mz_jitter_ppm,
         merged=args.merged,
         monomer_view=args.monomer_view,
+        dreams_cache=args.dreams_cache,
     )
     t0 = time.time()
     idx_info = json.loads((Path(args.index).parent / "info.json").read_text())
     # simulated / external spectra referenced by the index (scripts/simulate_library.py)
     lib = SpectralLibrary(args.library, extra=idx_info.get("library_extra", []))
     fp = np.load(args.fp, mmap_mode="r")
+    if args.dreams_cache and not Path(args.dreams_cache).exists():
+        build_dreams_cache(lib, args.index, args.dreams_cache, args.dreams_ckpt, device)
     sampler = ContrastiveSampler(lib, fp, args.index, scfg)
     print(
         f"data ready in {time.time() - t0:.0f}s: {len(sampler):,} train structures, "
@@ -228,8 +267,16 @@ def main() -> None:
         flush=True,
     )
 
-    setcfg, mcfg = None, None
-    if args.merged:
+    setcfg, mcfg, acfg = None, None, None
+    if args.dreams_cache:
+        acfg = AdapterConfig(
+            d_model=args.adapter_d,
+            n_layers=args.adapter_layers,
+            dropout=args.dropout,
+            dreams_ckpt=args.dreams_ckpt,
+        )
+        model = DreamsAdapterModel(acfg).to(device)
+    elif args.merged:
         mcfg = (
             MergedConfig(
                 d_model=64,
@@ -309,6 +356,7 @@ def main() -> None:
     config = {
         **({"model_type": "setfp", "set": setcfg.to_dict()} if setcfg else {}),
         **({"model_type": "merged", "merged": mcfg.to_dict()} if mcfg else {}),
+        **({"model_type": "dreams", "adapter": acfg.to_dict()} if acfg else {}),
         "encoder": enc.to_dict(),
         "sampler": scfg.to_dict(),
         "args": vars(args),
