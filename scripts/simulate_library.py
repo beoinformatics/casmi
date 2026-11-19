@@ -5,7 +5,8 @@ extra library (SpectralLibrary layout) plus a training index = base index + simu
 
     python scripts/simulate_library.py --n 100000 --workers 4
     python scripts/build_struct_meta.py --index artifacts/train_sim/index.npz \\
-        --extra-holdout artifacts/splits/pool_ik14.txt --out artifacts/train_sim/struct_meta_pool.parquet
+        --extra-holdout artifacts/splits/pool_ik14.txt \\
+        --out artifacts/train_sim/struct_meta_pool.parquet
 
 Validation answers (and pool structures) are never simulated; their chemical relatives are
 removed at training time by the usual family exclusion (struct_meta max_tan_val). Resumable:
