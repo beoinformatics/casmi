@@ -1336,3 +1336,24 @@ Signal exists but is redundant with the model score at this coverage.
 vs gpu6 0.396 / 0.549 (+0.01, noise; target was +0.08 on np). Pipeline c2 (emb, prior 0.1): np
 0.634 (gpu6 0.681), nplib 0.407 (0.369). Gate failed: joint reading of ≤ 6 spectra (390 tokens)
 does not transfer to isomer discrimination. Next: merged-spectrum model (casmi/models/merged.py).
+
+## 2026-11-19 — Merged-spectrum model (merged_judge): first real model-channel gain on np
+
+All spectra of a molecule merged into one consensus peak list (≤ 96 ions; per ion: max/mean
+intensity, share of spectra, m/z spread, energy of maximum, intensity–energy rank slope, polarity).
+d256 × 4 layers (gpu6 size), set_k 9, family-excluded (struct_meta_pool, exclude_val_sim 0.7),
+40k steps × 256, RunPod 80 min. Training check top-1 vs 64 hard negatives 0.78.
+
+Within-formula MRR (model score alone, train ∪ COCONUT, c2):
+
+| model | np_holdout (125) | nplib_holdout (273) |
+|---|---|---|
+| gpu6 | 0.396 | 0.549 |
+| setfp | 0.409 | 0.559 |
+| **merged** | **0.456** | **0.559** |
+| reference FPNet | 0.639 | 0.739 |
+
+Paired vs gpu6: np +0.060 (95 % CI +0.018…+0.105; 55 better / 33 worse), nplib +0.010
+(−0.022…+0.043). Gate target np ≥ 0.48 not reached, but the gain is significant on np.
+Pipeline c2 (prior 0.1, weights tuned for gpu6): np 0.657 (gpu6 0.681), nplib 0.395 (0.369):
+the within-formula gain does not yet carry through the full ranking on np.
