@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from casmi import chem
+from casmi.formula import M_PROTON
 from casmi.models import featurize as F
 
 
@@ -38,6 +40,9 @@ class SamplerConfig:
     int_jitter: float = 0.0  # augmentation: intensity *= lognormal(0, int_jitter), max -> 1
     mz_jitter_ppm: float = 0.0  # augmentation: m/z *= 1 + N(0, ppm * 1e-6)
     merged: bool = False  # set draws merged into one consensus peak list (casmi/models/merged.py)
+    # non-test adducts (dimers, multiply charged, ...): precursor re-centred on the monomer
+    # [M+H]+ / [M-H]- and peaks above it + 2 Da dropped (index built with --all-adducts)
+    monomer_view: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -99,6 +104,13 @@ class ContrastiveSampler:
         )
         self.mode_idx = (meta.ionization_mode.to_numpy() == "negative").astype(np.int64)
         self.prec = meta.precursor_mz.to_numpy().astype(np.float32)
+        self.cap = np.full(len(meta), np.inf, np.float32)
+        if cfg.monomer_view:
+            other = ~meta.adduct.isin(chem.TEST_ADDUCTS).to_numpy()
+            sign = np.where(self.mode_idx == 1, -1.0, 1.0)
+            mono = (meta.mass.to_numpy() + sign * M_PROTON).astype(np.float32)
+            self.prec = np.where(other, mono, self.prec).astype(np.float32)
+            self.cap = np.where(other, mono + 2.0, np.inf).astype(np.float32)
 
     def __len__(self) -> int:
         return len(self.train_s)
@@ -221,6 +233,11 @@ class ContrastiveSampler:
         cfg = self.cfg
         mz, it = self.lib.spectrum(row)
         mz, it = np.asarray(mz, np.float32), np.asarray(it, np.float32)
+        if np.isfinite(self.cap[row]):
+            keep = mz <= self.cap[row]
+            mz, it = mz[keep], it[keep]
+            if len(it) and it.max() > 0:
+                it = (it / it.max()).astype(np.float32)
         if not augment or len(mz) == 0:
             return mz, it
         if cfg.peak_dropout > 0 and len(mz) > 1:

@@ -164,6 +164,11 @@ def main() -> None:
     ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
     ap.add_argument("--w-fz", type=float, default=1.0, help="f·z ranking loss weight")
     ap.add_argument("--merged", action="store_true", help="merged-spectrum model (needs --set-k)")
+    ap.add_argument(
+        "--monomer-view",
+        action="store_true",
+        help="non-test adducts seen as the monomer (use with an --all-adducts index)",
+    )
     ap.add_argument("--z-head", action="store_true", help="merged model: add the f·z bit head")
     ap.add_argument("--d-ff", type=int, default=0, help="merged model FFN width (0 = 4 x d)")
     args = ap.parse_args()
@@ -201,6 +206,7 @@ def main() -> None:
         int_jitter=args.int_jitter,
         mz_jitter_ppm=args.mz_jitter_ppm,
         merged=args.merged,
+        monomer_view=args.monomer_view,
     )
     t0 = time.time()
     lib = SpectralLibrary(args.library)
