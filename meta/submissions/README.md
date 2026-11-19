@@ -22,5 +22,5 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 014 | 2026-11-18 | [014-ref-abl-noforward](014-ref-abl-noforward.md) | – (not our code) | 0.388 | −0.097 vs 012 | REF ablation: 012 with ICEBERG / GLACIER / N1 scoring budgets set to 1 s (frozen cell 41, 3 lines) |
 | 015 | 2026-11-18 | [015-ref-abl-noforward-nopubchem](015-ref-abl-noforward-nopubchem.md) | – (not our code) | 0.378 | −0.010 vs 014 | REF ablation: 014 + PubChem channel off (frozen cell 34 subprocess try-block replaced by pass; PC = {}) |
 | 016 | 2026-11-19 | [016-pool-train-coconut](016-pool-train-coconut.md) | error | – | – | 010 + candidate pool train ∪ COCONUT (702k); probe for the pool lever |
-| 016b | 2026-11-19 | [016b-pool-train-coconut-fill](016b-pool-train-coconut-fill.md) | pending | – | – | 016 + full-DB fill for unfillable slots (016 threw) |
+| 016b | 2026-11-19 | [016b-pool-train-coconut-fill](016b-pool-train-coconut-fill.md) | – | 0.259 | – | 016 + full-DB fill for unfillable slots (016 threw) |
 | 017 | 2026-11-19 | [017-ref-abl-noforward-noengine2](017-ref-abl-noforward-noengine2.md) | – (not our code) | 0.347 | – | REF ablation: 014 + second engine off |

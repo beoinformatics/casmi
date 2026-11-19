@@ -1,7 +1,7 @@
 # 016b · pool train ∪ COCONUT, full-DB fill
 
 - **Date:** 2026-11-19
-- **Status:** shipping (build/ship_016b.sh)
+- **Status:** scored (ref 58540939, kernel v24, submitted 05:28 CET)
 - **Git commit:** `463fb1f`
 - **Kaggle notebook:** `bindewald/casmi26-inference` (version: see below)
 
@@ -18,4 +18,12 @@ structures from the candidate pool.
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** 0.259
+
+## Reading
+
+016b − 010 = +0.012, inside LB noise (SE ≈ 0.035). **The candidate pool is not the lever**: our
+engine on the reference's 0.7M pool scores like on our 2.84M pool. The reference main engine on the
+same pool is ≈ 0.34 (017, incl. ≈ +0.01 PubChem channel), so the ≈ 0.09 gap is in how candidates
+are scored/ranked, not in which candidates exist. Commit run: 18.75 s/molecule, 32 lists widened,
+0 short.
