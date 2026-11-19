@@ -209,7 +209,9 @@ def main() -> None:
         monomer_view=args.monomer_view,
     )
     t0 = time.time()
-    lib = SpectralLibrary(args.library)
+    idx_info = json.loads((Path(args.index).parent / "info.json").read_text())
+    # simulated / external spectra referenced by the index (scripts/simulate_library.py)
+    lib = SpectralLibrary(args.library, extra=idx_info.get("library_extra", []))
     fp = np.load(args.fp, mmap_mode="r")
     sampler = ContrastiveSampler(lib, fp, args.index, scfg)
     print(

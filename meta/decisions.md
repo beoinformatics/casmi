@@ -5,6 +5,25 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-19 — More data for the model: unused adducts, simulated natural products
+
+**Evidence:** train already holds every major public library (MSnLib, RIKEN, GNPS, MassBank,
+MoNA, MS-DIAL, spectraverse); MassBank/GNPS add 1,449 structures (+0.5 %). Training on close
+relatives of the validation molecules (gpu3 vs gpu6) is worth +0.07 within-formula np, more than
+any architecture change: chemistry coverage matters. The merged model overfits after ~25k steps
+(train loss 0.45, held-out 0.99), so capacity is not the limit.
+
+**Decision (user, "yes to all"):** (1) train on the 358k spectra in non-test adducts
+(mostly dimers, seen as the monomer: `--monomer-view`, +5.9k structures); (2) prototype
+simulated spectra for 100k COCONUT structures with our own forward model (ffm; cosine to real
+spectra only 0.15, so a test of the idea, not of a good simulator); (3) **ICEBERG (simulator)
+and DreaMS (pretrained encoder) are approved for consideration** if the prototype shows a gain;
+licences to be checked (both MIT as far as known) before anything ships.
+
+**What would change it:** neither (1) nor (2) moves within-formula np on the judge run.
+
+---
+
 ## 2026-11-19 — The pool was not the lever either: the gap is the scoring engine
 
 **Evidence:** 016b (our pipeline on the reference's 0.7M train ∪ COCONUT pool) 0.259 vs 010
