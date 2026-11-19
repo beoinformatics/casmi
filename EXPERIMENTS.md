@@ -1357,3 +1357,15 @@ Paired vs gpu6: np +0.060 (95 % CI +0.018…+0.105; 55 better / 33 worse), nplib
 (−0.022…+0.043). Gate target np ≥ 0.48 not reached, but the gain is significant on np.
 Pipeline c2 (prior 0.1, weights tuned for gpu6): np 0.657 (gpu6 0.681), nplib 0.395 (0.369):
 the within-formula gain does not yet carry through the full ranking on np.
+
+## 2026-11-19 — Merged model + fingerprint-bit head (mergedz_judge): no gain; prior sweep
+
+Same setup as merged_judge plus the f·z head (2048 Morgan bits, BCE + ranking over the hard
+negatives). Within-formula MRR np / nplib: emb 0.459 / 0.565, fz 0.427 / 0.543, sum 0.466 /
+0.551 (merged 0.456 / 0.559, gpu6 0.396 / 0.549). The bit head alone is worse than the embedding
+and adds nothing on top (the reference predicts 10,226 bits of several fingerprint types).
+
+Prior-weight sweep, pipeline c2 (np / nplib): gpu6 0.1 .681/.369, 0.2 .728/.336, 0.3 .738/.304;
+merged 0.1 .657/.395, 0.2 .714/.359, 0.3 .731/.315. Both models gain equally from the prior on
+np, so the np pipeline score mostly measures the prior; model work is judged on within-formula
+MRR from now on (user decision, meta/decisions.md).
