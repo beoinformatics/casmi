@@ -46,6 +46,7 @@ UPLOAD = [  # relative to the repo root; competition-derived -> never on a persi
     "artifacts/train/struct_meta_pool.parquet",
     "artifacts/train_alladd/index.npz",  # --all-adducts index (build_train_data.py)
     "artifacts/train_alladd/info.json",
+    "artifacts/train_alladd/struct_meta_pool.parquet",
     "artifacts/library_sim/peaks.npz",  # simulated COCONUT spectra (simulate_library.py)
     "artifacts/library_sim/meta.parquet",
     "artifacts/library_sim/structures.parquet",
