@@ -232,14 +232,23 @@ class Pod:
             sh,
             *extra,
         ]
+        # --timeout: abort after 180 s without I/O (a stalled upload once hung 3 h 20 min on a
+        # paid pod, 2026-11-19); --partial lets the retry resume
+        args.insert(1, "--timeout=180")
         args += [*src, host + dst] if up else [host + src[0], dst]
-        r = subprocess.run(args, timeout=int(max(60, self.deadline - time.time())))
-        if (
-            r.returncode == 23
-        ):  # partial transfer: attribute (chown/chmod) errors on network volumes
-            log("rsync: files transferred, some attributes not set (code 23)")
-        elif r.returncode:
-            raise subprocess.CalledProcessError(r.returncode, args)
+        for attempt in range(1, 4):
+            self.check_deadline()
+            try:
+                r = subprocess.run(args, timeout=int(max(60, self.deadline - time.time())))
+            except subprocess.TimeoutExpired:
+                r = subprocess.CompletedProcess(args, 255)
+            if r.returncode == 23:  # partial transfer: attribute (chown/chmod) errors
+                log("rsync: files transferred, some attributes not set (code 23)")
+                return
+            if r.returncode == 0:
+                return
+            log(f"rsync failed (code {r.returncode}), attempt {attempt}/3")
+        raise subprocess.CalledProcessError(r.returncode, args)
 
 
 def main() -> None:
