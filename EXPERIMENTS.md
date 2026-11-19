@@ -1310,3 +1310,8 @@ formula:
 
 Different query sets, so ±0.05 is not meaningful, but a 0.19–0.24 gap is: the model channel is
 the bottleneck (pipeline c2: np 0.681, nplib 0.369). Decision: model work before any ranker work.
+
+Calibration: gpu3 (relatives in training, like the reference's sid holdout) on the same runs:
+within-formula np **0.463**, nplib **0.678** (pipeline c2 np 0.704 / nplib 0.474). Fair gap to
+the reference: nplib −0.06 (different queries: ~noise), **np −0.18**: the deficit is on
+multi-spectrum timsTOF molecules → meta/plan_set_model.md.
