@@ -169,8 +169,39 @@ class Pod:
             timeout=600,
         )
 
+    has_rsync = True
+
+    def _tar(self, src: list[str], dst: str, up: bool) -> None:
+        """rsync stand-in when the pod has no rsync (apt hangs on some hosts): tar over ssh.
+        Uploads keep the relative paths (like --relative); downloads copy a directory's
+        contents (``src/``) or one file."""
+        ssh = ["ssh", *self._ssh_opts(), "-p", str(self.port), f"root@{self.ip}"]
+        tmo = int(max(60, self.deadline - time.time()))
+        if up:
+            tar = subprocess.Popen(["tar", "cf", "-", *src], stdout=subprocess.PIPE)
+            r = subprocess.run(
+                [*ssh, f"mkdir -p {dst} && tar xf - -C {dst}"], stdin=tar.stdout, timeout=tmo
+            )
+            tar.wait()
+            if r.returncode or tar.returncode:
+                raise RuntimeError(f"tar upload failed ({r.returncode}, {tar.returncode})")
+            return
+        s0 = src[0]
+        if s0.endswith("/"):
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            remote = subprocess.Popen([*ssh, f"tar cf - -C {s0} ."], stdout=subprocess.PIPE)
+            r = subprocess.run(["tar", "xf", "-", "-C", dst], stdin=remote.stdout, timeout=tmo)
+            remote.wait()
+            if r.returncode or remote.returncode:
+                raise RuntimeError(f"tar download failed ({r.returncode}, {remote.returncode})")
+        else:
+            with open(dst, "wb") as f:
+                subprocess.run([*ssh, f"cat {s0}"], stdout=f, timeout=tmo, check=True)
+
     def rsync(self, src: list[str], dst: str, up: bool = True, extra: list[str] = ()) -> None:
         self.check_deadline()
+        if not self.has_rsync:
+            return self._tar(src, dst, up)
         sh = "ssh " + " ".join(self._ssh_opts()) + f" -p {self.port}"
         host = f"root@{self.ip}:"
         # no owner/group: network volumes refuse chown and rsync would exit 23 after transferring
@@ -313,7 +344,7 @@ def main() -> None:
         log("remote: " + " | ".join(r.stdout.split("\n")))
         if args.probe:
             return
-        for attempt in range(3):  # the image ships without rsync; apt mirrors sometimes hang
+        for attempt in range(2):  # the image ships without rsync; apt mirrors sometimes hang
             r = pod.ssh(
                 "command -v rsync >/dev/null || (timeout 240 apt-get update -qq && "
                 "timeout 240 apt-get install -y -qq rsync) >/dev/null 2>&1; command -v rsync",
@@ -323,7 +354,8 @@ def main() -> None:
                 break
             log(f"rsync install attempt {attempt + 1} failed")
         else:
-            raise RuntimeError("could not install rsync on the pod")
+            log("no rsync on the pod: transferring with tar over ssh")
+            pod.has_rsync = False
 
         # code: tracked + untracked, minus data/artifacts/secrets
         files = subprocess.check_output(
