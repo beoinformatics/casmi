@@ -5,6 +5,23 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-19 — The pool was not the lever either: the gap is the scoring engine
+
+**Evidence:** 016b (our pipeline on the reference's 0.7M train ∪ COCONUT pool) 0.259 vs 010
+0.247 on our 2.84M pool: neutral. Reference ablations: full 0.485, no forward models 0.388, + no
+PubChem channel 0.378, + no second engine 0.347 (014 − 017 ≈ +0.04). Same pool, reference main
+engine ≈ 0.34 vs ours ≈ 0.25. Every prior/pool/slot change since 003 landed at 0.24–0.26: that
+band is our engine's level, not a symptom of priors or dilution.
+
+**Decision:** stop prior/pool/slot experiments. Next work is the scoring engine itself: a
+component-by-component comparison (library search, analogue propagation, ranker trained on
+whole-engine simulations, feature set) on our validation, then rebuild the biggest missing piece
+MIT-clean. Forward models (≈ +0.10 in the reference) are the second lever.
+
+**Would change it:** a component comparison that shows no single difference worth ≥ 0.03.
+
+---
+
 ## 2026-11-18 — 011 scored 0.238; substructure model parked; reproduce the public 0.488 stack
 
 **Evidence:** 011 (two-tier, full-PubChem slots 2/4/6) 0.238 vs best 0.247: since 003 (0.239)
