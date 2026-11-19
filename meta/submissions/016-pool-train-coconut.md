@@ -1,7 +1,7 @@
 # 016 · 010 on the train ∪ COCONUT pool
 
 - **Date:** 2026-11-19 (built 2026-11-18)
-- **Status:** built; commit run on Kaggle; not yet submitted
+- **Status:** submitted 01:38 CET (ref 58532588, kernel v23), scoring
 - **Git commit:** `6c389a4` (branch `phase-3-baseline`)
 - **Kaggle notebook:** `bindewald/casmi26-inference` (version pushed 2026-11-18 evening)
 - **Config:** 010 config + `"db": "db"`, `"db_keep": ["in_train", "in_coconut"]`
