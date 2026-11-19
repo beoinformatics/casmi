@@ -97,6 +97,7 @@ def main() -> None:
     ap.add_argument("--fwd-model", default="", help="cleavage model dir (fwd_cos feature)")
     ap.add_argument("--proton-model", default="", help="casmi.models.proton dir (frag_charge)")
     ap.add_argument("--cleave-model", default="", help="with --proton-model: ffm_* features")
+    ap.add_argument("--db-keep", nargs="*", default=[], help="CandidateDB.restrict flags")
     ap.add_argument("--fwd-max-heavy", type=int, default=45)
     ap.add_argument("--analog", default="")
     ap.add_argument("--analog-exact", type=int, default=0)
@@ -134,7 +135,13 @@ def main() -> None:
         fwd_kw["proton_model"] = args.proton_model
     if args.cleave_model:
         fwd_kw["cleave_model"] = args.cleave_model
-    pred = Learned(model=args.model, db=args.db, library_extra=tuple(args.library_extra), **fwd_kw)
+    pred = Learned(
+        model=args.model,
+        db=args.db,
+        library_extra=tuple(args.library_extra),
+        **fwd_kw,
+        db_keep=tuple(args.db_keep),
+    )
     std_of = pred.ranker.std_of
     picked, qrows = pick_pool(
         rows, assign, args.db, std_of, args.n, thr, args.seed, args.max_query_spectra

@@ -46,6 +46,7 @@ def main() -> None:
     ap.add_argument("--fwd-model", default="", help="cleavage model dir (fwd_cos feature)")
     ap.add_argument("--proton-model", default="", help="casmi.models.proton dir (frag_charge)")
     ap.add_argument("--cleave-model", default="", help="with --proton-model: ffm_* features")
+    ap.add_argument("--db-keep", nargs="*", default=[], help="CandidateDB.restrict flags")
     ap.add_argument("--fwd-max-heavy", type=int, default=45)
     ap.add_argument("--analog", default="", help="AnalogIndex dir (adds the an_* features)")
     ap.add_argument("--analog-exact", type=int, default=0, help="modified-cosine re-scored rows")
@@ -99,7 +100,12 @@ def main() -> None:
         fwd_kw["proton_model"] = args.proton_model
     if args.cleave_model:
         fwd_kw["cleave_model"] = args.cleave_model
-    pred = Learned(model=args.model, library_extra=tuple(args.library_extra), **fwd_kw)
+    pred = Learned(
+        model=args.model,
+        library_extra=tuple(args.library_extra),
+        **fwd_kw,
+        db_keep=tuple(args.db_keep),
+    )
     aidx = None
     if args.analog:
         from casmi.candidates.analog import AnalogIndex

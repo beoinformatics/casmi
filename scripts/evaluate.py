@@ -180,9 +180,11 @@ class Baseline:
         db: str = "artifacts/db/candidates.parquet",
         library: str = "artifacts/library",
         library_extra=(),
+        db_keep=(),
         **cfg,
     ):
-        """``library_extra``: external library dirs (scripts/build_external_library.py) searched
+        """``db_keep``: keep only DB rows with any of these flags (CandidateDB.restrict).
+        ``library_extra``: external library dirs (scripts/build_external_library.py) searched
         next to the train library; their spectra of held-out structures are removed under every
         condition except c1/c1s/c1x."""
         from casmi.candidates.baseline import BaselineConfig, BaselineRanker
@@ -191,7 +193,12 @@ class Baseline:
 
         self.lib = SpectralLibrary(library, extra=tuple(library_extra))
         st = load_structures(library, tuple(library_extra))
-        self.ranker = BaselineRanker(self.lib, CandidateDB(db), st, BaselineConfig(**cfg))
+        cdb = CandidateDB(db)
+        if db_keep:
+            print(
+                f"candidate pool {list(db_keep)}: {cdb.restrict(list(db_keep)):,} rows"
+            )
+        self.ranker = BaselineRanker(self.lib, cdb, st, BaselineConfig(**cfg))
 
     def external_std(self, std_ik14s: set[str], db_path: str = "") -> set[str]:
         """Standard IK14s among ``std_ik14s`` that an external source (PubChem/COCONUT) holds."""
@@ -258,7 +265,8 @@ class Learned(Baseline):
         """``fp`` defaults to the fingerprints next to ``db`` (chunked store or .npy).
         ``dump_candidates``: parquet path; the ranked DB window (top 30) of every query and
         condition is recorded there (scripts/bench_feature.py)."""
-        super().__init__(db=db, library=library, library_extra=library_extra)
+        db_keep = cfg.pop("db_keep", ())
+        super().__init__(db=db, library=library, library_extra=library_extra, db_keep=db_keep)
         self.dump_path, self.dump_rows, self._cond = dump_candidates, [], ""
         from casmi.candidates.fpstore import fp_path, load_fp
         from casmi.candidates.learned import (
