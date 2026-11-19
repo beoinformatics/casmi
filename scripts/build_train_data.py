@@ -44,6 +44,17 @@ def main() -> None:
     use &= ~library_junk(meta)
     if not args.all_adducts:
         use &= meta.adduct.isin(chem.TEST_ADDUCTS).to_numpy()
+    else:
+        # singly charged only: a z >= 2 precursor mixes 1+ and 2+ fragments that no peak-wise
+        # rescaling can separate, and the library cut peaks above its (halved) precursor m/z
+        def z1(a):
+            try:
+                return abs(chem.parse_adduct(a).charge) == 1
+            except ValueError:
+                return False
+
+        ok = {a: z1(a) for a in meta.adduct.unique()}
+        use &= meta.adduct.map(ok).to_numpy(bool)
 
     db_ik = pq.read_table(args.db, columns=["ik14"]).column(0).to_pandas()
     db_row = pd.Series(np.arange(len(db_ik)), index=db_ik.values)
