@@ -22,6 +22,12 @@ licences to be checked (both MIT as far as known) before anything ships.
 
 **What would change it:** neither (1) nor (2) moves within-formula np on the judge run.
 
+**Update (same day, user concern):** simulation paused after 15k structures (chunks kept,
+resumable). The simulator was trained on the same train spectra, so its output adds no new
+measurements, only its generalisation, and at cosine 0.15 to real spectra that is mostly wrong.
+Real new information comes from the unused adducts and from unlabelled real spectra (DreaMS
+pretraining); the forward model is better used as a ranking-time second opinion than as data.
+
 ---
 
 ## 2026-11-19 — The pool was not the lever either: the gap is the scoring engine
