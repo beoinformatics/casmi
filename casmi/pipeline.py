@@ -338,6 +338,7 @@ def run(
     db_keep = cfg.pop("db_keep", [])
     if db_keep:
         print(f"candidate pool restricted to {db_keep}: {db.restrict(db_keep):,} rows", flush=True)
+    keep_mask = db.keep
     if probe:
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     st = load_structures(str(art / "library"), lib_extra)
@@ -384,7 +385,14 @@ def run(
         extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
         out, info, seen, ppm, fill_ppm = [], {}, set(), FALLBACK_PPM[0], None
         n_want = getattr(base_cfg, "n_out", 25)
-        for p in FALLBACK_PPM:  # widen the window until the list is full (new structures appended)
+        # widen the window until the list is full (new structures appended); a restricted pool
+        # (db_keep) is lifted only for the slots it cannot fill (hidden-test 016 crashed on
+        # molecules with no train/COCONUT structure within 100 ppm)
+        passes = [(p, True) for p in FALLBACK_PPM]
+        if keep_mask is not None:
+            passes += [(p, False) for p in FALLBACK_PPM]
+        for p, restricted in passes:
+            db.keep = keep_mask if restricted else None
             ranker.cfg = replace(base_cfg, ppm=p)
             o, inf = ranker.rank(
                 g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
@@ -400,6 +408,7 @@ def run(
                     out.append(smi)
             if len(out) >= n_want:
                 break
+        db.keep = keep_mask
         if strict and not out:
             raise RuntimeError(f"STRICT: no candidates for {mid} at any window {FALLBACK_PPM}")
         if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
