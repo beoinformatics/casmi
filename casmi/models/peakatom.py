@@ -47,6 +47,9 @@ class PeakAtomConfig:
     # True: the peak-fragment score alone ranks the candidates in training (the two-tower model
     # only chooses which negatives); False: it is a correction added to the two-tower score
     standalone: bool = True
+    # peak-to-peak self-attention after each cross layer: peaks coordinate their explanations
+    # (complementary halves of one cleavage, competing claims on one fragment)
+    peak_self: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -208,6 +211,19 @@ class PeakAtomModel(nn.Module):
         self.cross = nn.ModuleList(
             CrossLayer(d, cfg.n_heads, cfg.dropout) for _ in range(cfg.cross_layers)
         )
+        if cfg.peak_self:
+            self.peak_self = nn.ModuleList(
+                nn.TransformerEncoderLayer(
+                    d,
+                    cfg.n_heads,
+                    4 * d,
+                    cfg.dropout,
+                    activation="gelu",
+                    batch_first=True,
+                    norm_first=True,
+                )
+                for _ in range(cfg.cross_layers)
+            )
         self.norm = nn.LayerNorm(d)
         self.head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
         if not cfg.standalone:  # a correction: start as the two-tower model
@@ -260,8 +276,10 @@ class PeakAtomModel(nn.Module):
         if ab == "phi_zero":  # no mass matches: fragments by structure only
             phi = torch.zeros_like(phi)
         p = tok
-        for layer in self.cross:
+        for i, layer in enumerate(self.cross):
             p = layer(p, f, fmask, phi)
+            if self.cfg.peak_self:
+                p = self.peak_self[i](p, src_key_padding_mask=~pmask)
         w = peak_w * pmask.float()
         w = w / w.sum(-1, keepdim=True).clamp(min=1e-6)
         pooled = (self.norm(p) * w.unsqueeze(-1)).sum(1)

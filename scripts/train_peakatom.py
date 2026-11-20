@@ -126,6 +126,12 @@ def main() -> None:
     ap.add_argument(
         "--correction", action="store_true", help="cross score added to the two-tower score"
     )
+    ap.add_argument("--gnn-layers", type=int, default=4)
+    ap.add_argument("--cross-layers", type=int, default=2)
+    ap.add_argument("--peak-self", action="store_true", help="peak self-attention per cross layer")
+    ap.add_argument("--n-sample", type=int, default=23, help="window negatives with graphs")
+    ap.add_argument("--n-cross", type=int, default=15, help="hardest of those in the cross loss")
+    ap.add_argument("--eval-batches", type=int, default=16, help="fixed holdout batches")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -135,7 +141,12 @@ def main() -> None:
     mcfg = MergedConfig(**icfg["merged"])
     ia = icfg["args"]
     pcfg = PeakAtomConfig(
-        **({"n_sample": 7, "n_cross": 3} if args.tiny else {}), standalone=not args.correction
+        gnn_layers=args.gnn_layers,
+        cross_layers=args.cross_layers,
+        peak_self=args.peak_self,
+        n_sample=7 if args.tiny else args.n_sample,
+        n_cross=3 if args.tiny else args.n_cross,
+        standalone=not args.correction,
     )
     scfg = SamplerConfig(
         batch_size=args.batch,
@@ -222,12 +233,20 @@ def main() -> None:
         topx = (tot.argmax(1) == 0).float().mean()
         return lo["loss"] + args.w_cross * l_x, l_x, top2, topx
 
+    # fixed holdout batches (same molecules, decoys and spectra at every check and in every run
+    # with the same seed and sizes), kept on the CPU
+    rng_state = sampler.rng.bit_generator.state
+    sampler.rng = np.random.default_rng(10_000 + args.seed)
+    eval_set = [sampler.batch(holdout=True) for _ in range(args.eval_batches)]
+    sampler.rng = np.random.default_rng()
+    sampler.rng.bit_generator.state = rng_state
+
     @torch.no_grad()
-    def evaluate(n=8):
+    def evaluate():
         model.eval()
         r = {"holdout_cross_ce": [], "holdout_top1_twotower": [], "holdout_top1_pf": []}
-        for _ in range(n):
-            b = to_torch(sampler.batch(holdout=True), device)
+        for eb in eval_set:
+            b = to_torch(eb, device)
             _, l_x, t2, tx = step_losses(b, False)
             r["holdout_cross_ce"].append(l_x.item())
             r["holdout_top1_twotower"].append(t2.item())
