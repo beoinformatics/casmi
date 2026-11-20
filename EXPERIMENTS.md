@@ -1581,3 +1581,18 @@ aromatic C–C 45 < C–Cl 120 (meV/mode). Gate (398 queries, within formula, np
   every score drops. Next: competing-channel kinetics instead of independent survival.
 - Note: the overall-table rows for trend alone are inflated (all-NaN queries tie at rank 1);
   read trend only on the CE-series subset.
+
+## 2026-11-20 · Count model: competing-channel survival, charge retention; physics pipeline
+
+Same gate (398 queries, within formula, np / nplib; artifacts/cmp/count_comp.parquet):
+counts x barriers 0.458 / 0.590; + competing-channel survival S = exp(−Σ internal k_b(γx)),
+ring pairs sqrt(k_i k_j): γ 0.3 0.431 / 0.527, γ 0.5 0.397 / 0.499, γ 0.7 0.379 / 0.488 (worse the
+more energy the fragment keeps; best = none); + charge retention (2 P(keeps charge), proton_v1)
+0.447 / 0.582; survival 0.5 + charge 0.396 / 0.501. Barriers fitted on observed cleavages already
+contain further breaking, so explicit survival double-counts it. Neither ships.
+Physics pipeline: `casmi/physics.py` (PhysicsScorer, equal to the gate harness to 1e-9,
+tests/test_physics.py), `casmi/candidates/physrank.py` (library hits, then the mass window:
+<= 400 candidates by depth-1 physics score, top 40 re-scored at depth 2), pipeline cfg
+`{"ranker": "physics", "bond_table": "cleave/bond_table_x.parquet"}`. 15 parity molecules:
+4.4 s/molecule, 4.1 GB. ProtonScorer fingerprint cache was 200k x 1024 floats (0.8 GB per
+process): now a parameter (5,000 in multi-process / pipeline use).

@@ -99,14 +99,16 @@ class ProtonModel(nn.Module):
 class ProtonScorer:
     """Inference wrapper: P(fragment A keeps the charge) for SMILES pairs, with caching."""
 
-    def __init__(self, path: str, device: str = "cpu"):
+    def __init__(self, path: str, device: str = "cpu", fp_cache: int = 200_000):
+        """``fp_cache``: fragment fingerprints kept (n_bits float32 each: 200k x 1024 = 0.8 GB;
+        use a few thousand in multi-process or memory-tight runs)."""
         cfg = json.loads((Path(path) / "config.json").read_text())["model"]
         self.cfg = ProtonConfig(**cfg)
         self.model = ProtonModel(self.cfg)
         self.model.load_state_dict(torch.load(Path(path) / "model.pt", map_location=device))
         self.model.eval()
         self.device = device
-        self._fp = lru_cache(maxsize=200_000)(self._fp_uncached)  # bounded per scorer
+        self._fp = lru_cache(maxsize=fp_cache)(self._fp_uncached)  # bounded per scorer
 
     def _fp_uncached(self, smiles: str) -> np.ndarray:
         return frag_fingerprint(smiles, self.cfg.n_bits, self.cfg.radius).astype(np.float32)
@@ -151,7 +153,9 @@ class CleavageProbModel(nn.Module):
 class CleavageProbScorer:
     """Inference wrapper for CleavageProbModel over fragment SMILES pairs."""
 
-    def __init__(self, path: str, device: str = "cpu"):
+    def __init__(self, path: str, device: str = "cpu", fp_cache: int = 200_000):
+        """``fp_cache``: fragment fingerprints kept (n_bits float32 each: 200k x 1024 = 0.8 GB;
+        use a few thousand in multi-process or memory-tight runs)."""
         cfg = json.loads((Path(path) / "config.json").read_text())["model"]
         self.cfg = ProtonConfig(**cfg)
         self.model = CleavageProbModel(self.cfg)

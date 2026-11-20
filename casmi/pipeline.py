@@ -220,10 +220,33 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     tier2_db = cfg.pop("tier2_db", "")
     tier2_slots = tuple(cfg.pop("tier2_slots", (2, 4, 6)))
     tier2_gate = cfg.pop("tier2_gate", 0.9)
+    # physics-only ranker (casmi.candidates.physrank): counted bond table / fitted barriers under
+    # artifacts/, optional proton_model for charge retention, competing-channel survival gamma
+    phys = {
+        k: cfg.pop(k)
+        for k in ("barriers", "bond_table", "gamma", "prescreen", "rescore")
+        if k in cfg
+    }
     bcfg = BaselineConfig(**cfg)
     base = BaselineRanker(lib, db, st, bcfg)
     if kind == "baseline":
         return base
+    if kind == "physics":
+        from casmi.candidates.physrank import PhysicsConfig, PhysicsRanker
+        from casmi.physics import PhysicsScorer
+
+        scorer = PhysicsScorer(
+            str(art / phys.get("barriers", "cleave/bond_barriers")),
+            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
+            proton=str(art / proton_model) if proton_model else "",
+            gamma=phys.get("gamma"),
+        )
+        pc = PhysicsConfig(
+            prescreen=phys.get("prescreen", PhysicsConfig.prescreen),
+            rescore=phys.get("rescore", PhysicsConfig.rescore),
+        )
+        print(f"physics ranker: {phys}, proton {proton_model or 'off'}, {pc}", flush=True)
+        return PhysicsRanker(base, scorer, pc)
     if kind not in ("learned", "fusion"):
         raise ValueError(f"unknown ranker {kind!r}")
     from casmi.candidates.fpstore import fp_path, load_fp
@@ -388,7 +411,12 @@ def run(
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
-    learned = ranker.__class__.__name__ in ("LearnedRanker", "FusionRanker", "TieredRanker")
+    learned = ranker.__class__.__name__ in (
+        "LearnedRanker",
+        "FusionRanker",
+        "TieredRanker",
+        "PhysicsRanker",
+    )
     base_cfg = ranker.cfg
     if holdout:
         hold = set(Path(holdout).read_text().split())

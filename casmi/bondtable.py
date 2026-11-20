@@ -136,3 +136,14 @@ class BarrierTable:
             p = s * (1 - np.exp(-np.exp(self.glob[kind]["log_a"] - e / x)))
             out.append(np.sqrt(p) if kind == "ring" else p)
         return np.array(out)
+
+
+def bond_rates(bt: "BarrierTable", mol: Chem.Mol, x: float) -> np.ndarray:
+    """Per-bond cleavage rate k_b(x) = A exp(-E_b / x) (per observation window, no plateau);
+    for ring bonds the rate fitted on ring-opening events."""
+    out = []
+    for b, k in zip(mol.GetBonds(), bond_keys(mol), strict=True):
+        kind = "ring" if b.IsInRing() else "bridge"
+        e, _ = bt.params(kind, k)
+        out.append(np.exp(bt.glob[kind]["log_a"] - e / x))
+    return np.array(out)

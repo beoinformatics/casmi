@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pickle
 import sys
 import time
 from multiprocessing import Pool
@@ -38,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evaluate import build_queries  # noqa: E402
 
 from casmi import splits  # noqa: E402
-from casmi.bondtable import BarrierTable, BondTable, energy_per_dof  # noqa: E402
+from casmi.bondtable import BarrierTable, BondTable, bond_rates, energy_per_dof  # noqa: E402
 from casmi.candidates.library import SpectralLibrary  # noqa: E402
 from casmi.formula import M_H, M_PROTON  # noqa: E402
 from casmi.fragment import FragmentConfig, enumerate_fragments  # noqa: E402
@@ -70,8 +71,15 @@ BARRIER_VARIANTS = {
     "cos_barrier_d1": (1, H_PEAKED, True, "bond"),
     "cos_barrier_surv": (2, H_PEAKED, True, "surv"),
 }
+# competing-channel survival: S = exp(-sum of internal rates at the fragment's energy per mode
+# x_f = gamma * x); "comp" variants are boundary weight x S, "chg" multiplies 2 P(keeps charge)
+GAMMAS = (0.3, 0.5, 0.7)
+COMP_VARIANTS = {f"cos_comp{g}": g for g in GAMMAS}
+CHARGE_VARIANTS = {"cos_chg": None, "cos_comp0.5_chg": 0.5}
+X_DEFAULT = 12.8  # energy per mode used for survival when the CE is unknown (median bin)
 _BT: BondTable | None = None
 _BAR: BarrierTable | None = None
+_PROTON = None
 PPM, DA, LOW, BIN = 10.0, 0.003, 50.0, 0.005
 
 
@@ -131,6 +139,8 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         ring,
         pairs if bm is not None else None,
         pin if bm is not None else None,
+        fr,
+        keep,
     )
 
 
@@ -176,8 +186,8 @@ def cos_score(mz, it, smz, swt, prec):
     return float((it * at).sum() / (np.linalg.norm(it) * norm + 1e-12))
 
 
-def _init(bond_table, barriers="", only=None):
-    global _BT, _BAR, VARIANTS
+def _init(bond_table, barriers="", only=None, proton=""):
+    global _BT, _BAR, VARIANTS, _PROTON
     if bond_table:
         _BT = BondTable(bond_table)
         VARIANTS = {**VARIANTS, **BOND_VARIANTS}
@@ -186,6 +196,13 @@ def _init(bond_table, barriers="", only=None):
         VARIANTS = {**VARIANTS, **BARRIER_VARIANTS}
     if only:
         VARIANTS = {k: v for k, v in VARIANTS.items() if k in only}
+    if proton:
+        import torch
+
+        torch.set_num_threads(1)
+        from casmi.models.proton import ProtonScorer
+
+        _PROTON = ProtonScorer(proton, fp_cache=5000)
 
 
 X_GRID = np.array([1.4, 2.8, 4.9, 6.9, 9.4, 12.8, 17.3, 23.2, 31.2, 42.4, 59.2, 81.5])
@@ -209,6 +226,56 @@ def at_x(t, x: float):
     """Fragment table with boundary-bond (and survival) weights at energy per mode x."""
     p = np.clip(_BAR.bond_p(t[9], x), 1e-4, 1 - 1e-4)
     return (*t[:6], *_weights(t, p), *t[8:])
+
+
+def comp_survival(t, x: float, gamma: float) -> np.ndarray:
+    """exp(-sum over internal bridge bonds k_b - sum over internal same-ring pairs sqrt(k_i k_j)),
+    rates at x_f = gamma x."""
+    k = bond_rates(_BAR, t[9], gamma * x)
+    tot = t[10] @ np.where(t[11], 0.0, k)
+    pairs, pin = t[12], t[13]
+    if len(pairs):
+        tot = tot + pin @ np.sqrt(k[pairs[:, 0]] * k[pairs[:, 1]])
+    return np.exp(-tot)
+
+
+_CHG: dict = {}
+
+
+def charge_weight(t, smiles: str, mode: str, ce: float) -> np.ndarray:
+    """2 P(fragment keeps the charge) for both halves of every single cleavage (proton_v1), 1
+    for deeper fragments; cached per (molecule, mode, CE rounded to 10 eV)."""
+    ce10 = 40.0 if not np.isfinite(ce) or ce <= 0 else float(round(ce, -1))
+    key = (smiles, mode, ce10)
+    if key in _CHG:
+        return _CHG[key]
+    if len(_CHG) > 2000:
+        _CHG.clear()
+    fr, keep, mol = t[14], t[15], t[9]
+    p = np.full(len(fr.masses), 0.5)
+    pairs, orders, idx = [], [], []
+    for i in range(len(fr.masses)):
+        j = int(fr.partner[i])
+        if fr.depth[i] != 1 or j < 0 or j < i:
+            continue
+        a, b = fr.atoms[i], fr.atoms[j]
+        try:
+            sa = Chem.MolFragmentToSmiles(mol, atomsToUse=sorted(a), canonical=True)
+            sb = Chem.MolFragmentToSmiles(mol, atomsToUse=sorted(b), canonical=True)
+        except Exception:
+            continue
+        cut = [
+            bd for bd in mol.GetBonds() if (bd.GetBeginAtomIdx() in a) != (bd.GetEndAtomIdx() in a)
+        ]
+        orders.append(cut[0].GetBondTypeAsDouble() if len(cut) == 1 else 1.0)
+        pairs.append((sa, sb))
+        idx.append((i, j))
+    if pairs:
+        prob = _PROTON.prob(pairs, mode, orders, [ce10] * len(pairs))
+        for (i, j), q in zip(idx, prob, strict=True):
+            p[i], p[j] = float(q), 1.0 - float(q)
+    _CHG[key] = 2.0 * p[keep]
+    return _CHG[key]
 
 
 def n_atoms_all(m) -> int:
@@ -270,7 +337,8 @@ def trend_score(series) -> float:
 
 
 def score_query(job):
-    qid, cands, spectra, max_frag, infer = job
+    qid, cands, spectra, max_frag, opts = job
+    infer, comp, charge = opts["infer"], opts["comp"], opts["charge"]
     rows = []
     grid = {}  # candidate index -> {spectrum index: cosine per X_GRID}
     for ik, smi in cands:
@@ -279,7 +347,8 @@ def score_query(job):
         if tabs[2] is None:
             rows.append(res)
             continue
-        acc = {k: [] for k in ["share", *VARIANTS]}
+        extra = [*(COMP_VARIANTS if comp else []), *(CHARGE_VARIANTS if charge else [])]
+        acc = {k: [] for k in ["share", *VARIANTS, *extra]}
         series, series_s = [], []  # per spectrum, for the breakdown-curve scores
         grid[len(rows)] = {}
         for si, (mz, it, prec, sign, ce) in enumerate(spectra):
@@ -297,6 +366,26 @@ def score_query(job):
                         for x in X_GRID
                     ]
                 )
+            if extra and _BAR is not None and tabs[2][8] is not None:
+                n_all = n_atoms_all(tabs[2][9])
+                x = energy_per_dof(ce, prec, n_all)
+                x = X_DEFAULT if not np.isfinite(x) else x
+                tb = at_x(tabs[2], x)
+                surv = {}
+                for g in {*(GAMMAS if comp else ()), *([0.5] if charge else [])}:
+                    surv[g] = comp_survival(tabs[2], x, g)
+                chw = None
+                if charge:
+                    chw = charge_weight(tabs[2], smi, "positive" if sign > 0 else "negative", ce)
+                for name in extra:
+                    if name in COMP_VARIANTS:
+                        w = tb[6] * surv[COMP_VARIANTS[name]]
+                    else:
+                        g = CHARGE_VARIANTS[name]
+                        w = tb[6] * chw * (surv[g] if g is not None else 1.0)
+                    tw = (*tb[:6], w, w, *tb[8:])
+                    smz, swt = sticks(tw, sign, H_PEAKED, True, "bond")
+                    acc[name].append(cos_score(mz, it, smz, swt, prec))
             if _BAR is not None and np.isfinite(ce) and ce > 0:
                 smz, swt = sticks(tx[2], sign, H_PEAKED, True, "bond")
                 sh = it**2 / (it**2).sum()
@@ -417,6 +506,54 @@ def report(w: pd.DataFrame, cols) -> None:
             )
 
 
+def load_queries(args, w, todo) -> dict:
+    """{qid: (spectra, [(ik14, smiles)])} for the window's within-formula candidates, cached in
+    --query-cache so later runs skip loading train rows, library and DB (~2 GB)."""
+    cp = Path(args.query_cache)
+    if cp.exists():
+        with open(cp, "rb") as f:
+            cache = pickle.load(f)
+        if all(q in cache for q in todo):
+            return cache
+    db = pq.read_table(args.db, columns=["ik14", "smiles"]).to_pandas()
+    smi_of = db.drop_duplicates("ik14").set_index("ik14").smiles
+    del db
+    rows = splits.load_rows("data/raw/train.parquet", "artifacts/train_ik14.parquet")
+    sd = Path("artifacts/splits")
+    want = set(w.qid)
+    queries = {
+        q.qid: q
+        for q in build_queries(
+            rows,
+            pd.read_parquet(sd / "row_assign.parquet"),
+            pd.read_parquet(sd / "structures.parquet"),
+        )
+        if q.qid in want
+    }
+    del rows
+    lib = SpectralLibrary("artifacts/library")
+    ce_of = pd.read_parquet(args.ce_cache, columns=["ce"]).ce.to_numpy(float)
+    cache = {}
+    for qid, q in queries.items():
+        spectra = []
+        for r, p, a in zip(q.rows, q.precursor_mz, q.adducts, strict=True):
+            mz, it = lib.spectrum(r)
+            spectra.append(
+                (
+                    np.asarray(mz, float),
+                    np.asarray(it, float),
+                    p,
+                    1.0 if a.endswith("+") else -1.0,
+                    ce_of[r],
+                )
+            )
+        g = w[w.qid == qid]
+        cache[qid] = (spectra, [(ik, smi_of[ik]) for ik in g.ik14])
+    with open(cp, "wb") as f:
+        pickle.dump(cache, f)
+    return cache
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("windows")
@@ -430,6 +567,11 @@ def main() -> None:
     ap.add_argument("--infer-ce", action="store_true", help="also score with the CE hidden")
     ap.add_argument("--only", nargs="*", default=None, help="restrict the count variants")
     ap.add_argument("--ce-cache", default="artifacts/ce_inst_cache.parquet")
+    ap.add_argument("--comp", action="store_true", help="competing-channel survival variants")
+    ap.add_argument(
+        "--proton", default="", help="charge-retention model, e.g. artifacts/models/proton_v1"
+    )
+    ap.add_argument("--query-cache", default="artifacts/cmp/count_queries.pkl")
     args = ap.parse_args()
 
     cols = ["qid", "split", "ik14", "formula", "sim", "sim_tt", "sim_pf", "is_answer"]
@@ -446,47 +588,16 @@ def main() -> None:
     print(f"{len(qids)} queries, {len(w)} candidates; {len(todo)} to score", flush=True)
 
     if todo:
-        db = pq.read_table(args.db, columns=["ik14", "smiles"]).to_pandas()
-        smi_of = db.drop_duplicates("ik14").set_index("ik14").smiles
-        del db
-        rows = splits.load_rows("data/raw/train.parquet", "artifacts/train_ik14.parquet")
-        sd = Path("artifacts/splits")
-        queries = {
-            q.qid: q
-            for q in build_queries(
-                rows,
-                pd.read_parquet(sd / "row_assign.parquet"),
-                pd.read_parquet(sd / "structures.parquet"),
-            )
-            if q.qid in set(todo)
-        }
-        del rows
-        lib = SpectralLibrary("artifacts/library")
-        ce_of = pd.read_parquet(args.ce_cache, columns=["ce"]).ce.to_numpy(float)
-        jobs = []
-        for qid in todo:
-            q = queries[qid]
-            spectra = []
-            for r, p, a in zip(q.rows, q.precursor_mz, q.adducts, strict=True):
-                mz, it = lib.spectrum(r)
-                spectra.append(
-                    (
-                        np.asarray(mz, float),
-                        np.asarray(it, float),
-                        p,
-                        1.0 if a.endswith("+") else -1.0,
-                        ce_of[r],
-                    )
-                )
-            g = w[w.qid == qid]
-            jobs.append(
-                (qid, [(ik, smi_of[ik]) for ik in g.ik14], spectra, args.max_frag, args.infer_ce)
-            )
-        del lib, queries
+        cache = load_queries(args, w, todo)
+        opts = {"infer": args.infer_ce, "comp": args.comp, "charge": bool(args.proton)}
+        jobs = [(qid, cache[qid][1], cache[qid][0], args.max_frag, opts) for qid in todo]
+        del cache
         acc, t0 = [done], time.time()
         os.environ.setdefault("OMP_NUM_THREADS", "1")
         with Pool(
-            args.workers, initializer=_init, initargs=(args.bond_table, args.barriers, args.only)
+            args.workers,
+            initializer=_init,
+            initargs=(args.bond_table, args.barriers, args.only, args.proton),
         ) as pool:
             for i, res in enumerate(pool.imap_unordered(score_query, jobs), 1):
                 acc.append(pd.DataFrame(res))
@@ -509,6 +620,10 @@ def main() -> None:
     w = w.merge(s, on=["qid", "ik14"], how="left")
     w.to_parquet(args.out, index=False)
     _init(args.bond_table, args.barriers, args.only)
+    if args.comp:
+        VARIANTS.update({k: None for k in COMP_VARIANTS})
+    if args.proton:
+        VARIANTS.update({k: None for k in CHARGE_VARIANTS})
     extra = [c for c in ("trend", "trend_surv", "cos_infer") if c in w]
     report(w, ["sim_tt", "sim_pf", "sim", "share", *VARIANTS, *extra])
 
