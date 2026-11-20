@@ -356,6 +356,7 @@ class MergedModel(nn.Module):
         else:
             tok, m, ptok = merge(spectra, c, md, pr, self.cfg)
         meta = merged_meta(adduct.cpu().numpy(), md, instrument.cpu().numpy(), c, pr)
+        self.last_query = (tok, m)  # merged tokens + mask (peak-fragment reranking)
         emb, z = self.enc.heads(
             t(tok),
             t(m, torch.bool),

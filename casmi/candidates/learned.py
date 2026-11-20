@@ -140,6 +140,13 @@ def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
         if not model.cfg.finetune_layers:  # fine-tuned: the backbone is in model.pt
             model.attach_backbone(load_backbone(model.cfg.dreams_ckpt).to(device))
         return model.to(device).eval(), cfg
+    if cfg.get("model_type") == "peakatom":
+        from casmi.models.merged import MergedConfig
+        from casmi.models.peakatom import PeakAtomConfig, PeakAtomModel
+
+        model = PeakAtomModel(MergedConfig(**cfg["merged"]), PeakAtomConfig(**cfg["peakatom"]))
+        model.load_state_dict(torch.load(p / "model.pt", map_location=device))
+        return model.to(device).eval(), cfg
     if cfg.get("model_type") == "merged":
         from casmi.models.merged import MergedConfig, MergedModel
 
@@ -176,13 +183,14 @@ class LearnedRanker:
         self.base, self.fp, self.model, self.cfg = base, fp, model, cfg
         from dataclasses import replace as _replace
 
-        if hasattr(model, "score_mode") and cfg.score_mode:  # two-head models: scoring head
-            model.score_mode = cfg.score_mode
-        if hasattr(model, "encode_batch"):  # merged model: per-spectrum peaks before merging
-            per = getattr(model.cfg, "per_spectrum_peaks", None) or model.cfg.n_peaks
+        core = getattr(model, "base", model)  # peak-fragment model wraps a merged model
+        if hasattr(core, "score_mode") and cfg.score_mode:  # two-head models: scoring head
+            core.score_mode = cfg.score_mode
+        if hasattr(core, "encode_batch"):  # merged model: per-spectrum peaks before merging
+            per = getattr(core.cfg, "per_spectrum_peaks", None) or core.cfg.n_peaks
             self.cfg = cfg = _replace(cfg, max_peaks=per)
-        elif hasattr(model, "score_mode"):  # set model: its peak budget
-            self.cfg = cfg = _replace(cfg, max_peaks=model.cfg.max_peaks)
+        elif hasattr(core, "score_mode"):  # set model: its peak budget
+            self.cfg = cfg = _replace(cfg, max_peaks=core.cfg.max_peaks)
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
@@ -297,12 +305,16 @@ class LearnedRanker:
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 mol = getattr(self.model, "score_cols", self.model.mol)(bits.to(self.device))
                 sim = cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
+                sim_tt = sim
+                if hasattr(self.model, "cross_rerank"):  # peak-fragment cross-encoder
+                    sim = self.model.cross_rerank(sim, win.smiles.to_numpy())
                 if self.diag and self.subform is None:  # model score alone (channel diagnostics)
                     self.diag_win = pd.DataFrame(
                         {
                             "ik14": win.ik14.to_numpy(),
                             "formula": win.formula.to_numpy(),
                             "sim": sim,
+                            "sim_tt": sim_tt,  # two-tower part alone (ablation)
                             "prior": doc_prior(win, cfg),
                         }
                     )

@@ -260,3 +260,54 @@ class PeakAtomModel(nn.Module):
         emb, z = self.base.heads_batch(b)
         x = self.base.enc.last_tokens
         return emb, z, x[:, 1:], x[:, 0]
+
+    # ---- ranker interface (casmi/candidates/learned.py) ----------------------------------------
+    def score_cols(self, bits):
+        return self.base.score_cols(bits)
+
+    @torch.no_grad()
+    def spec(self, *a):
+        """Two-tower query row (as MergedModel.spec); keeps the query's peak states for
+        ``cross_rerank``."""
+        e = self.base.spec(*a)
+        tok, m = self.base.last_query
+        x = self.base.enc.last_tokens
+        dev = x.device
+        self._q = {
+            "tok": x[:, 1:],
+            "cls": x[:, 0],
+            "pmask": torch.as_tensor(m, device=dev)[None],
+            "mz": torch.as_tensor(tok[:, 0], device=dev)[None],
+            "pol": torch.as_tensor(tok[:, 8], device=dev)[None],
+            "w": torch.as_tensor(tok[:, 1], device=dev)[None],
+        }
+        return e
+
+    @torch.no_grad()
+    def cross_rerank(self, sim: np.ndarray, smiles, chunk: int = 64) -> np.ndarray:
+        """Cosine scores of a window -> + s_cross / scale for the top ``rerank_top`` rows (the
+        training objective's units: scale * cos + s_cross)."""
+        q = getattr(self, "_q", None)
+        if q is None or not len(sim):
+            return sim
+        top = np.argsort(-sim, kind="stable")[: self.cfg.rerank_top]
+        out = sim.astype(np.float64).copy()
+        scale = float(self.scale())
+        dev = q["tok"].device
+        for s0 in range(0, len(top), chunk):
+            idx = top[s0 : s0 + chunk]
+            mb = collate_mols([mol_tensors(smiles[i], self.cfg.max_frags) for i in idx])
+            mb = {k: torch.from_numpy(v).to(dev) for k, v in mb.items()}
+            n = len(idx)
+            rep = lambda t, n=n: t.expand(n, *t.shape[1:])  # noqa: E731
+            sx = self.cross_score(
+                rep(q["tok"]),
+                rep(q["pmask"]),
+                rep(q["cls"]),
+                rep(q["mz"]),
+                rep(q["pol"]),
+                rep(q["w"]),
+                mb,
+            )
+            out[idx] += sx.float().cpu().numpy() / scale
+        return out
