@@ -1399,3 +1399,17 @@ queries and weakest on positive timsTOF (np) and two-polarity molecules. Ensembl
 np −0.034 (CI −0.068..−0.002), nplib +0.011 (n.s.); gpu6 + dreams nplib +0.027. Reading: the
 gap is on timsTOF positive spectra (instrument domain; DreaMS's GeMS is mostly Orbitrap) and in
 combining polarities (the adapter only sees per-spectrum summaries; merging peaks did better).
+
+## 2026-11-20 — DreaMS partial fine-tuning (dreams_ft1, dreams_ft3): no gain over frozen
+
+Warm start from dreams_judge; last k ∈ {1, 3} backbone layers + final LayerNorm trainable
+(backbone lr 3e-5, adapter lr 5e-5), lower layers frozen and run without autograd; DreaMS inputs
+built live from the augmented library spectra (int jitter 0.3); batch 128, 20k steps
+(~77 / 100 min on an RTX PRO 4500). Cost ~$2.20 for both. Train loss fell well below the frozen
+run (0.37 / 0.33 vs 0.42); the monitoring holdout stayed in the frozen run's noise band.
+
+Within-formula MRR np / nplib: frozen 0.368 / 0.556; ft1 0.383 / 0.557; ft3 0.385 / 0.550
+(mergedz emb 0.459 / 0.565). Paired vs frozen: ft1 np +0.015 (CI −0.010..+0.040), nplib +0.001;
+ft3 np +0.017 (−0.015..+0.048), nplib −0.006; ft3 vs ft1 np +0.002, nplib −0.007. Rank
+correlation with the frozen model 0.94–0.96. Reading: unfreezing more layers adds training fit,
+not holdout quality; the DreaMS route stays ~0.07 np below the merged model.
