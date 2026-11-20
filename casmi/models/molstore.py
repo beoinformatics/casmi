@@ -65,13 +65,17 @@ def _worker(args):
         return k, 0.0
     t = time.time()
     arrs = _encode(range(lo, hi), max_frags)
-    tmp = d.with_name(d.name + ".tmp")
+    tmp = d.with_name(f"{d.name}.tmp{os.getpid()}")  # per process: concurrent builders are safe
     tmp.mkdir(parents=True, exist_ok=True)
     for name, a in arrs.items():
         np.save(tmp / f"{name}.npy", a)
     (tmp / "done").write_text("ok")
-    if not d.exists():
-        os.replace(tmp, d)
+    try:
+        os.replace(tmp, d)  # atomic; another builder may have finished this chunk first
+    except OSError:
+        import shutil
+
+        shutil.rmtree(tmp, ignore_errors=True)
     return k, time.time() - t
 
 
