@@ -320,6 +320,14 @@ class LearnedRanker:
                             "prior": doc_prior(win, cfg),
                         }
                     )
+                    ce = [_ce_float(v) for v in ces] if ces is not None else None
+                    for name, fs in (getattr(self, "diag_frag", None) or {}).items():
+                        # explained-intensity share, depth-weighted (casmi/fragment.py share_w)
+                        v = [
+                            fs.score(smi, spectra, precursor_mz, adducts, ces=ce)["share_w"]
+                            for smi in win.smiles
+                        ]
+                        self.diag_win[f"{name}_share_w"] = v
                 if self.diag and self.subform is not None:
                     fpw = np.asarray(self.fp[win.index.to_numpy()])
                     d = self.subform.score(

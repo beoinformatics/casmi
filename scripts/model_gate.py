@@ -18,8 +18,10 @@ import numpy as np
 import pandas as pd
 
 
-def within_formula(path: str) -> dict:
-    w = pd.read_parquet(path, columns=["qid", "split", "ik14", "formula", "sim", "is_answer"])
+def within_formula(path: str, col: str = "sim") -> dict:
+    w = pd.read_parquet(path, columns=["qid", "split", "ik14", "formula", col, "is_answer"])
+    w = w.rename(columns={col: "sim"})
+    w["sim"] = w.sim.fillna(-np.inf)  # unscored rows (e.g. outside a reranked top) rank last
     rr: dict = {}
     for (sp, _q), g in w.groupby(["split", "qid"]):
         a = g[g.is_answer]
@@ -32,9 +34,11 @@ def within_formula(path: str) -> dict:
 
 
 def main() -> None:
-    for p in sys.argv[1:]:
-        res = within_formula(p)
-        print(p, "  ".join(f"{sp} {m:.3f} (n={n})" for sp, (m, n) in res.items()))
+    """Arguments: parquet paths, optionally path:column (default column sim)."""
+    for arg in sys.argv[1:]:
+        p, _, col = arg.partition(":")
+        res = within_formula(p, col or "sim")
+        print(arg, "  ".join(f"{sp} {m:.3f} (n={n})" for sp, (m, n) in res.items()))
 
 
 if __name__ == "__main__":

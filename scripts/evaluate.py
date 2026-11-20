@@ -281,6 +281,8 @@ class Learned(Baseline):
         cleave_model = cfg.pop("cleave_model", "")
         subform_model = cfg.pop("subform_model", "")
         cfg_diag = cfg.pop("diag_windows", "")  # parquet path: full scored windows (diagnostics)
+        # diag: classic greedy fragment assignment (MetFrag-style) for every window candidate
+        diag_frag = cfg.pop("diag_frag", False)
         if "rerank_adducts" in cfg:
             cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
@@ -315,6 +317,13 @@ class Learned(Baseline):
         self.diag_path, self.diag_rows = cfg_diag, []
         if cfg_diag:
             self.learned.diag = True
+        if diag_frag:
+            from casmi.fragment import FragmentConfig, FragmentScorer
+
+            self.learned.diag_frag = {
+                "frag1": FragmentScorer(FragmentConfig(max_depth=1), cache_size=4096),
+                "frag2": FragmentScorer(cache_size=4096),
+            }
         if dump_candidates:
             self.learned.dump_top = 30
         self.ce, self.inst = ce_instrument_columns(train)
