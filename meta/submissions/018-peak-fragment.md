@@ -1,12 +1,12 @@
 # 018 · peak-to-fragment cross-attention model (peakatom_v2)
 
 - **Date:** 2026-11-20
-- **Status:** pending
+- **Status:** submitted (ref 58604063, kernel v25, submitted 09:27 CET); scoring
 - **Git commit:** `7ad4033` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` (unchanged), `casmi26-code` (versioned at submission),
   `casmi26-models` (new version: peakatom_v2 + mergedz_judge + the 010/016b models),
   `casmi26-libext` (unchanged)
-- **Kaggle notebook:** `bindewald/casmi26-inference`, version: see below
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version 25
 - **Config:** `{"ranker": "learned", "model": "models/peakatom_v2", "prior_weight": 0.1,
   "library_extra": ["library_ext_massbank", "library_ext_gnps"], "db": "db",
   "db_keep": ["in_train", "in_coconut"]}`
@@ -37,7 +37,7 @@ Local dry run (40 stand-in test molecules): 1.0 s/molecule, 3.3 GB.
 
 - **Public LB:** –
 - **Rank:** –
-- **Notebook runtime:** –
+- **Notebook runtime:** stand-in run 913 s total; 400 molecules in 883 s (2.21 s/molecule, Kaggle CPU); 34 lists widened, 0 short
 - **Submission message:** "018 = peak-to-fragment cross-attention model (peakatom_v2), learned ranker, train+COCONUT pool"
 
 ## Notes
