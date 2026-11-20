@@ -1476,3 +1476,19 @@ Paired vs mergedz: peak-fragment np +0.085 (CI +0.021..+0.147), nplib +0.033 (�
 combined np +0.085 (+0.047..+0.126), nplib +0.066 (+0.034..+0.098). Pipeline c2 (prior 0.1):
 np 0.657, nplib 0.479 (merged_control 0.662 / 0.396). 815 ms/query on CPU (two-tower 219).
 First model change since the merged model to clear both splits.
+
+## 2026-11-20 — Peak-fragment scaling: bigger model (A) and more decoys (B): no gain over v2
+
+Both warm-started from mergedz_judge, 3 h time-capped schedules, fixed holdout batches. A: 4 cross
+layers + peak self-attention after each, 6 GIN layers (7.3M new params, 0.40 s/step). B: v2
+architecture, 31 hardest of 47 window decoys per example (0.35 s/step). Both stopped early
+(A ~17k, B 18k steps, before the cosine decay) when the shared 20 GB pod volume filled up
+(partial molstore builds of runs C/D + an old dreams_cache; checkpoints saved there failed);
+checkpoints intact, so these are undecayed models.
+
+Within-formula MRR np / nplib (peak-fragment alone; combined with two-tower):
+v2 0.544 / 0.598; 0.544 / 0.630 — A 0.537 / 0.608; 0.552 / 0.632 — B 0.535 / 0.608; 0.564 / 0.631.
+Paired vs v2: every difference within ±0.02, all CIs include 0 (B combined np +0.020,
+−0.015..+0.055). CHO-only np combined: v2 0.329, A 0.341, B 0.329. Reading: neither capacity
+nor more decoys is the bottleneck at this scale (caveat: undecayed); the np gate (125 queries)
+resolves ±0.04.
