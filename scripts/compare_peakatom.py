@@ -103,14 +103,18 @@ def main() -> None:
             continue
         for c in ("sim_pf", "sim"):
             for sp in ("np_holdout", "nplib_holdout"):
-                j = r.loc[sp][[c]].join(R[ref].loc[sp][[c]], rsuffix="_ref", how="inner")
+                j = r.loc[sp][[c]].merge(
+                    R[ref].loc[sp][[c]], left_index=True, right_index=True, suffixes=("", "_ref")
+                )
                 kind = "alone" if c == "sim_pf" else "combined"
                 diff = ci((j[c] - j[c + "_ref"]).to_numpy(), rng)
                 print(f"  {n:6s} {kind:8s} {sp:14s} {diff}")
     if len(names) >= 3:
         x, y = R[names[-2]], R[names[-1]]
         for sp in ("np_holdout", "nplib_holdout"):
-            j = x.loc[sp][["sim"]].join(y.loc[sp][["sim"]], rsuffix="_b", how="inner")
+            j = x.loc[sp][["sim"]].merge(
+                y.loc[sp][["sim"]], left_index=True, right_index=True, suffixes=("", "_b")
+            )
             a1, b1 = j.sim == 1, j.sim_b == 1
             print(
                 f"{sp}: {names[-2]} vs {names[-1]} combined: rank-1 only {names[-2]} "

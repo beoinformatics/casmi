@@ -1492,3 +1492,29 @@ Paired vs v2: every difference within ±0.02, all CIs include 0 (B combined np +
 −0.015..+0.055). CHO-only np combined: v2 0.329, A 0.341, B 0.329. Reading: neither capacity
 nor more decoys is the bottleneck at this scale (caveat: undecayed); the np gate (125 queries)
 resolves ±0.04.
+
+## 2026-11-20 — Assignment mechanisms: Sinkhorn (C) and reverse attention (D) on the v2 recipe
+
+Same recipe as v2 (warm start mergedz_judge, 20k steps, 16 candidates, batch 64), fixed holdout
+batches, precomputed graph store (casmi/models/molstore.py). C: Sinkhorn assignment (3 rounds per
+cross layer, fragment capacity 2, unexplained unlimited; no new parameters). D: reverse
+cross-attention per layer (fragments attend to peaks + an "absent" token, transposed mass bias)
+and a score head that also reads the mean fragment state (+1.7M params). Training holdout lead
+over two-tower (top-1 of 16): C +0.046, D +0.055 (v2 ~+0.04, other holdout batches).
+
+Within-formula MRR (np / nplib; CHO-only np / nplib):
+
+| | alone | combined | combined CHO |
+|---|---|---|---|
+| v2 | 0.544 / 0.598 | 0.544 / 0.630 | 0.329 / 0.526 |
+| C Sinkhorn | 0.499 / 0.596 | 0.525 / 0.629 | 0.290 / 0.530 |
+| D reverse | 0.565 / 0.620 | **0.565 / 0.650** | 0.354 / 0.543 |
+| C+D z-ensemble | 0.579 / 0.628 | 0.553 / 0.638 | 0.339 / 0.532 |
+
+Paired vs v2: C alone np −0.045 (CI −0.090..−0.002), combined −0.019 (n.s.); D +0.019..+0.022 on
+all four (combined np +0.021, −0.011..+0.055; nplib +0.019, −0.003..+0.043), not significant
+individually but consistent; C+D ensemble no better than D. C vs D overlap: rank correlation
+0.93 / 0.88. Pipeline c2 (prior 0.1): D np 0.687 / nplib 0.481 (v2 0.657 / 0.479).
+Reading: the Sinkhorn capacity hurts on timsTOF np (training holdout did not predict it);
+fragments looking for their own ions (D) is the best variant so far. Submitted as 019 (D),
+020 (C); 021 = E (D + Sinkhorn).
