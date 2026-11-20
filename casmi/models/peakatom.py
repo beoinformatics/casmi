@@ -1,0 +1,262 @@
+"""Peak-to-fragment cross-attention: which piece of this candidate explains this peak?
+(design: meta/plan_peakatom.md, 2026-11-20)
+
+A cross-encoder on top of the merged two-tower model. Per (molecule's spectra, candidate):
+the merged encoder's peak states attend to the candidate's single-cleavage fragments (atom
+states from a GIN over the heavy-atom graph, pooled per fragment), with an attention bias from
+explicit mass matches between each peak and each fragment ion (7 hydrogen-shift channels).
+The pair score is scale * cos(two-tower) + s_cross; s_cross starts at zero (zero-initialised
+head), so a warm-started model starts as the merged model.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import OrderedDict
+from dataclasses import asdict, dataclass
+
+import numpy as np
+import torch
+from rdkit import Chem, RDLogger
+from torch import nn
+from torch.nn import functional as F
+
+from casmi.formula import M_H, M_PROTON
+from casmi.fragment import FragmentConfig, enumerate_fragments
+from casmi.models.encoders import Fourier
+from casmi.models.merged import MergedConfig, MergedModel
+from casmi.models.propensity import N_ATOM_FEAT, N_BOND_TYPES, GINLayer, mol_graph
+
+RDLogger.DisableLog("rdApp.*")
+H_SHIFTS = np.arange(-3, 4)  # hydrogen rearrangements relative to [f + H]+ / [f - H]-
+N_PHI = len(H_SHIFTS)
+
+
+@dataclass(frozen=True)
+class PeakAtomConfig:
+    gnn_layers: int = 4
+    cross_layers: int = 2
+    n_heads: int = 8
+    dropout: float = 0.1
+    max_frags: int = 128  # incl. the intact molecule
+    tol_ppm: float = 10.0
+    tol_da: float = 0.003
+    n_sample: int = 23  # window negatives with graphs per example (training)
+    n_cross: int = 15  # of those, the top-n by two-tower score enter the cross loss
+    rerank_top: int = 64  # inference: candidates rescored per query
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+# ---- molecule tensors (numpy; data workers and inference) -------------------------------------
+_FCFG = FragmentConfig(max_depth=1)
+
+
+def mol_tensors(smiles: str, max_frags: int = 128):
+    """Heavy-atom graph + single-cleavage fragments, or None (unparsable / > 80 heavy atoms).
+    Returns dict: x (n, N_ATOM_FEAT) float32, edges (E, 3) int16 [u, v, bond type],
+    mem (F, n) bool fragment membership, mass (F,) float64 neutral (own H), depth (F,) int8."""
+    g = mol_graph(smiles)
+    m = Chem.MolFromSmiles(smiles) if g is not None else None
+    fr = enumerate_fragments(m, _FCFG) if m is not None else None
+    if fr is None:
+        return None
+    x, adj = g
+    t, u, v = np.nonzero(adj)
+    keep = u < v
+    edges = np.stack([u[keep], v[keep], t[keep]], 1).astype(np.int16)
+    k = min(len(fr.masses), max_frags)  # enumeration order: intact first, then cleavages
+    mem = np.zeros((k, x.shape[0]), bool)
+    for i, a in enumerate(fr.atoms[:k]):
+        mem[i, list(a)] = True
+    return {
+        "x": x,
+        "edges": edges,
+        "mem": mem,
+        "mass": fr.masses[:k].astype(np.float64),
+        "depth": fr.depth[:k].astype(np.int8),
+    }
+
+
+class MolCache:
+    """LRU cache of mol_tensors by key (DB row)."""
+
+    def __init__(self, smiles_of, size: int = 200_000, max_frags: int = 128):
+        self.smiles_of, self.size, self.max_frags = smiles_of, size, max_frags
+        self.d: OrderedDict = OrderedDict()
+
+    def get(self, key: int):
+        if key in self.d:
+            self.d.move_to_end(key)
+            return self.d[key]
+        v = mol_tensors(self.smiles_of(key), self.max_frags)
+        self.d[key] = v
+        if len(self.d) > self.size:
+            self.d.popitem(last=False)
+        return v
+
+
+def collate_mols(mols: list) -> dict:
+    """List of mol_tensors (None allowed) -> padded numpy batch: x (M, N, A), edges as
+    (M, E, 3) with -1 padding, mem (M, F, N), mass (M, F), depth (M, F), fmask (M, F),
+    amask (M, N), valid (M,)."""
+    ok = [m for m in mols if m is not None]
+    n = max([m["x"].shape[0] for m in ok], default=1)
+    f = max([m["mem"].shape[0] for m in ok], default=1)
+    e = max([len(m["edges"]) for m in ok], default=1)
+    mm = len(mols)
+    out = {
+        "x": np.zeros((mm, n, N_ATOM_FEAT), np.float32),
+        "edges": np.full((mm, max(e, 1), 3), -1, np.int16),
+        "mem": np.zeros((mm, f, n), bool),
+        "mass": np.zeros((mm, f), np.float64),
+        "depth": np.zeros((mm, f), np.int8),
+        "fmask": np.zeros((mm, f), bool),
+        "amask": np.zeros((mm, n), bool),
+        "valid": np.zeros(mm, bool),
+    }
+    for i, m in enumerate(mols):
+        if m is None:
+            continue
+        a, k = m["x"].shape[0], m["mem"].shape[0]
+        out["x"][i, :a] = m["x"]
+        out["edges"][i, : len(m["edges"])] = m["edges"]
+        out["mem"][i, :k, :a] = m["mem"]
+        out["mass"][i, :k] = m["mass"]
+        out["depth"][i, :k] = m["depth"]
+        out["fmask"][i, :k] = True
+        out["amask"][i, :a] = True
+        out["valid"][i] = True
+    return out
+
+
+def dense_adj(edges: torch.Tensor, n: int) -> torch.Tensor:
+    """(M, E, 3) edge lists (-1 padded) -> (M, T, n, n) float adjacency."""
+    m = edges.shape[0]
+    adj = torch.zeros(m, N_BOND_TYPES, n, n, device=edges.device)
+    e = edges.long()
+    ok = e[..., 0] >= 0
+    bi = torch.arange(m, device=edges.device)[:, None].expand_as(e[..., 0])[ok]
+    u, v, t = e[..., 0][ok], e[..., 1][ok], e[..., 2][ok]
+    adj[bi, t, u, v] = 1.0
+    adj[bi, t, v, u] = 1.0
+    return adj
+
+
+# ---- model ------------------------------------------------------------------------------------
+class CrossLayer(nn.Module):
+    """Peaks (queries) attend to fragments + an 'unexplained' token; attention bias and a value
+    term from the peak-fragment mass-match channels."""
+
+    def __init__(self, d: int, n_heads: int, dropout: float):
+        super().__init__()
+        self.h, self.dh = n_heads, d // n_heads
+        self.nq, self.nk = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.q, self.k, self.v = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
+        self.null_k = nn.Parameter(torch.zeros(1, 1, d))
+        self.null_v = nn.Parameter(torch.zeros(1, 1, d))
+        self.bias = nn.Linear(N_PHI, n_heads, bias=False)
+        nn.init.constant_(self.bias.weight, 2.0)  # start: attend to mass-matching fragments
+        self.phi_v = nn.Linear(n_heads * N_PHI, d)
+        self.o = nn.Linear(d, d)
+        self.ff = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, 4 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(4 * d, d),
+        )
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, p, f, fmask, phi):
+        """p (M, P, d) peaks, f (M, F, d) fragments, fmask (M, F), phi (M, P, F, N_PHI)."""
+        m, np_, d = p.shape
+        fk = torch.cat([self.null_k.expand(m, -1, -1), self.nk(f)], 1)
+        fv = torch.cat([self.null_v.expand(m, -1, -1), self.nk(f)], 1)
+        q = self.q(self.nq(p)).view(m, np_, self.h, self.dh).transpose(1, 2)
+        k = self.k(fk).view(m, -1, self.h, self.dh).transpose(1, 2)
+        v = self.v(fv).view(m, -1, self.h, self.dh).transpose(1, 2)
+        phi0 = F.pad(phi, (0, 0, 1, 0))  # null token: no mass match
+        bias = self.bias(phi0).permute(0, 3, 1, 2)  # (M, H, P, 1 + F)
+        km = F.pad(fmask, (1, 0), value=True)
+        with torch.autocast(p.device.type, enabled=False):
+            a = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(self.dh) + bias.float()
+            a = a.masked_fill(~km[:, None, None, :], -1e4).softmax(-1)
+            a = self.drop(a)
+            o = (a @ v.float()).transpose(1, 2).reshape(m, np_, d)
+            ph = torch.einsum("mhpf,mpfc->mphc", a, phi0.float()).reshape(m, np_, -1)
+        o = self.o(o.to(p.dtype)) + self.phi_v(ph.to(p.dtype))
+        p = p + self.drop(o)
+        return p + self.drop(self.ff(p))
+
+
+class PeakAtomModel(nn.Module):
+    def __init__(self, mcfg: MergedConfig, cfg: PeakAtomConfig = PeakAtomConfig()):
+        super().__init__()
+        self.cfg, self.mcfg = cfg, mcfg
+        self.base = MergedModel(mcfg)  # two-tower: peak states, CLS, cosine score
+        d = mcfg.d_model
+        self.atom_in = nn.Linear(N_ATOM_FEAT, d)
+        self.gnn = nn.ModuleList(GINLayer(d, cfg.dropout) for _ in range(cfg.gnn_layers))
+        self.depth = nn.Embedding(3, d)
+        self.fmass = Fourier(16, 0.01, 1000.0)
+        self.fmass_in = nn.Linear(32, d)
+        self.cross = nn.ModuleList(
+            CrossLayer(d, cfg.n_heads, cfg.dropout) for _ in range(cfg.cross_layers)
+        )
+        self.norm = nn.LayerNorm(d)
+        self.head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
+        nn.init.zeros_(self.head[2].weight)
+        nn.init.zeros_(self.head[2].bias)
+
+    # two-tower pieces (ranker interface delegates to the base model)
+    @property
+    def mol(self):
+        return self.base.mol
+
+    def scale(self):
+        return self.base.scale()
+
+    def fragments(self, mb: dict) -> torch.Tensor:
+        """Molecule batch (torch) -> fragment states (M, F, d)."""
+        x, amask = mb["x"], mb["amask"]
+        adj = dense_adj(mb["edges"], x.shape[1])
+        h = self.atom_in(x)
+        for layer in self.gnn:
+            h = layer(h, adj) * amask.unsqueeze(-1)
+        mem = mb["mem"].float()
+        fs = (mem @ h.float()) / mem.sum(-1, keepdim=True).clamp(min=1)
+        fs = fs.to(h.dtype) + self.depth(mb["depth"].long().clamp(0, 2))
+        return fs + self.fmass_in(self.fmass(mb["mass"].float()))
+
+    def phi(self, mz, pol, mass, pmask, fmask):
+        """Mass-match channels (M, P, F, N_PHI): peak m/z vs fragment ion m/z + k H."""
+        cfg = self.cfg
+        sign = 1.0 - 2.0 * pol  # +1 positive, -1 negative
+        # float32 is enough: ~1e-4 Da resolution at m/z 1200 vs a >= 3 mDa tolerance
+        ion = mass[:, None, :].float() + (sign * M_PROTON)[..., None].float()  # (M, P, F)
+        shifts = torch.as_tensor(H_SHIFTS * M_H, device=mz.device, dtype=torch.float32)
+        delta = mz[..., None, None].float() - ion[..., None] - shifts  # (M, P, F, N_PHI)
+        tol = (mz.float() * cfg.tol_ppm * 1e-6).clamp(min=cfg.tol_da)
+        out = torch.exp(-0.5 * (delta / tol[..., None, None]) ** 2)
+        return out * (pmask[:, :, None, None] & fmask[:, None, :, None]).float()
+
+    def cross_score(self, tok, pmask, cls, peak_mz, peak_pol, peak_w, mb) -> torch.Tensor:
+        """tok (M, P, d) peak states, cls (M, d), peak_* (M, P), mb molecule batch -> (M,)."""
+        f = self.fragments(mb)
+        phi = self.phi(peak_mz, peak_pol, mb["mass"], pmask, mb["fmask"])
+        p = tok
+        for layer in self.cross:
+            p = layer(p, f, mb["fmask"], phi)
+        w = peak_w * pmask.float()
+        w = w / w.sum(-1, keepdim=True).clamp(min=1e-6)
+        pooled = (self.norm(p) * w.unsqueeze(-1)).sum(1)
+        s = self.head(torch.cat([pooled, cls], -1)).squeeze(-1)
+        return s * mb["valid"].float()
+
+    def encode_spectra(self, b: dict):
+        """Merged batch -> (emb, z, peak states (B, P, d), CLS state (B, d))."""
+        emb, z = self.base.heads_batch(b)
+        x = self.base.enc.last_tokens
+        return emb, z, x[:, 1:], x[:, 0]

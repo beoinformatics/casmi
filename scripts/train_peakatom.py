@@ -1,0 +1,271 @@
+"""Train the peak-to-fragment cross-attention model (casmi/models/peakatom.py,
+meta/plan_peakatom.md) on top of a warm-started merged two-tower model.
+
+    python scripts/train_peakatom.py --init artifacts/models/mergedz_judge \
+        --out artifacts/models/peakatom_v1 \
+        --steps 12000 --batch 64 --workers 14
+
+Loss = merged two-tower loss (InfoNCE + BCE + f·z, 64 window negatives) + w_cross * listwise CE of
+the pair score s = scale * cos + s_cross over the positive and the n_cross window negatives the
+two-tower model scores highest (chosen on the GPU from n_sample per example).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+from torch.nn import functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from train_contrastive import to_torch  # noqa: E402
+
+from casmi.candidates.library import SpectralLibrary  # noqa: E402
+from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig  # noqa: E402
+from casmi.models.merged import MergedConfig  # noqa: E402
+from casmi.models.peakatom import MolCache, PeakAtomConfig, PeakAtomModel, collate_mols  # noqa: E402
+from casmi.models.setfp import two_head_losses  # noqa: E402
+
+
+class SmilesStore:
+    """Candidate-DB SMILES as one bytes buffer + offsets (no per-string Python objects, so
+    forked workers share it without copy-on-write growth)."""
+
+    def __init__(self, path: str):
+        col = pq.read_table(path, columns=["smiles"]).column(0)
+        col = col.cast(pa.large_string()).combine_chunks()
+        _, off, data = col.buffers()
+        self.off = np.frombuffer(off, np.int64)[col.offset : col.offset + len(col) + 1].copy()
+        self.data = np.frombuffer(data, np.uint8).copy()
+
+    def __call__(self, i: int) -> str:
+        return self.data[self.off[i] : self.off[i + 1]].tobytes().decode()
+
+
+class PeakAtomSampler(ContrastiveSampler):
+    """Merged batches + molecule tensors for the positive and n_sample random window negatives
+    per example (keys m_*; xsel (B, n_sample) = which of the 64 negatives they are)."""
+
+    def setup(self, smiles: SmilesStore, pcfg: PeakAtomConfig):
+        self.pcfg = pcfg
+        self.molcache = MolCache(smiles, size=30_000, max_frags=pcfg.max_frags)  # ~6 KB each
+
+    def batch(self, holdout: bool = False) -> dict:
+        b = self.batch_merged(holdout)
+        n, k = b["neg_row"].shape
+        ns = self.pcfg.n_sample
+        xsel = np.stack([self.rng.choice(k, size=ns, replace=False) for _ in range(n)])
+        rows = np.concatenate([b["pos_row"][:, None], np.take_along_axis(b["neg_row"], xsel, 1)], 1)
+        mb = collate_mols([self.molcache.get(int(r)) for r in rows.ravel()])
+        b["xsel"] = xsel
+        b.update({f"m_{key}": v for key, v in mb.items()})
+        return b
+
+
+def pair_scores(model, b, emb, z, tok, cls, n_cross: int, train: bool):
+    """Two-tower scores of [pos + sampled negatives], top-n_cross negatives by two-tower,
+    cross scores for those -> (s2 (B, C), total (B, C)) with column 0 the positive."""
+    bsz = emb.shape[0]
+    neg_fp = torch.gather(
+        b["neg_fp"], 1, b["xsel"].long()[..., None].expand(-1, -1, b["neg_fp"].shape[-1])
+    )
+    fps = torch.cat([b["pos_fp"][:, None], neg_fp], 1)  # (B, 1 + S, bits)
+    s_all = model.scale() * torch.einsum(
+        "bd,bcd->bc", emb.float(), model.mol(fps.flatten(0, 1)).view(bsz, fps.shape[1], -1).float()
+    )
+    top = s_all[:, 1:].detach().topk(n_cross, dim=1).indices + 1
+    sel = torch.cat([torch.zeros_like(top[:, :1]), top], 1)  # (B, C)
+    c = sel.shape[1]
+    flat = (sel + torch.arange(bsz, device=sel.device)[:, None] * fps.shape[1]).ravel()
+    mb = {k[2:]: v[flat] for k, v in b.items() if k.startswith("m_")}
+    rep = lambda t: t.repeat_interleave(c, 0)  # noqa: E731
+    tokens = b["tokens"]
+    s_x = model.cross_score(
+        rep(tok),
+        rep(b["mask"]),
+        rep(cls),
+        rep(tokens[..., 0]),
+        rep(tokens[..., 8]),
+        rep(tokens[..., 1]),
+        mb,
+    ).view(bsz, c)
+    s2 = torch.gather(s_all, 1, sel)
+    return s2, s2 + s_x.float()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--library", default="artifacts/library")
+    ap.add_argument("--fp", default="artifacts/db/fp_morgan2_2048.npy")
+    ap.add_argument("--db", default="artifacts/db/candidates.parquet")
+    ap.add_argument("--index", default="artifacts/train/index.npz")
+    ap.add_argument("--struct-meta", default="artifacts/train/struct_meta_pool.parquet")
+    ap.add_argument("--init", required=True, help="merged model directory (config.json, model.pt)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--steps", type=int, default=12000)
+    ap.add_argument("--max-minutes", type=float, default=0.0)
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--workers", type=int, default=0)
+    ap.add_argument("--lr-base", type=float, default=5e-5)
+    ap.add_argument("--lr-new", type=float, default=3e-4)
+    ap.add_argument("--warmup", type=int, default=500)
+    ap.add_argument("--wd", type=float, default=0.05)
+    ap.add_argument("--w-cross", type=float, default=1.0)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--tiny", action="store_true", help="CPU smoke test sizes")
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    init = Path(args.init)
+    icfg = json.loads((init / "config.json").read_text())
+    mcfg = MergedConfig(**icfg["merged"])
+    ia = icfg["args"]
+    pcfg = PeakAtomConfig(**({"n_sample": 7, "n_cross": 3} if args.tiny else {}))
+    scfg = SamplerConfig(
+        batch_size=args.batch,
+        n_hard=ia["n_hard"],
+        e180_weight=ia["e180_weight"],
+        peak_dropout=ia["peak_dropout"],
+        seed=args.seed,
+        struct_meta=args.struct_meta,
+        exclude_val_sim=ia["exclude_val_sim"],
+        holdout_by_family=ia["holdout_by_family"],
+        max_peaks=ia["max_peaks"],
+        set_k=ia["set_k"],
+        set_p1=ia["set_p1"],
+        set_same_inst=ia["set_same_inst"],
+        int_jitter=ia["int_jitter"],
+        mz_jitter_ppm=ia["mz_jitter_ppm"],
+        merged=True,
+    )
+    t0 = time.time()
+    lib = SpectralLibrary(args.library)
+    fp = np.load(args.fp, mmap_mode="r")
+    sampler = PeakAtomSampler(lib, fp, args.index, scfg)
+    sampler.merge_cfg = mcfg
+    sampler.setup(SmilesStore(args.db), pcfg)
+    print(f"data ready in {time.time() - t0:.0f}s; device {device}", flush=True)
+
+    model = PeakAtomModel(mcfg, pcfg)
+    model.base.load_state_dict(torch.load(init / "model.pt", map_location="cpu"))
+    model = model.to(device)
+    base = list(model.base.parameters())
+    ids = {id(p) for p in base}
+    new = [p for p in model.parameters() if id(p) not in ids]
+    print(
+        f"base {sum(p.numel() for p in base):,} params (lr {args.lr_base}), "
+        f"new {sum(p.numel() for p in new):,} (lr {args.lr_new})",
+        flush=True,
+    )
+    opt = torch.optim.AdamW(
+        [{"params": base, "lr": args.lr_base}, {"params": new, "lr": args.lr_new}],
+        weight_decay=args.wd,
+    )
+    t_start = [time.time()]
+
+    def progress(s):
+        p = s / args.steps
+        if args.max_minutes:
+            p = max(p, (time.time() - t_start[0]) / (args.max_minutes * 60))
+        return min(1.0, p)
+
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: min(1, (s + 1) / args.warmup) * 0.5 * (1 + math.cos(math.pi * progress(s)))
+    )
+    scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:
+        commit = "unknown"
+    lib_cfg = json.loads((Path(args.library) / "config.json").read_text())
+    config = {
+        "model_type": "peakatom",
+        "merged": mcfg.to_dict(),
+        "peakatom": pcfg.to_dict(),
+        "sampler": scfg.to_dict(),
+        "args": vars(args),
+        "init": icfg.get("args", {}),
+        "preprocess_hash": lib_cfg["hash"],
+        "preprocess": lib_cfg["preprocess"],
+        "git_commit": commit,
+    }
+    (out / "config.json").write_text(json.dumps(config, indent=2))
+    log = (out / "log.jsonl").open("w")
+    amp = dict(device_type=device.type, dtype=torch.float16, enabled=device.type == "cuda")
+
+    def step_losses(b, train: bool):
+        with torch.autocast(**amp):
+            emb, z, tok, cls = model.encode_spectra(b)
+            lo = two_head_losses(emb, z, model.mol, model.scale(), b, 1.0, 1.0)
+            s2, tot = pair_scores(model, b, emb, z, tok, cls, pcfg.n_cross, train)
+        tgt = torch.zeros(len(tot), dtype=torch.long, device=tot.device)
+        l_x = F.cross_entropy(tot.float(), tgt)
+        top2 = (s2.argmax(1) == 0).float().mean()
+        topx = (tot.argmax(1) == 0).float().mean()
+        return lo["loss"] + args.w_cross * l_x, l_x, top2, topx
+
+    @torch.no_grad()
+    def evaluate(n=8):
+        model.eval()
+        r = {"holdout_cross_ce": [], "holdout_top1_twotower": [], "holdout_top1_cross": []}
+        for _ in range(n):
+            b = to_torch(sampler.batch(holdout=True), device)
+            _, l_x, t2, tx = step_losses(b, False)
+            r["holdout_cross_ce"].append(l_x.item())
+            r["holdout_top1_twotower"].append(t2.item())
+            r["holdout_top1_cross"].append(tx.item())
+        model.train()
+        return {k: float(np.mean(v)) for k, v in r.items()}
+
+    stream = BatchStream(sampler, args.workers, args.seed) if args.workers else None
+    model.train()
+    t1, run = time.time(), {"loss": [], "cross_ce": [], "top1_twotower": [], "top1_cross": []}
+    t_start[0] = t1
+    for step in range(1, args.steps + 1):
+        b = to_torch(stream.next() if stream else sampler.batch(), device)
+        loss, l_x, t2, tx = step_losses(b, True)
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        scaler.step(opt)
+        scaler.update()
+        sched.step()
+        for k, v in zip(run, (loss, l_x, t2, tx), strict=True):
+            run[k].append(v.item())
+        timed_out = args.max_minutes and time.time() - t1 > args.max_minutes * 60
+        if step % args.eval_every == 0 or step == args.steps or timed_out:
+            rec = {
+                "step": step,
+                **{k: float(np.mean(v)) for k, v in run.items()},
+                "s_per_step": (time.time() - t1) / step,
+                **evaluate(),
+            }
+            run = {k: [] for k in run}
+            print(json.dumps(rec), flush=True)
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            torch.save(model.state_dict(), out / "model.pt")
+        if timed_out:
+            print(f"max-minutes reached at step {step}", flush=True)
+            break
+    if stream:
+        stream.close()
+    print(f"done in {time.time() - t0:.0f}s -> {out}")
+
+
+if __name__ == "__main__":
+    main()

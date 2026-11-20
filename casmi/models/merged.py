@@ -264,6 +264,7 @@ class MergedEncoder(nn.Module):
         x = torch.cat([self.cls.expand(x.shape[0], -1, -1) + meta.unsqueeze(1), x], 1)
         pad = torch.cat([torch.zeros_like(mask[:, :1]), ~mask], 1)
         x = self.encoder(x, src_key_padding_mask=pad)
+        self.last_tokens = x  # (B, 1 + P, d): CLS + peak states, for the peak-fragment model
         h = self.norm(x[:, 0])
         z = self.z(h) if self.cfg.z_head else None
         return F.normalize(self.out(h), dim=-1), z

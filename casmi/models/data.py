@@ -311,6 +311,7 @@ class ContrastiveSampler:
         neg = self._hard_negatives(pos)
         out["pos_fp"] = np.ascontiguousarray(self.fp[pos])
         out["neg_fp"] = np.ascontiguousarray(self.fp[neg.ravel()]).reshape(n, cfg.n_hard, -1)
+        out["pos_row"], out["neg_row"] = pos, neg  # candidate-DB rows (structure models)
         return out
 
     def batch_dreams(self, holdout: bool = False) -> dict:

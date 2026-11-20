@@ -1,0 +1,78 @@
+import numpy as np
+import torch
+
+from casmi.formula import M_H, M_PROTON
+from casmi.models.merged import MergedConfig
+from casmi.models.peakatom import (
+    PeakAtomConfig,
+    PeakAtomModel,
+    collate_mols,
+    dense_adj,
+    mol_tensors,
+)
+
+MCFG = MergedConfig(d_model=32, n_layers=1, n_heads=4, d_ff=64, mol_hidden=64, d_emb=16, fp_bits=64)
+PCFG = PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4)
+
+
+def _torch(d):
+    return {k: torch.from_numpy(v) for k, v in d.items()}
+
+
+def test_mol_tensors_fragments_and_graph():
+    m = mol_tensors("CCOC(=O)c1ccccc1")  # ethyl benzoate
+    assert m is not None and m["mem"][0].all() and m["depth"][0] == 0  # intact molecule first
+    assert abs(m["mass"][0] - 150.0681) < 1e-3
+    assert np.all(m["depth"][1:] == 1) and len(m["edges"]) == 11
+    halves = {round(x, 3) for x in m["mass"][1:]}
+    assert {105.034, 77.039, 45.034} <= halves  # benzoyl, phenyl, ethoxy (own-H masses)
+    adj = dense_adj(torch.from_numpy(collate_mols([m])["edges"]), m["x"].shape[0])
+    assert adj.sum().item() == 22 and torch.equal(adj, adj.transpose(-1, -2))
+    assert mol_tensors("not a smiles") is None
+
+
+def test_mass_match_channels():
+    model = PeakAtomModel(MCFG, PCFG)
+    mass = torch.tensor([[100.0, 150.0]], dtype=torch.float64)
+    mz = torch.tensor([[100.0 + M_PROTON, 150.0 + M_PROTON - 2 * M_H, 123.0]])
+    pol = torch.zeros(1, 3)
+    phi = model.phi(
+        mz, pol, mass, torch.ones(1, 3, dtype=torch.bool), torch.ones(1, 2, dtype=torch.bool)
+    )
+    k0 = 3  # H_SHIFTS = -3..3
+    assert phi[0, 0, 0, k0] > 0.99 and phi[0, 0, 1].max() < 1e-6
+    assert phi[0, 1, 1, k0 - 2] > 0.99  # [f + H - 2H]+
+    assert phi[0, 2].max() < 1e-6
+    neg = model.phi(
+        torch.tensor([[100.0 - M_PROTON]]),
+        torch.ones(1, 1),
+        mass[:, :1],
+        torch.ones(1, 1, dtype=torch.bool),
+        torch.ones(1, 1, dtype=torch.bool),
+    )
+    assert neg[0, 0, 0, k0] > 0.99
+
+
+def test_zero_init_cross_score_and_gradients():
+    torch.manual_seed(0)
+    model = PeakAtomModel(MCFG, PCFG)
+    mols = [mol_tensors("CCOC(=O)c1ccccc1"), mol_tensors("OCC1OC(O)C(O)C1O"), None]
+    mb = _torch(collate_mols(mols))
+    m, p, d = 3, 5, MCFG.d_model
+    args = (
+        torch.randn(m, p, d),
+        torch.ones(m, p, dtype=torch.bool),
+        torch.randn(m, d),
+        torch.tensor([[105.03, 77.04, 151.075, 60.0, 50.0]] * m),
+        torch.zeros(m, p),
+        torch.rand(m, p),
+        mb,
+    )
+    s = model.cross_score(*args)
+    assert torch.all(s == 0)  # zero-initialised head: starts as the two-tower model
+    torch.nn.init.normal_(model.head[2].weight, std=0.1)
+    s = model.cross_score(*args)
+    assert s[2] == 0 and s[0] != 0  # invalid molecule scores 0
+    s.sum().backward()
+    assert model.gnn[0].mlp[0].weight.grad.abs().sum() > 0
+    assert model.cross[0].bias.weight.grad.abs().sum() > 0
