@@ -1623,3 +1623,25 @@ peaks are unexplained by every candidate (rearrangements, adduct ions, noise); u
 they dominate with near-equal penalties and drown the isomer differences. Kept as an option
 (`_LL`), off by default. Next: ion variants for those peaks (adduct cations, rearrangement
 losses, counted H-shift prior: scripts/build_variant_table.py -> artifacts/cleave/variants.json).
+
+## 2026-11-20 · Count model: counted ion variants (H shift, adduct cations, losses) — flat
+
+`scripts/build_variant_table.py` (100k family-honest spectra, all Na/K spectra included) ->
+`artifacts/cleave/variants.json`: H-shift distribution per cut key (62 keys; positive mode peaks
+at k = −1 0.33, negative at k = +1 0.33), Na+ cation share 0.29 / K+ 0.04, rearrangement losses
+after an observed ion CO 0.235 / 2CO 0.076 / H2O 0.136 / CO+H2O 0.097 (chance at +0.05 Da
+control 0.1–0.4 %), precursor losses CO 0.026 / H2O 0.050. Gate (398 queries, within formula):
+
+| score | np | nplib | np CHO | nplib CHO |
+|---|---|---|---|---|
+| cos_barrier | 0.458 | 0.590 | 0.234 | 0.475 |
+| + counted H prior | 0.456 | 0.595 | 0.243 | 0.487 |
+| + adduct cations | 0.453 | 0.593 | 0.224 | 0.480 |
+| + losses | 0.455 | 0.583 | 0.237 | 0.482 |
+| all three | 0.459 | 0.595 | 0.220 | 0.489 |
+| D + cos_barrier | 0.583 | 0.649 | 0.394 | 0.549 |
+| D + all three | 0.573 | 0.668 | 0.392 | 0.563 |
+
+All differences within ±0.02 with CIs across 0 (D + all three − D: np +0.008, nplib +0.019
+(−0.015 .. +0.052)). Variants explain more peaks but for all candidates alike; within-formula
+discrimination unchanged. The early CHO gain of losses (225 queries) did not hold.
