@@ -1,7 +1,7 @@
 # 019 · peak-fragment reverse-attention (peakatom_D)
 
 - **Date:** 2026-11-20
-- **Status:** pending
+- **Status:** scored
 - **Git commit:** see git log at submission (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` (unchanged), `casmi26-code` (versioned), `casmi26-models`
   (versioned: + peakatom_D), `casmi26-libext` (unchanged)
@@ -25,7 +25,7 @@ C +0.046, D +0.055 (v2 ~+0.04, random holdout batches).
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** 0.288
 - **Notebook runtime:** –
 
 ## Notes

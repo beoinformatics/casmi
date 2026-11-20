@@ -29,3 +29,6 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 016b | 2026-11-19 | [016b-pool-train-coconut-fill](016b-pool-train-coconut-fill.md) | – | 0.259 | – | 016 + full-DB fill for unfillable slots (016 threw) |
 | 017 | 2026-11-19 | [017-ref-abl-noforward-noengine2](017-ref-abl-noforward-noengine2.md) | – (not our code) | 0.347 | – | REF ablation: 014 + second engine off |
 | 018 | 2026-11-20 | [018-peak-fragment](018-peak-fragment.md) | within-formula np 0.544 / nplib 0.630 (merged 0.459 / 0.565) | **0.282** | best own | peak-to-fragment cross-attention model, simple learned ranker, train ∪ COCONUT pool | scored |
+| 019 | 2026-11-20 | [019-reverse-attention](019-reverse-attention.md) | within-formula np 0.565 / nplib 0.650 | 0.288 | +0.006 vs 018 (noise) | peak-fragment model D: reverse attention (fragments attend to peaks) | scored |
+| 020 | 2026-11-20 | [020-sinkhorn](020-sinkhorn.md) | within-formula np 0.525 / nplib 0.629 | 0.283 | +0.001 vs 018 (noise) | peak-fragment model C: Sinkhorn assignment, fixed cap 2 | scored |
+| 021 | 2026-11-20 | [021-reverse-sinkhorn](021-reverse-sinkhorn.md) | gate pending (OOM; rerun queued) | **0.290** | best own; = 019 within noise | peak-fragment model E: reverse attention + fixed cap | scored |

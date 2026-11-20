@@ -85,5 +85,36 @@ small gains).
    functional" baseline: how much of the spectrum pure combinatorics explains. Compare on the
    gate with classic presence/absence assignment (np 0.401) and peak-fragment D (0.565
    combined). If close, the learned functional only needs to correct the counts.
+   1c. **Bond-propensity table (user, 2026-11-20):** the fragmenter opens every ring with
+   every same-ring bond pair (benzene: 15 openings) at full weight. Instead weight each fragment
+   by the product over its boundary bonds of p_b, a cleavage rate looked up by the bond's
+   local chemistry (L0 bond order + elements, L1 + aromatic / degree / H count per side, L2 +
+   the side atoms' other bonds), backed off to the coarser level when rare. Rates counted on
+   family-honest training spectra (casmi/bondtable.py, scripts/build_bond_table.py), bridge
+   bonds and ring bonds separately (a ring bond's p = sqrt of its ring-opening rate, so a ring
+   opening weighs the geometric mean). A table, not a network: no fitted weights beyond counts.
+   1d. **Collision energy by Boltzmann weighting (user, 2026-11-20):** counts kept per CE bin.
+   Per bond key fit a barrier E_a with rate k = A exp(−E_a / k T_eff), T_eff from the CE
+   (centre-of-mass energy E_lab · m_gas / (m_gas + M), spread over the precursor's vibrational
+   degrees of freedom), A and the T mapping global; then recompute p_b for any query CE.
+   Consecutive kinetics are required: our labels show single-cleavage ions at 35–42 % of events
+   for 20–40 eV but 13 % at 70 eV and 6 % ≥ 100 eV, because primary fragments break further. In
+   the count model that is a survival factor: fragment weight = P(boundary bonds cut) ×
+   Π over its internal bonds (1 − P(cut)). Libraries with unknown or normalised CE stay in a
+   separate bin; test (timsTOF) CEs are in eV.
+   1e. **Learned bond stability (user, 2026-11-20, future):** replace the table lookup by a GNN
+   that predicts p_b per bond from the whole molecular neighbourhood (the table is its
+   radius-1 special case). Same labels (observed single cleavages per CE bin), so it slots into
+   the count model unchanged and can be judged against the table on the same gate. Existing
+   starting points: cleavage GNN v4 (casmi/models/cleavage.py, per-bond breakage + charge side,
+   bridges only) and cleave_v1 (fingerprint MLP, AUC 0.895 on scaffold-family holdout).
 2. Density model + training (one pod run, ~2 h).
 3. Gate alone and combined; LB probe only if it clears both splits.
+4. **Difficulty-gated combination (user, 2026-11-20):** predict per query, from answer-free
+   features, P(learned model's rank 1 is right): within-formula candidate count, CHO flag,
+   two-tower margin (top-1 minus top-2 score), agreement between learned and physics top-1,
+   heavy atoms, spectrum quality (peak count, explained share). Hard cases lean on the physics
+   score, easy ones on the learned score: s = (1 − g) z_learned + g z_physics, g from that
+   probability. Only worth it if physics wins on an identifiable subset, so first check per
+   bucket (margin / CHO / size) on the gate. Few hundred queries: logistic with 3–4 features,
+   fitted on one split and judged on the other (np vs nplib), never on the same queries.

@@ -1518,3 +1518,33 @@ individually but consistent; C+D ensemble no better than D. C vs D overlap: rank
 Reading: the Sinkhorn capacity hurts on timsTOF np (training holdout did not predict it);
 fragments looking for their own ions (D) is the best variant so far. Submitted as 019 (D),
 020 (C); 021 = E (D + Sinkhorn).
+
+## 2026-11-20 · Training-free fragment-count model + bond-propensity table (plan_formula_density 1b/1c)
+
+`scripts/count_model.py` (no training): fragments of <= 2 cleavages, one unit per fragment split
+over H shifts (fixed prior) x isotope envelope; score = cosine(observed sqrt intensities, sqrt
+predicted counts). `scripts/build_bond_table.py` -> `artifacts/cleave/bond_table.parquet`
+(60k family-honest training spectra, 34 s): observed rate per bond key (L0/L1/L2 with backoff,
+`casmi/bondtable.py`); aromatic C-C ring opening 4.9 %, aliphatic C-C ring 13 %, C-C bridge 29 %,
+C-N bridge 52 %. `cos_bond`: fragment weight = prod over boundary bonds p_b (ring bond sqrt).
+Within-formula gate (peakatom_D windows, 398 queries), MRR np / nplib:
+
+| score | np | nplib | np CHO | nplib CHO |
+|---|---|---|---|---|
+| two-tower (sim_tt) | 0.447 | 0.559 | 0.248 | 0.457 |
+| peak-fragment D (sim_pf) | 0.565 | 0.620 | 0.339 | 0.503 |
+| D combined (sim) | 0.565 | 0.650 | 0.354 | 0.543 |
+| presence/absence share | 0.361 | 0.564 | 0.184 | 0.460 |
+| counts, uniform (cos) | 0.320 | 0.510 | 0.152 | 0.401 |
+| counts, depth 1 only | 0.386 | 0.568 | 0.203 | 0.453 |
+| **counts x bond table (cos_bond)** | **0.449** | **0.586** | 0.230 | 0.477 |
+| cos_bond + survival factor | 0.370 | 0.517 | 0.155 | 0.386 |
+| sim + cos_bond (z-sum) | 0.574 | 0.653 | 0.381 | 0.557 |
+
+Uniform counting is worse than presence/absence (all ring openings at full weight); the bond
+table lifts it by +0.13 / +0.08 to two-tower level (cos_bond − sim_tt: np +0.002 (−0.067..+0.067),
+nplib +0.031 (−0.024..+0.088)) without any trained model. Added to D: +0.010 / +0.004, noise.
+The survival factor (prod of 1 − p over internal bonds) hurts. Per bucket: the count model does
+not win on low-margin (hard) queries (np low-margin tercile 0.244 vs D 0.460), so a difficulty
+gate towards it has nothing to switch to yet; learned/physics top-1 agreement is a strong
+confidence signal (MRR 0.90 when they agree vs 0.45).
