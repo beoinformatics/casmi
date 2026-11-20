@@ -1428,3 +1428,14 @@ Within-formula MRR np / nplib: mergedz 0.459 / 0.565; control 0.456 / 0.572; hyb
 (−0.008..+0.035); vs mergedz nplib +0.021 (−0.002..+0.043). Inference 416 vs 219 ms/query.
 Reading: continued training alone is flat (merged model converged); DreaMS features add at most
 a small nplib gain and nothing on timsTOF np. Not adopted; DreaMS route closed for now.
+
+## 2026-11-20 — Within-formula error analysis (mergedz_emb; scripts/analyze_isomers.py)
+
+Fingerprint resolution is not the limit: on np no answer has a same-formula candidate with
+identical Morgan-2/2048 bits (nplib 16 % of queries, ceiling MRR 0.933; Morgan-3/4096 + atom
+pairs separate all of those twins). Misses are not near-duplicates either: Tanimoto(top wrong,
+answer) < 0.5 in 69 % of np misses (nplib 56 %), 0.8–1 in 3.5 % (15 %); top wrong shares the
+answer's Murcko scaffold in 14 % of np misses (nplib 46 %); 37 / 85 np misses rank > 10.
+The hard core is nitrogen-free (CHO) molecules: np MRR 0.250 (62 queries, median 83
+same-formula candidates) vs 0.666 with N (63, median 18); at equal pool size (11–40
+candidates) 0.26 vs 0.70 (nplib 0.37 vs 0.50).
