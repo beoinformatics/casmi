@@ -214,6 +214,11 @@ def main() -> None:
         help="non-test adducts seen as the monomer (use with an --all-adducts index)",
     )
     ap.add_argument("--z-head", action="store_true", help="merged model: add the f·z bit head")
+    ap.add_argument(
+        "--merged-dreams",
+        action="store_true",
+        help="merged model + frozen DreaMS per-peak states (hybrid; DreaMS runs live)",
+    )
     ap.add_argument("--d-ff", type=int, default=0, help="merged model FFN width (0 = 4 x d)")
     args = ap.parse_args()
 
@@ -312,10 +317,16 @@ def main() -> None:
                 dropout=args.dropout,
                 max_peaks=args.max_peaks,
                 z_head=args.z_head,
+                dreams=args.merged_dreams,
+                dreams_ckpt=args.dreams_ckpt,
             )
         )
         sampler.merge_cfg = mcfg
         model = MergedModel(mcfg).to(device)
+        if mcfg.dreams:
+            from casmi.models.dreams import load_backbone
+
+            model.attach_backbone(load_backbone(args.dreams_ckpt).to(device))
     elif args.set_k:
         setcfg = (
             SetConfig(
@@ -345,7 +356,8 @@ def main() -> None:
     if args.init:
         sd = torch.load(args.init, map_location=device)
         miss, unexp = model.load_state_dict(sd, strict=False)
-        miss = [k for k in miss if not k.startswith("ft.")]  # backbone comes from the ckpt
+        # new modules: the fine-tuned backbone (from the DreaMS ckpt), the hybrid projections
+        miss = [k for k in miss if not k.startswith(("ft.", "enc.dproj.", "enc.dcls."))]
         print(f"init from {args.init}: missing {miss}, unexpected {unexp}", flush=True)
         assert not miss and not unexp
     two_heads = bool(setcfg) or bool(mcfg and mcfg.z_head)

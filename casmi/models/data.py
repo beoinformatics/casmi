@@ -281,6 +281,13 @@ class ContrastiveSampler:
             "counts": np.zeros((n, 2), np.float32),
             "precursor_mz": np.zeros(n, np.float32),
         }
+        hyb = mcfg.dreams
+        if hyb:  # DreaMS inputs per spectrum + each merged token's source peaks
+            t = 1 + mcfg.per_spectrum_peaks
+            out["dspec"] = np.zeros((n, cfg.set_k, t, 2), np.float32)
+            out["smask"] = np.zeros((n, cfg.set_k), bool)
+            out["src"] = np.full((n, p, mcfg.dreams_m), -1, np.int64)
+            out["srcw"] = np.zeros((n, p, mcfg.dreams_m), np.float32)
         pos = np.empty(n, np.int64)
         for i, x in enumerate(s):
             k = self._pick_set(int(x))
@@ -288,7 +295,14 @@ class ContrastiveSampler:
             spectra = [self._raw(int(row), not holdout) for row in r]
             ces = self.ce[k].astype(np.float64)
             modes, precs = self.mode_idx[r], self.prec[r]
-            tok, m, ptok = merge(spectra, ces, modes, precs, mcfg)
+            if hyb:
+                tok, m, ptok, ds, src, srcw = merge(
+                    spectra, ces, modes, precs, mcfg, with_sources=True
+                )
+                out["dspec"][i, : len(ds)], out["smask"][i, : len(ds)] = ds, True
+                out["src"][i], out["srcw"][i] = src, srcw
+            else:
+                tok, m, ptok = merge(spectra, ces, modes, precs, mcfg)
             meta = merged_meta(self.adduct_idx[r], modes, self.inst[k], ces, precs)
             out["tokens"][i], out["mask"][i], out["ptok"][i] = tok, m, ptok
             for key in ("adduct", "mode", "instrument", "ce", "counts", "precursor_mz"):

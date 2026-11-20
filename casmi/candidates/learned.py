@@ -144,6 +144,12 @@ def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
         from casmi.models.merged import MergedConfig, MergedModel
 
         model = MergedModel(MergedConfig(**cfg["merged"]))
+        if model.cfg.dreams:
+            from casmi.models.dreams import load_backbone
+
+            model.load_state_dict(torch.load(p / "model.pt", map_location=device))
+            model.attach_backbone(load_backbone(model.cfg.dreams_ckpt).to(device))
+            return model.to(device).eval(), cfg
     elif cfg.get("model_type") == "setfp":
         from casmi.models.setfp import SetConfig, SetModel
 
