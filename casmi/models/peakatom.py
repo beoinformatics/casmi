@@ -485,9 +485,13 @@ class PeakAtomModel(nn.Module):
         g = self.g_head(f).squeeze(-1).float()
         w = torch.exp(logw + g) * fm.float()  # (M, F)
         pred = torch.einsum("mpfk,mf,k->mp", phi.float(), w, self.d2_h)
-        obs = peak_w.float() * (pmask & (peak_mz >= 50.0) & (peak_mz < m0[:, None])).float()
-        cos = (obs * (pred + 1e-6).sqrt()).sum(-1) / (
-            obs.norm(dim=-1) * w.sum(-1).clamp(min=1e-12).sqrt() + 1e-9
+        pv = (pmask & (peak_mz >= 50.0) & (peak_mz < m0[:, None])).float()
+        obs = peak_w.float() * pv
+        # the sqrt floor enters the predicted norm too (sum_p (pred_p + eps) <= sum_f w_f + eps P),
+        # so cos <= 1; without it the second pod run drove all w -> 0 for cos ~ 1e3 (2026-11-20)
+        eps = 1e-6
+        cos = (obs * (pred + eps).sqrt()).sum(-1) / (
+            obs.norm(dim=-1) * (w.sum(-1) + eps * pv.sum(-1)).clamp(min=1e-12).sqrt() + 1e-9
         )
         self.last_cos = cos
         return self.d2_log_scale.exp() * cos

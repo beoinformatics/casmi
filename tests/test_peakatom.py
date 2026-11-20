@@ -181,3 +181,9 @@ def test_d2_starts_as_physics_and_learns_corrections():
     s2.sum().backward()
     assert model.g_head[1].weight.grad.abs().sum() > 0
     assert model.d2_log_scale.grad is not None
+    # the cosine is bounded even when the corrections switch every fragment off
+    assert (model.last_cos <= 1 + 1e-5).all()
+    with torch.no_grad():
+        model.g_head[1].bias.fill_(-40.0)
+    model.cross_score(*args, peak_ce=ce)
+    assert (model.last_cos <= 1 + 1e-5).all() and (model.last_cos >= 0).all()

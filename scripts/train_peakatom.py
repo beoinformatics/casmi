@@ -307,6 +307,8 @@ def main() -> None:
         loss = lo["loss"] + args.w_cross * l_x
         if args.d2 and args.w_fwd > 0:  # forward signal: the true candidate's spectrum fit
             cos = model.last_cos.view(tot.shape)[:, 0]
+            if float(model.last_cos.max()) > 1.01:  # a cosine above 1 is a scoring bug, not a fit
+                raise RuntimeError(f"D2 cosine {float(model.last_cos.max()):.3f} > 1")
             loss = loss + args.w_fwd * (1 - cos).mean()
         return loss, l_x, top2, topx
 
