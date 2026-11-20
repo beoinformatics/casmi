@@ -19,12 +19,14 @@ import argparse
 import json
 import os
 import time
+from collections import OrderedDict
 from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
 
 CHUNK = 20_000
+MAX_OPEN_CHUNKS = 64  # per process (~640 memmaps / file descriptors)
 _SMILES = None
 
 
@@ -118,7 +120,14 @@ class MolStore:
         self.path, self.fallback = Path(path), fallback
         info = json.loads((self.path / "info.json").read_text())
         self.chunk, self.rows = info["chunk"], info["rows"]
-        self._c: dict = {}
+        self._c: OrderedDict = OrderedDict()
+        try:  # each open chunk holds ~10 memmaps (file descriptors); lift the soft limit
+            import resource
+
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+        except (ImportError, ValueError, OSError):
+            pass
 
     def _chunk(self, k: int) -> dict:
         c = self._c.get(k)
@@ -126,6 +135,10 @@ class MolStore:
             d = self.path / f"chunk_{k:04d}"
             c = {p.stem: np.load(p, mmap_mode="r") for p in d.glob("*.npy")}
             self._c[k] = c
+            if len(self._c) > MAX_OPEN_CHUNKS:  # least recently used chunk: its memmaps close
+                self._c.popitem(last=False)
+        else:
+            self._c.move_to_end(k)
         return c
 
     def get(self, row: int):
