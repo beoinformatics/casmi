@@ -55,9 +55,14 @@ class PeakAtomSampler(ContrastiveSampler):
     """Merged batches + molecule tensors for the positive and n_sample random window negatives
     per example (keys m_*; xsel (B, n_sample) = which of the 64 negatives they are)."""
 
-    def setup(self, smiles: SmilesStore, pcfg: PeakAtomConfig):
+    def setup(self, smiles: SmilesStore, pcfg: PeakAtomConfig, store: str = ""):
         self.pcfg = pcfg
-        self.molcache = MolCache(smiles, size=30_000, max_frags=pcfg.max_frags)  # ~6 KB each
+        if store:  # precomputed tensors for every DB row (casmi/models/molstore.py), ~30 us each
+            from casmi.models.molstore import MolStore
+
+            self.molcache = MolStore(store, fallback=smiles)
+        else:
+            self.molcache = MolCache(smiles, size=30_000, max_frags=pcfg.max_frags)  # ~6 KB each
 
     def batch(self, holdout: bool = False) -> dict:
         b = self.batch_merged(holdout)
@@ -132,6 +137,9 @@ def main() -> None:
     ap.add_argument("--n-sample", type=int, default=23, help="window negatives with graphs")
     ap.add_argument("--n-cross", type=int, default=15, help="hardest of those in the cross loss")
     ap.add_argument("--eval-batches", type=int, default=16, help="fixed holdout batches")
+    ap.add_argument(
+        "--molstore", default="", help="precomputed molecule tensors dir (built here if missing)"
+    )
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -170,7 +178,13 @@ def main() -> None:
     fp = np.load(args.fp, mmap_mode="r")
     sampler = PeakAtomSampler(lib, fp, args.index, scfg)
     sampler.merge_cfg = mcfg
-    sampler.setup(SmilesStore(args.db), pcfg)
+    if args.molstore and not (Path(args.molstore) / "info.json").exists():
+        from casmi.models.molstore import build
+
+        t_ms = time.time()
+        build(args.db, args.molstore, max_frags=pcfg.max_frags)
+        print(f"molstore built in {time.time() - t_ms:.0f}s", flush=True)
+    sampler.setup(SmilesStore(args.db), pcfg, args.molstore)
     print(f"data ready in {time.time() - t0:.0f}s; device {device}", flush=True)
 
     model = PeakAtomModel(mcfg, pcfg)
