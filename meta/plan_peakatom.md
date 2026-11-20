@@ -51,5 +51,16 @@ Judged on the within-formula gate (np_holdout + nplib_holdout), with the CHO / N
 
 ## Deferred
 
+**Isotope channels (user observation, 2026-11-20: peaks come in clusters with decaying
+satellites at ±1, 2, 3 Da):** above a peak the satellites are mostly isotopes (13C +1.00336,
+2×13C / 18O +2.0067; M+1/M ≈ 1.1 % × carbons of the fragment), below it hydrogen losses
+(chemistry). Today a 13C peak can only be "explained" as [f + H + H]+ (k = +1, within 4.5 mDa).
+Add two mass-match channels at +1.00336 / +2.0067 and the expected isotope ratio from the
+fragment's carbon (and O) count as a feature: separates isotope from chemistry and confirms the
+assignment (the right fragment predicts the right satellite height). No learning needed for the
+ratio. Also a likely factor in the fixed-cap Sinkhorn loss (run C): isotope satellites exhaust a
+fragment's capacity.
+
+
 Depth-2 fragments (66 ms / molecule, ~1,100 fragments: too slow and too many tokens for v1);
 adduct-cation fragment ions (Na+, NH4+); fine-tuning the GNN from the cleavage forward model.

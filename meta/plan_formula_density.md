@@ -25,7 +25,10 @@ everything else.
 - **Observed density of a spectrum:** each peak annotated with the sub-formula(s) of the
   precursor formula that fit its m/z within 10 ppm (casmi/formula.py), as [f + H]+ / [f − H]−
   plus H shifts; intensity split over ambiguous annotations (above ~300 Da several formulas fit).
-  Isotope peaks (+1.00336) recognised and folded onto their monoisotopic formula.
+  Isotope peaks (+1.00336) recognised and folded onto their monoisotopic formula; the predicted
+  density carries each sub-formula's exact isotope envelope (M+1/M ≈ 1.1 % × carbons), so
+  observed satellites are evidence, not noise. Satellites *below* a peak (−1, −2, −3 Da) are
+  hydrogen losses (chemistry), a separate learned effect.
 
 ## Model
 
