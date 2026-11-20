@@ -117,3 +117,19 @@ def test_reverse_and_sinkhorn_variants_run():
         )
         s.sum().backward()
         assert torch.isfinite(s).all() and s.shape == (2,)
+
+
+def test_learned_capacity_starts_loose_and_gets_gradients():
+    from casmi.models.peakatom import CrossLayer
+
+    torch.manual_seed(0)
+    layer = CrossLayer(16, 2, 0.0, sinkhorn_iters=3, cap=2.0, learn_cap=True, cap_init=4.0)
+    f = torch.randn(1, 3, 16)
+    lc = layer.capacity(layer.nk(f))
+    assert lc.shape == (1, 2, 1, 4)
+    assert torch.allclose(lc[..., 1:].exp(), torch.full((1, 2, 1, 3), 4.0), atol=1e-4)
+    p = torch.randn(1, 5, 16)
+    phi = torch.rand(1, 5, 3, 7)
+    out = layer(p, f, torch.ones(1, 3, dtype=torch.bool), phi, torch.ones(1, 5, dtype=torch.bool))
+    out.sum().backward()
+    assert layer.cap_head.bias.grad.abs().sum() > 0  # smooth cap: gradient even when loose

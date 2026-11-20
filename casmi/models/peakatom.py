@@ -58,6 +58,10 @@ class PeakAtomConfig:
     # of assignment, each fragment absorbs at most frag_cap units, "unexplained" is unlimited
     sinkhorn_iters: int = 0
     frag_cap: float = 2.0
+    # learned capacity: per layer, fragment and head, cap = 0.5 + softplus(linear(fragment state)),
+    # initialised at ~frag_cap_init units; smooth cap so it always gets a gradient
+    learn_cap: bool = False
+    frag_cap_init: float = 3.0
     # fragments first ask the peaks "is my ion there?" (reverse cross-attention per layer); the
     # score also reads the fragment states (expected-but-missing evidence)
     reverse: bool = False
@@ -167,11 +171,23 @@ class CrossLayer(nn.Module):
     term from the peak-fragment mass-match channels."""
 
     def __init__(
-        self, d: int, n_heads: int, dropout: float, sinkhorn_iters: int = 0, cap: float = 2.0
+        self,
+        d: int,
+        n_heads: int,
+        dropout: float,
+        sinkhorn_iters: int = 0,
+        cap: float = 2.0,
+        learn_cap: bool = False,
+        cap_init: float = 4.0,
     ):
         super().__init__()
         self.h, self.dh = n_heads, d // n_heads
         self.iters, self.log_cap = sinkhorn_iters, math.log(cap)
+        self.cap_head = None
+        if learn_cap:  # capacity per fragment and head from the fragment state
+            self.cap_head = nn.Linear(d, n_heads)
+            nn.init.zeros_(self.cap_head.weight)
+            nn.init.constant_(self.cap_head.bias, math.log(math.expm1(cap_init - 0.5)))
         self.nq, self.nk = nn.LayerNorm(d), nn.LayerNorm(d)
         self.q, self.k, self.v = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
         self.null_k = nn.Parameter(torch.zeros(1, 1, d))
@@ -189,7 +205,14 @@ class CrossLayer(nn.Module):
         )
         self.drop = nn.Dropout(dropout)
 
-    def assign(self, logits, pmask):
+    def capacity(self, f):
+        """(M, F, d) fragment states -> log capacity (M, H, 1, 1 + F); column 0 (unexplained)
+        is unlimited (its entry is unused)."""
+        lc = torch.log(0.5 + F.softplus(self.cap_head(f.float())))  # (M, F, H)
+        lc = lc.permute(0, 2, 1).unsqueeze(2)
+        return F.pad(lc, (1, 0), value=0.0)
+
+    def assign(self, logits, pmask, log_cap=None):
         """Logits (M, H, P, 1 + F) (column 0 = unexplained) -> assignment weights, rows sum to 1.
         Sinkhorn mode: alternate row normalisation with capping each fragment column at
         ``cap`` units summed over the real peaks (log domain); excess moves to other options."""
@@ -197,9 +220,13 @@ class CrossLayer(nn.Module):
             return logits.softmax(-1)
         lg = logits.log_softmax(-1)
         real = pmask[:, None, :, None]
+        cap = self.log_cap if log_cap is None else log_cap
         for _ in range(self.iters):
             col = lg.masked_fill(~real, -1e4).logsumexp(-2, keepdim=True)  # (M, H, 1, 1 + F)
-            excess = (col - self.log_cap).clamp(min=0)
+            if log_cap is None:  # fixed cap (run C): hard clip
+                excess = (col - cap).clamp(min=0)
+            else:  # learned cap: smooth (softplus, beta 4) so the cap always gets a gradient
+                excess = F.softplus(4.0 * (col - cap)) / 4.0
             excess = torch.cat([torch.zeros_like(excess[..., :1]), excess[..., 1:]], -1)
             lg = (lg - excess).log_softmax(-1)
         return lg.exp()
@@ -218,7 +245,8 @@ class CrossLayer(nn.Module):
         km = F.pad(fmask, (1, 0), value=True)
         with torch.autocast(p.device.type, enabled=False):
             a = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(self.dh) + bias.float()
-            a = self.assign(a.masked_fill(~km[:, None, None, :], -1e4), pmask)
+            lcap = self.capacity(self.nk(f)) if self.cap_head is not None else None
+            a = self.assign(a.masked_fill(~km[:, None, None, :], -1e4), pmask, lcap)
             a = self.drop(a)
             o = (a @ v.float()).transpose(1, 2).reshape(m, np_, d)
             ph = torch.einsum("mhpf,mpfc->mphc", a, phi0.float()).reshape(m, np_, -1)
@@ -285,7 +313,15 @@ class PeakAtomModel(nn.Module):
         self.fmass = Fourier(16, 0.01, 1000.0)
         self.fmass_in = nn.Linear(32, d)
         self.cross = nn.ModuleList(
-            CrossLayer(d, cfg.n_heads, cfg.dropout, cfg.sinkhorn_iters, cfg.frag_cap)
+            CrossLayer(
+                d,
+                cfg.n_heads,
+                cfg.dropout,
+                cfg.sinkhorn_iters,
+                cfg.frag_cap,
+                cfg.learn_cap,
+                cfg.frag_cap_init,
+            )
             for _ in range(cfg.cross_layers)
         )
         if cfg.reverse:

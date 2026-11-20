@@ -140,6 +140,8 @@ def main() -> None:
     ap.add_argument("--sinkhorn", type=int, default=0, help="Sinkhorn rounds per cross layer")
     ap.add_argument("--frag-cap", type=float, default=2.0, help="assignment units per fragment")
     ap.add_argument("--reverse", action="store_true", help="fragments attend to peaks first")
+    ap.add_argument("--learn-cap", action="store_true", help="learned per-fragment Sinkhorn cap")
+    ap.add_argument("--frag-cap-init", type=float, default=3.0)
     ap.add_argument(
         "--molstore", default="", help="precomputed molecule tensors dir (built here if missing)"
     )
@@ -158,6 +160,8 @@ def main() -> None:
         sinkhorn_iters=args.sinkhorn,
         frag_cap=args.frag_cap,
         reverse=args.reverse,
+        learn_cap=args.learn_cap,
+        frag_cap_init=args.frag_cap_init,
         n_sample=7 if args.tiny else args.n_sample,
         n_cross=3 if args.tiny else args.n_cross,
         standalone=not args.correction,
