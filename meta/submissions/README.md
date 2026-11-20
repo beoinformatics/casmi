@@ -1,6 +1,10 @@
 # Submissions
 
-Each Kaggle submission gets one page, `NNN-short-name.md`, created from `_template.md`. Add the
+Each Kaggle submission gets one page, `NNN-short-name.md`, created from `_template.md`.
+**Every submission also gets a parity run of its exact pipeline cfg** on the validation molecules
+(`artifacts/parity`, c2 masking via `holdout_ik14`; see `build/rerun_versions.sh`), with the
+per-molecule output kept as `artifacts/val_by_version/NNN.csv`. These are the inputs of the
+LB calibration (`meta/plan_lb_calibration.md`); without them each version has to be rerun. Add the
 page *before* submitting, and fill in the leaderboard result once it's scored. Use the
 validation numbers for decisions; the public LB is a small, noisy subset of the test set.
 

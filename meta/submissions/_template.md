@@ -19,6 +19,8 @@
 | nplib_holdout | | | | |
 | e180_holdout | | | | |
 
+- **Parity run:** `artifacts/val_by_version/NNN.csv` (exact cfg, c2 masking)
+
 ## Kaggle result
 
 - **Public LB:** –
