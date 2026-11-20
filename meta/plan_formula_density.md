@@ -1,0 +1,75 @@
+# Fragment-formula density model (plan, 2026-11-20)
+
+## Idea (user analogy, 2026-11-20)
+
+Explicit fragment enumeration is like chasing every orbital: single cleavages give ~100
+fragments, two cleavages already > 1,000 for CHO natural products, and many share a formula
+(the CHO ambiguity). Kohn replaced the many-electron wavefunction by one density. Here: describe
+a candidate by a **density over fragment formulas** (how much intensity it puts on each
+elemental composition) and learn the map molecule -> density (the "functional"). Kohn-Sham
+analogue: keep the explicit peak-fragment model for the few dominant cleavages, the density for
+everything else.
+
+## Representation
+
+- **Formula lattice of a candidate** with formula C_c H_h N_n O_o (S, P, halogens): sub-formulas
+  (a ≤ c, b ≤ h, ...); for C20H28O6 at most 21 × 29 × 7 ≈ 4,000 points, polynomial, while the
+  number of fragments is exponential.
+- **Realisable support (user, 2026-11-20):** only formulas of *connected* substructures without
+  holes can be fragments, so the support is the set of heavy-atom compositions of connected
+  subgraphs (hydrogens within ± a few of the atoms' own count, for rearrangements). This set is
+  candidate-specific: isomers with the same formula can realise different sub-formulas, which is
+  itself discriminative. Computation: search over connected subgraphs with deduplication by
+  heavy-atom formula (the number of distinct formulas is small even when subgraphs are many);
+  capped per molecule, precomputed in the molecule store (casmi/models/molstore.py).
+- **Observed density of a spectrum:** each peak annotated with the sub-formula(s) of the
+  precursor formula that fit its m/z within 10 ppm (casmi/formula.py), as [f + H]+ / [f − H]−
+  plus H shifts; intensity split over ambiguous annotations (above ~300 Da several formulas fit).
+  Isotope peaks (+1.00336) recognised and folded onto their monoisotopic formula.
+
+## Model
+
+- GNN over the candidate's heavy-atom graph (as peakatom) -> atom states.
+- Each realisable sub-formula f gets a state = Fourier features of its composition and mass +
+  the mean of the atom states over the connected subgraphs that realise it (the "density" over
+  atoms) + collision energy / adduct / polarity conditioning; MLP -> logit; softmax over the
+  candidate's support = predicted density p(f | molecule, conditions).
+- Score of a candidate for a query = similarity of observed and predicted densities (e.g.
+  −KL(obs ‖ pred) restricted to the support, or cosine), averaged over the query's spectra.
+
+## Training
+
+Supervised forward modelling, one target density per training spectrum (all peaks at once, far
+more signal per spectrum than the contrastive losses): KL(observed ‖ predicted) for the true
+structure, plus optionally a listwise term over window decoys (the gate's task). Family-excluded
+holdout as for the other models; warm start of the GNN from peakatom_D possible.
+
+## Evaluation
+
+Within-formula gate (np_holdout + nplib_holdout), CHO-only split, alone and combined with the
+two-tower and peak-fragment scores; if the LB calibration (meta/plan_lb_calibration.md) yields
+weights, also on the weighted gate.
+
+## Relation to existing work
+
+Forward models: CFM-ID, ICEBERG (explicit fragment DAGs; the reference notebook's forward
+models are worth ~0.1 LB: 0.485 with, 0.388 without), MassFormer (binned spectra, no formulas).
+MIST annotates peaks with formulas but predicts fingerprints (inverse direction). Ours: a
+learned density on the candidate's realisable formula lattice. Earlier in-house pieces:
+casmi/models/subform.py (substructure bits), ffm / cleavage forward models (ranker features,
+small gains).
+
+## Risks
+
+- Formula-level densities discard which atoms form a fragment: isomers that differ only in
+  substituent position produce the same fragment formulas and must be told apart by intensities.
+- Annotation ambiguity above ~300 Da blurs the observed density.
+- Realisable-support search can blow up for large polycyclic molecules: cap by size / count.
+
+## Milestones
+
+1. Support computation (connected subgraphs, formula dedup) + observed-density annotation;
+   check: share of observed intensity inside the true structure's support vs decoys' (a
+   training-free discriminator on its own).
+2. Density model + training (one pod run, ~2 h).
+3. Gate alone and combined; LB probe only if it clears both splits.
