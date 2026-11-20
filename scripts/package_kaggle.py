@@ -249,8 +249,14 @@ def main() -> None:
         if md.exists():
             shutil.rmtree(md)
         for m in args.models:
-            for f in ("model.pt", "config.json"):
-                link_or_copy(art / "models" / m / f, md / "models" / m / f)
+            # weights + config, and small tables (e.g. models/physics_v1: bond barriers)
+            d = art / "models" / m
+            names = {"model.pt", "config.json"} | {
+                f.name for f in d.iterdir() if f.suffix in (".parquet", ".json") and f.is_file()
+            }
+            for f in sorted(names):
+                if (d / f).exists():
+                    link_or_copy(d / f, md / "models" / m / f)
         for m in args.fusion:
             for f in ("model.txt", "fusion.json"):
                 if (art / "models" / m / f).exists():
