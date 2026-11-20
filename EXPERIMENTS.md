@@ -1609,3 +1609,17 @@ process): now a parameter (5,000 in multi-process / pipeline use).
   base rate 0.423). Within-formula gate: no ranking gain (physics np 0.454 vs 0.458, nplib 0.597
   vs 0.590; on top of D np −0.023, nplib +0.011, all CIs include 0). Better bond probabilities
   do not move the ranking; the scoring rule is the next suspect (likelihood score, running).
+
+## 2026-11-20 · Count model: likelihood scoring rule (user's priority 4) — worse than cosine
+
+Score = intensity-weighted log-likelihood of the observed peaks under the candidate's predicted
+spectrum (predicted counts as a density over m/z, mixture with a flat background ε), so both
+unexplained observed peaks and predicted-but-absent peaks cost. Gate (398 queries, within formula),
+ε ∈ {0.05, 0.2, 0.5} × peak weights √I / I, table and GNN bond probabilities: every setting below
+cosine; best ε = 0.5 (most background tolerance): table np 0.434–0.440 / nplib 0.557–0.566 vs
+cosine 0.458 / 0.590 (ll_bar_e0.5_a0.5 − cos_barrier: np −0.024 (−0.057 .. +0.009), nplib −0.033
+(−0.057 .. −0.009)); GNN ε 0.5 np 0.445 / nplib 0.582 vs 0.454 / 0.597. Reading: many observed
+peaks are unexplained by every candidate (rearrangements, adduct ions, noise); under a likelihood
+they dominate with near-equal penalties and drown the isomer differences. Kept as an option
+(`_LL`), off by default. Next: ion variants for those peaks (adduct cations, rearrangement
+losses, counted H-shift prior: scripts/build_variant_table.py -> artifacts/cleave/variants.json).

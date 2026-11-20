@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 from rdkit import Chem, RDLogger
+from rdkit.Chem import Descriptors
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evaluate import build_queries  # noqa: E402
@@ -80,6 +81,12 @@ X_DEFAULT = 12.8  # energy per mode used for survival when the CE is unknown (me
 _BT: BondTable | None = None
 _BAR: BarrierTable | None = None
 _PROTON = None
+_VAR = None  # --variants: counted ion-variant table (scripts/build_variant_table.py)
+VARIANT_SET = {"cos_vH": "H", "cos_vA": "A", "cos_vL": "L", "cos_vAll": "HAL"}
+M_NA, M_K = 22.989218, 38.963158
+H_PSEUDO = 50.0  # backoff pseudo-matches towards the polarity-level H-shift distribution
+_HP: dict = {}
+_LL = False  # --ll: also compute the likelihood scores
 _GNN = None  # casmi.models.bondgnn.BondGNNScorer (--bond-gnn): p_b from the molecule's GNN
 # with --bond-gnn: boundary-bond weights from the GNN's q_b(x) (ring bonds q_b, so a ring
 # opening weighs q_i q_j); x from the spectrum's CE, X_DEFAULT if unknown
@@ -88,6 +95,13 @@ GNN_VARIANTS = {
     "cos_gnn_d1": (1, H_PEAKED, True, "bond"),
 }
 PPM, DA, LOW, BIN = 10.0, 0.003, 50.0, 0.005
+M_CO, M_H2O = 27.994915, 18.010565
+LOSS_DEF = {
+    "CO": (M_CO, 1, 1),
+    "2CO": (2 * M_CO, 2, 2),
+    "H2O": (M_H2O, 0, 1),
+    "CO+H2O": (M_CO + M_H2O, 1, 2),
+}
 
 
 def frag_table(smiles: str, depth: int, max_frag: int):
@@ -130,6 +144,18 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         # pair inside the fragment = both bonds internal
         pin = (im[:, pairs[:, 0]] * im[:, pairs[:, 1]]) if len(pairs) else np.zeros((len(idx), 0))
         wb = np.exp(bm @ np.log(p))
+        bl = list(m.GetBonds())
+        first = np.where(bm.any(1), bm.argmax(1), -1)
+        hkeys = []
+        for r, bi in enumerate(first):
+            if bi < 0:
+                hkeys.append("")
+                continue
+            bd = bl[bi]
+            a0 = bd.GetBeginAtomIdx()
+            el = sym[a0] if inside[r, a0] else sym[bd.GetEndAtomIdx()]
+            order = "a" if bd.GetIsAromatic() else str(int(bd.GetBondTypeAsDouble()))
+            hkeys.append(f"{'ring' if bd.IsInRing() else 'bridge'}|{el}|{order}")
         ws = wb * np.exp((inside[:, u] & inside[:, v]) @ np.log1p(-p))
     return (
         fr.masses[keep],
@@ -149,6 +175,7 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         fr,
         keep,
         smiles,
+        hkeys if bm is not None else None,
     )
 
 
@@ -233,14 +260,23 @@ def ll_scores(mz, it, smz, swt, prec) -> dict:
     return out
 
 
-def _init(bond_table, barriers="", only=None, proton="", gnn=""):
-    global _BT, _BAR, VARIANTS, _PROTON, _GNN
+def _init(bond_table, barriers="", only=None, proton="", gnn="", variants=""):
+    global _BT, _BAR, VARIANTS, _PROTON, _GNN, _VAR
     if bond_table:
         _BT = BondTable(bond_table)
         VARIANTS = {**VARIANTS, **BOND_VARIANTS}
     if barriers:
         _BAR = BarrierTable(barriers)
         VARIANTS = {**VARIANTS, **BARRIER_VARIANTS}
+    if variants:
+        with open(variants) as f:
+            _VAR = json.load(f)
+        # share of a unit on [f + cation]+: cation matches / (cation + protonated matches)
+        _VAR["cation_share"] = {
+            str(round(M_NA if a == "[M+Na]+" else M_K, 3)): v["p_cation"]
+            / max(v["p_cation"] + v["p_h"], 1e-9)
+            for a, v in _VAR["cation"].items()
+        }
     if gnn:
         import torch
 
@@ -350,6 +386,83 @@ def at_energy(t, ce: float, prec: float):
     return (*t[:6], *_weights(t, p), *t[8:])
 
 
+def h_prior(key: str, pos: bool) -> np.ndarray:
+    """Counted H-shift distribution over KS for a cut key, backed off to the polarity level."""
+    pol = "+" if pos else "-"
+    full = f"{pol}|{key}"
+    if full in _HP:
+        return _HP[full]
+    base = np.array(_VAR["hshift"].get(pol, H_PEAKED), float)
+    base = base / base.sum()
+    c = np.array(_VAR["hshift"].get(full, [0] * 7), float) if key else np.zeros(7)
+    hp = (c + H_PSEUDO * base) / (c.sum() + H_PSEUDO)
+    _HP[full] = hp
+    return hp
+
+
+def cation_of(prec: float, t) -> float | None:
+    """Na+ / K+ adduct from precursor m/z minus the candidate's neutral mass, else None."""
+    m = Descriptors.ExactMolWt(t[9])
+    for cm_ in (M_NA, M_K):
+        if abs(prec - m - cm_) < 0.01:
+            return cm_
+    return None
+
+
+def sticks_var(t, sign: float, w: np.ndarray, prec: float, which: str):
+    """Ion sticks with counted variants, one unit per fragment split over its variants:
+    H  counted H-shift prior per cut key instead of the fixed prior
+    A  Na+/K+ spectra: share of each unit on the cation-retaining ion [f + cation]+
+    L  rearrangement losses (CO, 2CO, H2O, CO+H2O) of every ion at their counted rates,
+       composition permitting; plus the precursor's own losses (one unit at counted rates)."""
+    mass, nc, nh, no = t[0], t[2], t[3], t[4]
+    pos = sign > 0
+    if "H" in which:
+        hp = np.stack([h_prior(k, pos) for k in t[17]])
+    else:
+        hp = np.broadcast_to(H_PEAKED / H_PEAKED.sum(), (len(mass), len(KS)))
+    r1 = 0.0107 * nc + 0.000115 * nh + 0.00038 * no + 0.0079 * t[5]
+    r2 = r1**2 / 2 + 0.00205 * no + 0.0442 * t[5]
+    env = np.stack([np.ones_like(r1), r1, r2], 1)
+    env /= env.sum(1, keepdims=True)
+    dm = np.array([0.0, D13C, 2 * D13C])
+    main = w.astype(float).copy()
+    out_mz, out_w = [], []
+    cat = cation_of(prec, t) if ("A" in which and pos) else None
+    if cat is not None:
+        share = _VAR["cation_share"][str(round(cat, 3))]
+        out_mz.append((mass[:, None] + cat + dm[None, :]).ravel())
+        out_w.append((w[:, None] * share * env).ravel())
+        main = main * (1 - share)
+    losses = []
+    if "L" in which:
+        for name, (lm, c, o) in LOSS_DEF.items():
+            rate = _VAR["loss"].get(name, {}).get("rate", 0.0)
+            ok = (nc >= c) & (no >= o)
+            if rate > 0 and ok.any():
+                losses.append((lm, rate * ok))
+        tot = sum(r for _, r in losses) if losses else 0.0
+        main = main * (1 - tot)
+    base_mz = mass[:, None, None] + sign * M_PROTON + KS[None, :, None] * M_H + dm[None, None, :]
+    base_w = hp[:, :, None] * env[:, None, :]
+    out_mz.append(base_mz.ravel())
+    out_w.append((main[:, None, None] * base_w).ravel())
+    for lm, r in losses:
+        out_mz.append((base_mz - lm).ravel())
+        out_w.append(((w * r)[:, None, None] * base_w).ravel())
+    if "L" in which:  # precursor losses: one unit at counted rates (isotope-free)
+        syms = [a.GetSymbol() for a in t[9].GetAtoms()]
+        mc, mo = syms.count("C"), syms.count("O")
+        for name, (lm, c, o) in LOSS_DEF.items():
+            pr = _VAR["precursor_loss"].get(name, {}).get("rate", 0.0)
+            if pr > 0 and mc >= c and mo >= o:
+                out_mz.append(np.array([prec - lm]))
+                out_w.append(np.array([pr]))
+    mz, wt = np.concatenate(out_mz), np.concatenate(out_w)
+    ok = wt > 0
+    return mz[ok], wt[ok]
+
+
 def at_energy_gnn(t, ce: float, prec: float):
     """Fragment table with boundary-bond weights q_b(x) from the bond GNN."""
     if t is None or _GNN is None or t[8] is None:
@@ -426,7 +539,11 @@ def score_query(job):
             if not len(mz) or it.sum() <= 0:
                 continue
             tx = {d: at_energy(tabs[d], ce, prec) for d in (1, 2)}
-            if _BAR is not None:
+            if _VAR is not None and tx[2] is not None and tx[2][8] is not None:
+                for name, which in VARIANT_SET.items():
+                    smz, swt = sticks_var(tx[2], sign, tx[2][6], prec, which)
+                    acc.setdefault(name, []).append(cos_score(mz, it, smz, swt, prec))
+            if _BAR is not None and _LL:
                 srcs = {"bar": tx[2]}
                 if _GNN is not None:
                     srcs["gnn"] = at_energy_gnn(tabs[2], ce, prec)
@@ -669,6 +786,7 @@ def main() -> None:
     )
     ap.add_argument("--query-cache", default="artifacts/cmp/count_queries.pkl")
     ap.add_argument("--bond-gnn", default="", help="bond-stability GNN dir (casmi/models/bondgnn)")
+    ap.add_argument("--variants", default="", help="ion-variant table (build_variant_table.py)")
     args = ap.parse_args()
 
     cols = ["qid", "split", "ik14", "formula", "sim", "sim_tt", "sim_pf", "is_answer"]
@@ -694,7 +812,14 @@ def main() -> None:
         with Pool(
             args.workers,
             initializer=_init,
-            initargs=(args.bond_table, args.barriers, args.only, args.proton, args.bond_gnn),
+            initargs=(
+                args.bond_table,
+                args.barriers,
+                args.only,
+                args.proton,
+                args.bond_gnn,
+                args.variants,
+            ),
         ) as pool:
             for i, res in enumerate(pool.imap_unordered(score_query, jobs), 1):
                 acc.append(pd.DataFrame(res))
@@ -716,7 +841,9 @@ def main() -> None:
         s = s.drop(columns="x_pairs")
     w = w.merge(s, on=["qid", "ik14"], how="left")
     w.to_parquet(args.out, index=False)
-    _init(args.bond_table, args.barriers, args.only, gnn=args.bond_gnn)
+    _init(args.bond_table, args.barriers, args.only, gnn=args.bond_gnn, variants=args.variants)
+    if args.variants:
+        VARIANTS.update({k: None for k in VARIANT_SET})
     if args.comp:
         VARIANTS.update({k: None for k in COMP_VARIANTS})
     if args.proton:
