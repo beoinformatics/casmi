@@ -55,7 +55,10 @@ def test_mass_match_channels():
 
 def test_zero_init_cross_score_and_gradients():
     torch.manual_seed(0)
-    model = PeakAtomModel(MCFG, PCFG)
+    assert PeakAtomConfig().standalone  # default: the peak-fragment score ranks on its own
+    model = PeakAtomModel(
+        MCFG, PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, standalone=False)
+    )
     mols = [mol_tensors("CCOC(=O)c1ccccc1"), mol_tensors("OCC1OC(O)C(O)C1O"), None]
     mb = _torch(collate_mols(mols))
     m, p, d = 3, 5, MCFG.d_model

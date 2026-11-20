@@ -99,7 +99,7 @@ def pair_scores(model, b, emb, z, tok, cls, n_cross: int, train: bool):
         mb,
     ).view(bsz, c)
     s2 = torch.gather(s_all, 1, sel)
-    return s2, s2 + s_x.float()
+    return s2, (s_x.float() if model.cfg.standalone else s2 + s_x.float())
 
 
 def main() -> None:
@@ -123,6 +123,9 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tiny", action="store_true", help="CPU smoke test sizes")
+    ap.add_argument(
+        "--correction", action="store_true", help="cross score added to the two-tower score"
+    )
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -131,7 +134,9 @@ def main() -> None:
     icfg = json.loads((init / "config.json").read_text())
     mcfg = MergedConfig(**icfg["merged"])
     ia = icfg["args"]
-    pcfg = PeakAtomConfig(**({"n_sample": 7, "n_cross": 3} if args.tiny else {}))
+    pcfg = PeakAtomConfig(
+        **({"n_sample": 7, "n_cross": 3} if args.tiny else {}), standalone=not args.correction
+    )
     scfg = SamplerConfig(
         batch_size=args.batch,
         n_hard=ia["n_hard"],
@@ -220,19 +225,19 @@ def main() -> None:
     @torch.no_grad()
     def evaluate(n=8):
         model.eval()
-        r = {"holdout_cross_ce": [], "holdout_top1_twotower": [], "holdout_top1_cross": []}
+        r = {"holdout_cross_ce": [], "holdout_top1_twotower": [], "holdout_top1_pf": []}
         for _ in range(n):
             b = to_torch(sampler.batch(holdout=True), device)
             _, l_x, t2, tx = step_losses(b, False)
             r["holdout_cross_ce"].append(l_x.item())
             r["holdout_top1_twotower"].append(t2.item())
-            r["holdout_top1_cross"].append(tx.item())
+            r["holdout_top1_pf"].append(tx.item())
         model.train()
         return {k: float(np.mean(v)) for k, v in r.items()}
 
     stream = BatchStream(sampler, args.workers, args.seed) if args.workers else None
     model.train()
-    t1, run = time.time(), {"loss": [], "cross_ce": [], "top1_twotower": [], "top1_cross": []}
+    t1, run = time.time(), {"loss": [], "cross_ce": [], "top1_twotower": [], "top1_pf": []}
     t_start[0] = t1
     for step in range(1, args.steps + 1):
         b = to_torch(stream.next() if stream else sampler.batch(), device)

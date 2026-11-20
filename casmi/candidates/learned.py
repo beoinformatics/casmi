@@ -315,6 +315,8 @@ class LearnedRanker:
                             "formula": win.formula.to_numpy(),
                             "sim": sim,
                             "sim_tt": sim_tt,  # two-tower part alone (ablation)
+                            # peak-fragment score alone (NaN outside the reranked top rows)
+                            "sim_pf": getattr(self.model, "last_cross", np.full(len(sim), np.nan)),
                             "prior": doc_prior(win, cfg),
                         }
                     )

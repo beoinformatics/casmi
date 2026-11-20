@@ -43,7 +43,10 @@ class PeakAtomConfig:
     tol_da: float = 0.003
     n_sample: int = 23  # window negatives with graphs per example (training)
     n_cross: int = 15  # of those, the top-n by two-tower score enter the cross loss
-    rerank_top: int = 64  # inference: candidates rescored per query
+    rerank_top: int = 1024  # inference: candidates rescored per query (windows ~70 on average)
+    # True: the peak-fragment score alone ranks the candidates in training (the two-tower model
+    # only chooses which negatives); False: it is a correction added to the two-tower score
+    standalone: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -207,8 +210,9 @@ class PeakAtomModel(nn.Module):
         )
         self.norm = nn.LayerNorm(d)
         self.head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
-        nn.init.zeros_(self.head[2].weight)
-        nn.init.zeros_(self.head[2].bias)
+        if not cfg.standalone:  # a correction: start as the two-tower model
+            nn.init.zeros_(self.head[2].weight)
+            nn.init.zeros_(self.head[2].bias)
 
     # two-tower pieces (ranker interface delegates to the base model)
     @property
@@ -286,12 +290,14 @@ class PeakAtomModel(nn.Module):
     @torch.no_grad()
     def cross_rerank(self, sim: np.ndarray, smiles, chunk: int = 64) -> np.ndarray:
         """Cosine scores of a window -> + s_cross / scale for the top ``rerank_top`` rows (the
-        training objective's units: scale * cos + s_cross)."""
+        training objective's units: scale * cos + s_cross). The raw cross scores of those rows
+        are kept in ``self.last_cross`` (NaN elsewhere) for diagnostics."""
         q = getattr(self, "_q", None)
         if q is None or not len(sim):
             return sim
         top = np.argsort(-sim, kind="stable")[: self.cfg.rerank_top]
         out = sim.astype(np.float64).copy()
+        self.last_cross = np.full(len(sim), np.nan)
         scale = float(self.scale())
         dev = q["tok"].device
         for s0 in range(0, len(top), chunk):
@@ -309,5 +315,7 @@ class PeakAtomModel(nn.Module):
                 rep(q["w"]),
                 mb,
             )
-            out[idx] += sx.float().cpu().numpy() / scale
+            sx = sx.float().cpu().numpy()
+            self.last_cross[idx] = sx
+            out[idx] += sx / scale
         return out
