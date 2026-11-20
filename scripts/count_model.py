@@ -22,6 +22,7 @@ two-tower (sim_tt), peak-fragment (sim_pf) and combined (sim) scores. No weights
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -67,6 +68,7 @@ BOND_VARIANTS = {
 BARRIER_VARIANTS = {
     "cos_barrier": (2, H_PEAKED, True, "bond"),
     "cos_barrier_d1": (1, H_PEAKED, True, "bond"),
+    "cos_barrier_surv": (2, H_PEAKED, True, "surv"),
 }
 _BT: BondTable | None = None
 _BAR: BarrierTable | None = None
@@ -88,7 +90,7 @@ def frag_table(smiles: str, depth: int, max_frag: int):
     idx = [np.fromiter(a, int) for a, k in zip(fr.atoms, keep, strict=True) if k]
     cnt = lambda e: np.array([(sym[i] == e).sum() for i in idx])  # noqa: E731
     wb = ws = np.ones(len(idx))
-    bm = None
+    bm = im = ring = None
     if _BT is not None and m.GetNumBonds():
         inside = np.zeros((len(idx), m.GetNumAtoms()), bool)
         for r, i in enumerate(idx):
@@ -97,6 +99,21 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         v = np.array([b.GetEndAtomIdx() for b in m.GetBonds()])
         p = np.clip(_BT.bond_p(m), 1e-4, 1 - 1e-4)
         bm = (inside[:, u] ^ inside[:, v]).astype(float)
+        im = (inside[:, u] & inside[:, v]).astype(float)
+        ring = np.array([b.IsInRing() for b in m.GetBonds()])
+        pairs = np.array(
+            sorted(
+                {
+                    (min(a, b), max(a, b))
+                    for r in m.GetRingInfo().BondRings()
+                    for i, a in enumerate(r)
+                    for b in r[i + 1 :]
+                }
+            ),
+            dtype=np.int64,
+        ).reshape(-1, 2)
+        # pair inside the fragment = both bonds internal
+        pin = (im[:, pairs[:, 0]] * im[:, pairs[:, 1]]) if len(pairs) else np.zeros((len(idx), 0))
         wb = np.exp(bm @ np.log(p))
         ws = wb * np.exp((inside[:, u] & inside[:, v]) @ np.log1p(-p))
     return (
@@ -110,6 +127,10 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         ws,
         bm,
         m,
+        im,
+        ring,
+        pairs if bm is not None else None,
+        pin if bm is not None else None,
     )
 
 
@@ -155,7 +176,7 @@ def cos_score(mz, it, smz, swt, prec):
     return float((it * at).sum() / (np.linalg.norm(it) * norm + 1e-12))
 
 
-def _init(bond_table, barriers=""):
+def _init(bond_table, barriers="", only=None):
     global _BT, _BAR, VARIANTS
     if bond_table:
         _BT = BondTable(bond_table)
@@ -163,6 +184,35 @@ def _init(bond_table, barriers=""):
     if barriers:
         _BAR = BarrierTable(barriers)
         VARIANTS = {**VARIANTS, **BARRIER_VARIANTS}
+    if only:
+        VARIANTS = {k: v for k, v in VARIANTS.items() if k in only}
+
+
+X_GRID = np.array([1.4, 2.8, 4.9, 6.9, 9.4, 12.8, 17.3, 23.2, 31.2, 42.4, 59.2, 81.5])
+INFER_TOP = 5  # candidates (by the pooled-table score) that vote on a spectrum's energy
+
+
+def _weights(t, p):
+    """(boundary weight, boundary x survival). Survival = prod over the fragment's internal
+    bridge bonds of (1 - p_b) x prod over same-ring bond pairs inside it of (1 - p_i p_j): a ring
+    loses atoms only when two of its bonds break (user, 2026-11-20), and p_i p_j is exactly the
+    pair's opening weight on the boundary side."""
+    wb = np.exp(t[8] @ np.log(p))
+    log_s = t[10] @ np.where(t[11], 0.0, np.log1p(-p))
+    pairs, pin = t[12], t[13]
+    if len(pairs):
+        log_s = log_s + pin @ np.log1p(-p[pairs[:, 0]] * p[pairs[:, 1]])
+    return wb, wb * np.exp(log_s)
+
+
+def at_x(t, x: float):
+    """Fragment table with boundary-bond (and survival) weights at energy per mode x."""
+    p = np.clip(_BAR.bond_p(t[9], x), 1e-4, 1 - 1e-4)
+    return (*t[:6], *_weights(t, p), *t[8:])
+
+
+def n_atoms_all(m) -> int:
+    return m.GetNumAtoms() + sum(a.GetTotalNumHs() for a in m.GetAtoms())
 
 
 def at_energy(t, ce: float, prec: float):
@@ -175,13 +225,54 @@ def at_energy(t, ce: float, prec: float):
     if not np.isfinite(x):
         return t
     p = np.clip(_BAR.bond_p(m, x), 1e-4, 1 - 1e-4)
-    w = np.exp(t[8] @ np.log(p))
-    return (*t[:6], w, w, *t[8:])
+    return (*t[:6], *_weights(t, p), *t[8:])
+
+
+def _share_at(track, mz, val, tol):
+    """Sum of val over peaks mz within tol of each track position (mz sorted)."""
+    o = np.argsort(mz)
+    mz, cw = mz[o], np.concatenate([[0.0], np.cumsum(val[o])])
+    return cw[np.searchsorted(mz, track + tol, side="right")] - cw[np.searchsorted(mz, track - tol)]
+
+
+def trend_score(series) -> float:
+    """Breakdown-curve agreement across a CE series (same precursor = same adduct): per observed
+    peak position, Pearson correlation over the spectra between its observed intensity share and
+    the predicted share (barrier weights at each spectrum's energy), weighted by its mean observed
+    share; mean over precursor groups with >= 2 distinct CEs. NaN without such a group."""
+    groups: dict = {}
+    for s in series:
+        groups.setdefault(s[0], []).append(s)
+    out = []
+    for g in groups.values():
+        if len({s[1] for s in g}) < 2:
+            continue
+        track = np.unique(np.round(np.concatenate([s[2] for s in g]), 2))
+        tol = np.maximum(track * PPM * 1e-6, DA)
+        obs, pred = [], []
+        for _, _, mz, share, smz, swt, prec in g:
+            keep = (smz >= LOW) & (smz < prec - 0.5)
+            smz, swt = smz[keep], swt[keep]
+            obs.append(_share_at(track, mz, share, tol))
+            pred.append(_share_at(track, smz, swt / max(swt.sum(), 1e-12), tol))
+        o, p = np.array(obs).T, np.array(pred).T  # (tracks, spectra)
+        oc, pc = o - o.mean(1, keepdims=True), p - p.mean(1, keepdims=True)
+        den = np.sqrt((oc**2).sum(1) * (pc**2).sum(1))
+        ok = den > 1e-12
+        if not ok.any():
+            out.append(0.0)
+            continue
+        r = (oc[ok] * pc[ok]).sum(1) / den[ok]
+        w = o.mean(1)
+        # tracks the candidate cannot explain at all carry no trend: count them as r = 0
+        out.append(float((w[ok] * r).sum() / max(w.sum(), 1e-12)))
+    return float(np.mean(out)) if out else np.nan
 
 
 def score_query(job):
-    qid, cands, spectra, max_frag = job
+    qid, cands, spectra, max_frag, infer = job
     rows = []
+    grid = {}  # candidate index -> {spectrum index: cosine per X_GRID}
     for ik, smi in cands:
         res = {"qid": qid, "ik14": ik}
         tabs = {d: frag_table(smi, d, max_frag) for d in (1, 2)}
@@ -189,12 +280,29 @@ def score_query(job):
             rows.append(res)
             continue
         acc = {k: [] for k in ["share", *VARIANTS]}
-        for mz, it, prec, sign, ce in spectra:
+        series, series_s = [], []  # per spectrum, for the breakdown-curve scores
+        grid[len(rows)] = {}
+        for si, (mz, it, prec, sign, ce) in enumerate(spectra):
             keep = (mz >= LOW) & (mz < prec - 0.5)
             mz, it = mz[keep], it[keep]
             if not len(mz) or it.sum() <= 0:
                 continue
             tx = {d: at_energy(tabs[d], ce, prec) for d in (1, 2)}
+            if infer and _BAR is not None and tabs[2][8] is not None:
+                grid[len(rows)][si] = np.array(
+                    [
+                        cos_score(
+                            mz, it, *sticks(at_x(tabs[2], x), sign, H_PEAKED, True, "bond"), prec
+                        )
+                        for x in X_GRID
+                    ]
+                )
+            if _BAR is not None and np.isfinite(ce) and ce > 0:
+                smz, swt = sticks(tx[2], sign, H_PEAKED, True, "bond")
+                sh = it**2 / (it**2).sum()
+                series.append((round(prec, 2), ce, mz, sh, smz, swt, prec))
+                smz, swt = sticks(tx[2], sign, H_PEAKED, True, "surv")
+                series_s.append((round(prec, 2), ce, mz, sh, smz, swt, prec))
             for name, (d, hp, iso, dw) in VARIANTS.items():
                 tb = tx[d] if name in BARRIER_VARIANTS else tabs[d]
                 smz, swt = sticks(tb, sign, hp, iso, dw)
@@ -206,9 +314,43 @@ def score_query(job):
             i2 = it**2
             acc["share"].append(float((i2 * hit).sum() / i2.sum()))
         res.update({k: float(np.mean(v)) if v else np.nan for k, v in acc.items()})
+        if _BAR is not None:
+            res["trend"] = trend_score(series)
+            res["trend_surv"] = trend_score(series_s)
         res["n_frag"] = len(tabs[2][0])
+        res["_n_all"] = n_atoms_all(tabs[2][9])
         rows.append(res)
+    if infer and _BAR is not None:
+        infer_energy(rows, grid, spectra)
+    for r in rows:
+        r.pop("_n_all", None)
     return rows
+
+
+def infer_energy(rows, grid, spectra) -> None:
+    """CE treated as unknown: per spectrum, the top INFER_TOP candidates by the pooled-table
+    score vote on the energy (argmax of their mean cosine over X_GRID); every candidate is then
+    scored at that energy (cos_infer). The true x and the inferred x are kept for the check."""
+    ok = [i for i, r in enumerate(rows) if grid.get(i)]
+    if not ok:
+        return
+    top = sorted(ok, key=lambda i: -np.nan_to_num(rows[i].get("cos_bond", np.nan), nan=-1))
+    top = top[:INFER_TOP]
+    xs = {}
+    for si in range(len(spectra)):
+        g = [grid[i][si] for i in top if si in grid[i]]
+        if g:
+            xs[si] = int(np.argmax(np.mean(g, 0)))
+    for i in ok:
+        v = [grid[i][si][j] for si, j in xs.items() if si in grid[i]]
+        rows[i]["cos_infer"] = float(np.mean(v)) if v else np.nan
+    n_all = rows[ok[0]]["_n_all"]
+    rows[ok[0]]["x_pairs"] = json.dumps(
+        [
+            [energy_per_dof(spectra[si][4], spectra[si][2], n_all), float(X_GRID[j])]
+            for si, j in xs.items()
+        ]
+    )
 
 
 def rr(s: np.ndarray, a: np.ndarray) -> float:
@@ -218,7 +360,20 @@ def rr(s: np.ndarray, a: np.ndarray) -> float:
 
 def report(w: pd.DataFrame, cols) -> None:
     z = lambda x: (x - x.mean()) / (x.std() + 1e-9)  # noqa: E731
-    combos = [c for c in ("cos", "share", "cos_bond", "cos_barrier") if c in w]
+    combos = [c for c in ("cos", "share", "cos_bond", "cos_barrier", "cos_infer") if c in w]
+    if "trend" in w:  # trend added to the barrier count score (NaN = no CE series -> 0)
+        t = w.groupby("qid").trend.transform(z).fillna(0)
+        w["cos_barrier+trend"] = w.groupby("qid").cos_barrier.transform(z) + t
+        w["sim+cos_barrier+trend"] = w.groupby("qid").sim.transform(z) + w["cos_barrier+trend"]
+        cols = [*cols, "cos_barrier+trend", "sim+cos_barrier+trend"]
+    if "trend_surv" in w and "cos_barrier_surv" in w:
+        t = w.groupby("qid").trend_surv.transform(z).fillna(0)
+        w["surv+trend_surv"] = w.groupby("qid").cos_barrier_surv.transform(z) + t
+        w["cos_barrier+trend_surv"] = w.groupby("qid").cos_barrier.transform(z) + t
+        w["sim+cos_barrier+trend_surv"] = (
+            w.groupby("qid").sim.transform(z) + w["cos_barrier+trend_surv"]
+        )
+        cols = [*cols, "surv+trend_surv", "cos_barrier+trend_surv", "sim+cos_barrier+trend_surv"]
     for c in combos:
         w[f"sim+{c}"] = w.groupby("qid").sim.transform(z) + w.groupby("qid")[c].transform(z)
     cols = [*cols, *[f"sim+{c}" for c in combos]]
@@ -229,12 +384,21 @@ def report(w: pd.DataFrame, cols) -> None:
             out.append(
                 {
                     "split": sp,
+                    "qid": _q,
                     "cho": "N" not in g.formula.iloc[0],
                     "n": len(g),
                     **{c: rr(g[c].to_numpy(float), a) for c in cols},
                 }
             )
     r = pd.DataFrame(out)
+    if "trend" in cols:
+        has = w.groupby("qid").trend.apply(lambda x: x.notna().any())
+        sub = r[r.qid.map(has).fillna(False).astype(bool)]
+        base = ["sim_tt", "sim", "cos_barrier", "cos_barrier_surv", "trend", "trend_surv"]
+        sc = [c for c in base if c in r] + [c for c in r.columns if "trend" in c and "+" in c]
+        sc = [*sc, *[c for c in ("sim+cos_barrier",) if c in r]]
+        print(f"CE-series queries only ({len(sub)}):")
+        print(sub.groupby("split")[sc].mean().round(3).T.to_string())
     print(f"within-formula MRR ({len(r)} queries; candidates median {r.n.median():.0f})")
     t = r.groupby("split")[cols].mean().T
     t2 = r[r.cho].groupby("split")[cols].mean().T.add_suffix(" CHO")
@@ -243,8 +407,8 @@ def report(w: pd.DataFrame, cols) -> None:
     print("random (1/n mean):", r.groupby("split").n.apply(lambda n: (1 / n).mean()).round(3))
     rng = np.random.default_rng(0)
     for sp, g in r.groupby("split"):
-        for c in ("cos", "sim+cos"):
-            ref = "sim_tt" if c == "cos" else "sim"
+        for c in [c for c in ("cos", "sim+cos", "cos_infer", "sim+cos_infer") if c in g]:
+            ref = "sim_tt" if "sim+" not in c else "sim"
             d = (g[c] - g[ref]).to_numpy()
             bs = [rng.choice(d, len(d)).mean() for _ in range(2000)]
             print(
@@ -263,6 +427,8 @@ def main() -> None:
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--bond-table", default="")
     ap.add_argument("--barriers", default="")
+    ap.add_argument("--infer-ce", action="store_true", help="also score with the CE hidden")
+    ap.add_argument("--only", nargs="*", default=None, help="restrict the count variants")
     ap.add_argument("--ce-cache", default="artifacts/ce_inst_cache.parquet")
     args = ap.parse_args()
 
@@ -313,12 +479,14 @@ def main() -> None:
                     )
                 )
             g = w[w.qid == qid]
-            jobs.append((qid, [(ik, smi_of[ik]) for ik in g.ik14], spectra, args.max_frag))
+            jobs.append(
+                (qid, [(ik, smi_of[ik]) for ik in g.ik14], spectra, args.max_frag, args.infer_ce)
+            )
         del lib, queries
         acc, t0 = [done], time.time()
         os.environ.setdefault("OMP_NUM_THREADS", "1")
         with Pool(
-            args.workers, initializer=_init, initargs=(args.bond_table, args.barriers)
+            args.workers, initializer=_init, initargs=(args.bond_table, args.barriers, args.only)
         ) as pool:
             for i, res in enumerate(pool.imap_unordered(score_query, jobs), 1):
                 acc.append(pd.DataFrame(res))
@@ -327,10 +495,22 @@ def main() -> None:
                     print(f"  {i}/{len(jobs)} queries, {time.time() - t0:.0f}s", flush=True)
         done = pd.concat(acc, ignore_index=True)
     s = done.drop_duplicates(["qid", "ik14"])
+    if "x_pairs" in s:
+        xp = [p for v in s.x_pairs.dropna() for p in json.loads(v)]
+        xp = [p for p in xp if p[0] is not None and np.isfinite(p[0])]
+        if xp:
+            a = np.log(np.array(xp, float))
+            print(
+                f"CE recovery ({len(a)} spectra with known CE): corr(log x_true, log x_hat) "
+                f"{np.corrcoef(a[:, 0], a[:, 1])[0, 1]:.2f}, median x_true "
+                f"{np.exp(np.median(a[:, 0])):.1f}, x_hat {np.exp(np.median(a[:, 1])):.1f}"
+            )
+        s = s.drop(columns="x_pairs")
     w = w.merge(s, on=["qid", "ik14"], how="left")
     w.to_parquet(args.out, index=False)
-    _init(args.bond_table, args.barriers)
-    report(w, ["sim_tt", "sim_pf", "sim", "share", *VARIANTS])
+    _init(args.bond_table, args.barriers, args.only)
+    extra = [c for c in ("trend", "trend_surv", "cos_infer") if c in w]
+    report(w, ["sim_tt", "sim_pf", "sim", "share", *VARIANTS, *extra])
 
 
 if __name__ == "__main__":

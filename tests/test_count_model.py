@@ -38,3 +38,20 @@ def test_cosine_perfect_match():
     sel = smz >= cm.LOW
     s = cm.cos_score(smz[sel], np.sqrt(swt[sel]), smz, swt, 200.0)
     assert s > 0.9
+
+
+def test_trend_score_prefers_matching_breakdown_curve():
+    # one peak at 100 whose share rises with CE; a candidate predicting the rise scores higher
+    mz = np.array([100.0, 150.0])
+    series_obs = [(0.2, 0.8), (0.5, 0.5), (0.8, 0.2)]
+
+    def series(pred):
+        return [
+            (300.0, ce, mz, np.array(o), mz, np.array(p), 300.0)
+            for ce, o, p in zip((20, 40, 60), series_obs, pred, strict=True)
+        ]
+
+    good = cm.trend_score(series([(0.1, 0.9), (0.4, 0.6), (0.7, 0.3)]))
+    bad = cm.trend_score(series([(0.7, 0.3), (0.4, 0.6), (0.1, 0.9)]))
+    assert good > 0.9 and bad < -0.9
+    assert np.isnan(cm.trend_score(series([(0.5, 0.5)] * 3)[:1]))

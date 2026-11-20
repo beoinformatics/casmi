@@ -1548,3 +1548,36 @@ The survival factor (prod of 1 − p over internal bonds) hurts. Per bucket: the
 not win on low-margin (hard) queries (np low-margin tercile 0.244 vs D 0.460), so a difficulty
 gate towards it has nothing to switch to yet; learned/physics top-1 agreement is a strong
 confidence signal (MRR 0.90 when they agree vs 0.45).
+
+## 2026-11-20 · Count model: CE barriers, CE-series trend, CE inference, survival (plan 1d)
+
+Bond counts binned by energy per vibrational mode x = CE · m_N2/(m_N2 + M)/(3N − 6)
+(`artifacts/cleave/bond_table_x.parquet`, 200k family-honest spectra): every bond type's
+observed rate rises with x (C–N bridge 0.11 → 0.55 plateau, aromatic C–C ring 0.01 → 0.11).
+`scripts/fit_bond_barriers.py`: P_obs = c + (s − c)(1 − exp(−A e^(−E/x))) per key, hierarchical
+backoff; barriers C–O 3.8 < C–N 6.0 < C–C bridge 17 < aliphatic C–C ring 25 < aromatic C–N 36 <
+aromatic C–C 45 < C–Cl 120 (meV/mode). Gate (398 queries, within formula, np / nplib):
+
+| score | np | nplib |
+|---|---|---|
+| counts x pooled bond table (cos_bond, 200k table) | 0.455 | 0.594 |
+| counts x barriers at the spectrum's CE (cos_barrier) | 0.458 | 0.590 |
+| counts x barriers, CE hidden and inferred (cos_infer) | 0.456 | 0.588 |
+| counts x barriers x survival (independent bonds) | 0.417 | 0.529 |
+| D combined (sim) | 0.565 | 0.650 |
+| sim + cos_barrier | 0.583 | 0.649 |
+| sim + cos_infer | 0.595 | 0.652 |
+
+- Energy rescaling per spectrum: no gain over the pooled table.
+- CE inference (the top-5 candidates by pooled score vote on x per spectrum, all candidates
+  scored at it): costs nothing vs the true CE; recovered x tracks the truth by bin (median x_hat
+  2.8 / 6.9 / 12.8 / 17.3 / 23.2 for true 0–5 / 5–10 / 10–20 / 20–40 / > 40), compressed at the
+  top (log corr 0.35, 878 np spectra). sim + cos_infer − sim: np +0.030 (−0.014 .. +0.076).
+- CE-series trend score (per-peak correlation of observed vs predicted share across the CE
+  series, 107 queries with >= 2 CEs): no gain (counts + trend np +0.018, nplib −0.044; on top
+  of D negative). Without survival the predicted large-fragment share *rises* with CE (wrong
+  direction); with survival (prod over internal bridge bonds of 1 − p, over same-ring bond pairs
+  of 1 − p_i p_j) the direction is right but far too strong (independent bonds compound) and
+  every score drops. Next: competing-channel kinetics instead of independent survival.
+- Note: the overall-table rows for trend alone are inflated (all-NaN queries tie at rank 1);
+  read trend only on the CE-series subset.
