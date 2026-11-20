@@ -1413,3 +1413,18 @@ Within-formula MRR np / nplib: frozen 0.368 / 0.556; ft1 0.383 / 0.557; ft3 0.38
 ft3 np +0.017 (−0.015..+0.048), nplib −0.006; ft3 vs ft1 np +0.002, nplib −0.007. Rank
 correlation with the frozen model 0.94–0.96. Reading: unfreezing more layers adds training fit,
 not holdout quality; the DreaMS route stays ~0.07 np below the merged model.
+
+## 2026-11-20 — Merged + DreaMS hybrid (merged_hybrid) vs control: no np gain
+
+Each merged token gets the intensity-weighted mean of the frozen DreaMS states of its source
+peaks (≤ 9; DreaMS run live on each spectrum's top-64 peaks, the merge's own peaks), projected
+and added to the peak embedding; mean precursor-token state added to CLS. Projections
+zero-initialised, warm start from mergedz_judge, 12k steps lr 1e-4 (0.29 s/step, 60 min).
+Control: identical warm start and recipe without DreaMS (0.13 s/step). Merge output verified
+identical to the previous code on 400 training molecules. Cost ~$1.
+
+Within-formula MRR np / nplib: mergedz 0.459 / 0.565; control 0.456 / 0.572; hybrid
+0.453 / 0.585. Hybrid vs control: np −0.003 (CI −0.032..+0.026), nplib +0.013
+(−0.008..+0.035); vs mergedz nplib +0.021 (−0.002..+0.043). Inference 416 vs 219 ms/query.
+Reading: continued training alone is flat (merged model converged); DreaMS features add at most
+a small nplib gain and nothing on timsTOF np. Not adopted; DreaMS route closed for now.
