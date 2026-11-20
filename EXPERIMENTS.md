@@ -1439,3 +1439,40 @@ answer's Murcko scaffold in 14 % of np misses (nplib 46 %); 37 / 85 np misses ra
 The hard core is nitrogen-free (CHO) molecules: np MRR 0.250 (62 queries, median 83
 same-formula candidates) vs 0.666 with N (63, median 18); at equal pool size (11–40
 candidates) 0.26 vs 0.70 (nplib 0.37 vs 0.50).
+
+## 2026-11-20 — Classic fragment assignment baseline; QM smoke test
+
+Greedy MetFrag-style assignment (casmi.fragment share_w, no learning) on the gate windows
+(diag_frag): within-formula np / nplib — single cleavage 0.369 / 0.573, up to two cleavages
+0.401 / 0.552 (mergedz two-tower 0.459 / 0.565). CHO-only np: classic 0.197, two-tower 0.250.
+QM smoke (scripts/qm_smoke.py; GFN2-xTB single points on MMFF geometries via tblite built from
+source; cleavage cost = hydrogenolysis energy of each depth-1 cut): 24 CHO np queries (≤ 24
+heavy atoms), answer + 4 top two-tower rivals: plain assignment 0.556, xTB-weighted 0.563 for
+every T (two-tower 0.285 on these rivals). No signal from neutral bond-strength energies;
+charge-directed (protonated) energetics untested.
+
+## 2026-11-20 — Peak-to-fragment cross-attention model v2 (peakatom_v2): np +0.085
+
+Design meta/plan_peakatom.md. Merged-encoder peak states (warm start mergedz_judge) attend to the
+candidate's single-cleavage fragments (GIN atom states pooled per fragment, ≤ 128) with an
+attention bias from explicit peak / fragment-ion mass matches (7 H-shift channels, 10 ppm /
+3 mDa); standalone score (v1, a zero-initialised correction to the two-tower score, was stopped
+after 500 steps: on training molecules the two-tower model is already 94 % right, little
+signal). Training: listwise CE over the positive + 15 hardest (by two-tower) of 23 window
+negatives, plus the two-tower loss; 20k steps, batch 64, 90 min on an RTX PRO 4500 (~$1.10).
+Holdout top-1 among 16 (last 21 checks): two-tower 0.872, peak-fragment 0.910. Ablation at
+step 1.5k: mass matches off 0.875 → 0.500, intact-molecule token alone 0.266 (no shortcut).
+
+Within-formula MRR np / nplib (same windows):
+
+| | np | nplib | np CHO / N | nplib CHO / N |
+|---|---|---|---|---|
+| mergedz two-tower | 0.459 | 0.565 | 0.250 / 0.666 | 0.469 / 0.679 |
+| classic assignment (2 cleavages) | 0.401 | 0.552 | 0.197 / 0.602 | 0.409 / 0.725 |
+| peak-fragment alone | 0.544 | 0.598 | 0.291 / 0.793 | 0.485 / 0.733 |
+| two-tower + peak-fragment / scale | 0.544 | **0.630** | 0.329 / 0.756 | 0.526 / 0.756 |
+
+Paired vs mergedz: peak-fragment np +0.085 (CI +0.021..+0.147), nplib +0.033 (−0.012..+0.078);
+combined np +0.085 (+0.047..+0.126), nplib +0.066 (+0.034..+0.098). Pipeline c2 (prior 0.1):
+np 0.657, nplib 0.479 (merged_control 0.662 / 0.396). 815 ms/query on CPU (two-tower 219).
+First model change since the merged model to clear both splits.
