@@ -321,8 +321,8 @@ class Learned(Baseline):
             from casmi.fragment import FragmentConfig, FragmentScorer
 
             self.learned.diag_frag = {
-                "frag1": FragmentScorer(FragmentConfig(max_depth=1), cache_size=4096),
-                "frag2": FragmentScorer(cache_size=4096),
+                "frag1": FragmentScorer(FragmentConfig(max_depth=1), cache_size=2048),
+                "frag2": FragmentScorer(cache_size=256),  # depth-2 tables are ~MBs
             }
         if dump_candidates:
             self.learned.dump_top = 30
