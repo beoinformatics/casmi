@@ -151,6 +151,7 @@ def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
 
         model = PeakAtomModel(MergedConfig(**cfg["merged"]), PeakAtomConfig(**cfg["peakatom"]))
         model.load_state_dict(torch.load(p / "model.pt", map_location=device))
+        model.d2_dir = str(p)  # D2: bond_barriers.* shipped next to the checkpoint
         return model.to(device).eval(), cfg
     if cfg.get("model_type") == "merged":
         from casmi.models.merged import MergedConfig, MergedModel

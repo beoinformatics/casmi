@@ -15,9 +15,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +34,13 @@ from train_contrastive import to_torch  # noqa: E402
 from casmi.candidates.library import SpectralLibrary  # noqa: E402
 from casmi.models.data import BatchStream, ContrastiveSampler, SamplerConfig  # noqa: E402
 from casmi.models.merged import MergedConfig  # noqa: E402
-from casmi.models.peakatom import MolCache, PeakAtomConfig, PeakAtomModel, collate_mols  # noqa: E402
+from casmi.models.peakatom import (  # noqa: E402
+    MolCache,
+    PeakAtomConfig,
+    PeakAtomModel,
+    collate_mols,
+    edge_params,
+)
 from casmi.models.setfp import two_head_losses  # noqa: E402
 
 
@@ -55,8 +63,15 @@ class PeakAtomSampler(ContrastiveSampler):
     """Merged batches + molecule tensors for the positive and n_sample random window negatives
     per example (keys m_*; xsel (B, n_sample) = which of the 64 negatives they are)."""
 
-    def setup(self, smiles: SmilesStore, pcfg: PeakAtomConfig, store: str = ""):
+    def setup(self, smiles: SmilesStore, pcfg: PeakAtomConfig, store: str = "", barriers=""):
         self.pcfg = pcfg
+        self.smiles = smiles
+        self.bar = None
+        self._ep: OrderedDict = OrderedDict()
+        if pcfg.d2:  # D2: per-edge bond barrier / plateau from the bond table
+            from casmi.bondtable import BarrierTable
+
+            self.bar = BarrierTable(barriers)
         if store:  # precomputed tensors for every DB row (casmi/models/molstore.py), ~30 us each
             from casmi.models.molstore import MolStore
 
@@ -70,10 +85,28 @@ class PeakAtomSampler(ContrastiveSampler):
         ns = self.pcfg.n_sample
         xsel = np.stack([self.rng.choice(k, size=ns, replace=False) for _ in range(n)])
         rows = np.concatenate([b["pos_row"][:, None], np.take_along_axis(b["neg_row"], xsel, 1)], 1)
-        mb = collate_mols([self.molcache.get(int(r)) for r in rows.ravel()])
+        mols = [self.molcache.get(int(r)) for r in rows.ravel()]
+        if self.bar is not None:
+            mols = [self.with_params(int(r), m) for r, m in zip(rows.ravel(), mols, strict=True)]
+        mb = collate_mols(mols)
         b["xsel"] = xsel
         b.update({f"m_{key}": v for key, v in mb.items()})
         return b
+
+
+def _with_params(self, row: int, m):
+    if m is None:
+        return None
+    ep = self._ep.get(row)
+    if ep is None:
+        ep = edge_params(self.smiles(row), m["edges"], self.bar)
+        self._ep[row] = ep
+        if len(self._ep) > 50_000:
+            self._ep.popitem(last=False)
+    return {**m, **ep} if ep is not None else m
+
+
+PeakAtomSampler.with_params = _with_params
 
 
 def pair_scores(model, b, emb, z, tok, cls, n_cross: int, train: bool):
@@ -102,6 +135,7 @@ def pair_scores(model, b, emb, z, tok, cls, n_cross: int, train: bool):
         rep(tokens[..., 8]),
         rep(tokens[..., 1]),
         mb,
+        peak_ce=rep(tokens[..., 5]),
     ).view(bsz, c)
     s2 = torch.gather(s_all, 1, sel)
     return s2, (s_x.float() if model.cfg.standalone else s2 + s_x.float())
@@ -145,6 +179,10 @@ def main() -> None:
     ap.add_argument(
         "--molstore", default="", help="precomputed molecule tensors dir (built here if missing)"
     )
+    ap.add_argument("--d2", action="store_true", help="D2: corrected physics cosine as the score")
+    ap.add_argument("--barriers", default="artifacts/cleave/bond_barriers")
+    ap.add_argument("--w-fwd", type=float, default=0.5, help="D2: weight of 1 - cos(positive)")
+    ap.add_argument("--d2-scale-init", type=float, default=10.0)
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -165,6 +203,14 @@ def main() -> None:
         n_sample=7 if args.tiny else args.n_sample,
         n_cross=3 if args.tiny else args.n_cross,
         standalone=not args.correction,
+        d2=args.d2,
+        d2_scale_init=args.d2_scale_init,
+        d2_log_a=tuple(
+            json.loads(Path(args.barriers + ".json").read_text())[k]["log_a"]
+            for k in ("bridge", "ring")
+        )
+        if args.d2
+        else PeakAtomConfig.d2_log_a,
     )
     scfg = SamplerConfig(
         batch_size=args.batch,
@@ -194,7 +240,7 @@ def main() -> None:
         t_ms = time.time()
         build(args.db, args.molstore, max_frags=pcfg.max_frags)
         print(f"molstore built in {time.time() - t_ms:.0f}s", flush=True)
-    sampler.setup(SmilesStore(args.db), pcfg, args.molstore)
+    sampler.setup(SmilesStore(args.db), pcfg, args.molstore, args.barriers)
     print(f"data ready in {time.time() - t0:.0f}s; device {device}", flush=True)
 
     model = PeakAtomModel(mcfg, pcfg)
@@ -243,6 +289,9 @@ def main() -> None:
         "git_commit": commit,
     }
     (out / "config.json").write_text(json.dumps(config, indent=2))
+    if args.d2:  # the bond table travels with the checkpoint (inference edge parameters)
+        for ext in (".parquet", ".json"):
+            shutil.copy(args.barriers + ext, out / ("bond_barriers" + ext))
     log = (out / "log.jsonl").open("w")
     amp = dict(device_type=device.type, dtype=torch.float16, enabled=device.type == "cuda")
 
@@ -255,7 +304,11 @@ def main() -> None:
         l_x = F.cross_entropy(tot.float(), tgt)
         top2 = (s2.argmax(1) == 0).float().mean()
         topx = (tot.argmax(1) == 0).float().mean()
-        return lo["loss"] + args.w_cross * l_x, l_x, top2, topx
+        loss = lo["loss"] + args.w_cross * l_x
+        if args.d2 and args.w_fwd > 0:  # forward signal: the true candidate's spectrum fit
+            cos = model.last_cos.view(tot.shape)[:, 0]
+            loss = loss + args.w_fwd * (1 - cos).mean()
+        return loss, l_x, top2, topx
 
     # fixed holdout batches (same molecules, decoys and spectra at every check and in every run
     # with the same seed and sizes), kept on the CPU

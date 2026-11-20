@@ -133,3 +133,51 @@ def test_learned_capacity_starts_loose_and_gets_gradients():
     out = layer(p, f, torch.ones(1, 3, dtype=torch.bool), phi, torch.ones(1, 5, dtype=torch.bool))
     out.sum().backward()
     assert layer.cap_head.bias.grad.abs().sum() > 0  # smooth cap: gradient even when loose
+
+
+def _d2_batch(smiles_list):
+    from pathlib import Path
+
+    import pytest
+
+    from casmi.bondtable import BarrierTable
+    from casmi.models.peakatom import edge_params
+
+    if not Path("artifacts/cleave/bond_barriers.parquet").exists():
+        pytest.skip("bond barriers not built")
+    bar = BarrierTable("artifacts/cleave/bond_barriers")
+    mols = []
+    for s in smiles_list:
+        m = mol_tensors(s)
+        mols.append({**m, **edge_params(s, m["edges"], bar)})
+    return _torch(collate_mols(mols))
+
+
+def test_d2_starts_as_physics_and_learns_corrections():
+    torch.manual_seed(0)
+    model = PeakAtomModel(MCFG, PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, d2=True))
+    # ethyl benzoate: benzoyl / phenyl ions present; decoy: methyl phenylacetate (same formula)
+    mb = _d2_batch(["CCOC(=O)c1ccccc1", "COC(=O)Cc1ccccc1"])
+    m, p, d = 2, 3, MCFG.d_model
+    mz = torch.tensor([[105.0335, 77.0386, 123.0441]] * m)
+    args = (
+        torch.randn(m, p, d),
+        torch.ones(m, p, dtype=torch.bool),
+        torch.randn(m, d),
+        mz,
+        torch.zeros(m, p),
+        torch.tensor([[1.0, 0.6, 0.3]] * m),
+        mb,
+    )
+    ce = torch.full((m, p), 0.3)  # 30 eV
+    s = model.cross_score(*args, peak_ce=ce)
+    assert torch.isfinite(s).all() and s[0] > s[1]  # the true structure explains the peaks
+    # g = 0 at init: the score is independent of the network (pure physics)
+    with torch.no_grad():
+        for prm in model.gnn.parameters():
+            prm.add_(torch.randn_like(prm))
+    s2 = model.cross_score(*args, peak_ce=ce)
+    assert torch.allclose(s2, s, atol=1e-5)
+    s2.sum().backward()
+    assert model.g_head[1].weight.grad.abs().sum() > 0
+    assert model.d2_log_scale.grad is not None

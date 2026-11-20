@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -65,6 +66,14 @@ class PeakAtomConfig:
     # fragments first ask the peaks "is my ion there?" (reverse cross-attention per layer); the
     # score also reads the fragment states (expected-but-missing evidence)
     reverse: bool = False
+    # D2 (user, 2026-11-20): the score is the training-free physics cosine (casmi/physics.py,
+    # depth-1 fragments) computed inside the model on the mass-match tensor phi, with a learned
+    # per-fragment correction w_f -> w_f exp(g_f), g from the fragment state (zero-initialised:
+    # step 0 is the physics model). Bond barriers / plateaus per edge come with the molecule batch
+    # (edge_params, bond table casmi.bondtable.BarrierTable); log A per kind [bridge, ring].
+    d2: bool = False
+    d2_scale_init: float = 10.0
+    d2_log_a: tuple[float, float] = (0.5, -0.5)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -118,6 +127,38 @@ class MolCache:
         return v
 
 
+M_N2 = 28.0061
+X_DEFAULT = 12.8  # energy per mode (meV) when the CE is unknown
+D2_H_PRIOR = np.array([0.02, 0.08, 0.35, 0.35, 0.12, 0.06, 0.02])  # over H_SHIFTS (casmi.physics)
+
+
+def edge_params(smiles: str, edges: np.ndarray, bar) -> dict | None:
+    """Per-edge barrier E, plateau s, ring flag (aligned to mol_tensors edges [u, v, type]) and
+    the molecule's atom count incl. H, from a casmi.bondtable.BarrierTable."""
+    from casmi.bondtable import bond_keys
+
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return None
+    keys = bond_keys(m)
+    by = {}
+    for b, k in zip(m.GetBonds(), keys, strict=True):
+        kind = "ring" if b.IsInRing() else "bridge"
+        e, sp = bar.params(kind, k)
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        by[(min(u, v), max(u, v))] = (e, sp, b.IsInRing())
+    out = np.array(
+        [by.get((int(min(u, v)), int(max(u, v))), (40.0, 0.2, False)) for u, v, _ in edges]
+    )
+    n_all = m.GetNumAtoms() + sum(a.GetTotalNumHs() for a in m.GetAtoms())
+    return {
+        "bE": out[:, 0].astype(np.float32) if len(out) else np.zeros(0, np.float32),
+        "bs": out[:, 1].astype(np.float32) if len(out) else np.zeros(0, np.float32),
+        "bring": out[:, 2].astype(bool) if len(out) else np.zeros(0, bool),
+        "nall": n_all,
+    }
+
+
 def collate_mols(mols: list) -> dict:
     """List of mol_tensors (None allowed) -> padded numpy batch: x (M, N, A), edges as
     (M, E, 3) with -1 padding, mem (M, F, N), mass (M, F), depth (M, F), fmask (M, F),
@@ -137,6 +178,17 @@ def collate_mols(mols: list) -> dict:
         "amask": np.zeros((mm, n), bool),
         "valid": np.zeros(mm, bool),
     }
+    d2 = any(m is not None and "bE" in m for m in mols)
+    if d2:
+        ee = max(e, 1)
+        out.update(
+            {
+                "bE": np.full((mm, ee), 40.0, np.float32),
+                "bs": np.zeros((mm, ee), np.float32),
+                "bring": np.zeros((mm, ee), bool),
+                "nall": np.ones(mm, np.float32),
+            }
+        )
     for i, m in enumerate(mols):
         if m is None:
             continue
@@ -149,6 +201,14 @@ def collate_mols(mols: list) -> dict:
         out["fmask"][i, :k] = True
         out["amask"][i, :a] = True
         out["valid"][i] = True
+        if d2 and "bE" in m:
+            ne = len(m["bE"])
+            out["bE"][i, :ne], out["bs"][i, :ne], out["bring"][i, :ne] = (
+                m["bE"],
+                m["bs"],
+                m["bring"],
+            )
+            out["nall"][i] = m["nall"]
     return out
 
 
@@ -345,6 +405,15 @@ class PeakAtomModel(nn.Module):
         self.norm = nn.LayerNorm(d)
         n_in = 3 * d if cfg.reverse else 2 * d  # + pooled fragment states
         self.head = nn.Sequential(nn.Linear(n_in, d), nn.GELU(), nn.Linear(d, 1))
+        if cfg.d2:
+            self.g_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
+            nn.init.zeros_(self.g_head[1].weight)
+            nn.init.zeros_(self.g_head[1].bias)
+            self.d2_log_scale = nn.Parameter(torch.tensor(math.log(cfg.d2_scale_init)))
+            self.register_buffer("d2_log_a", torch.tensor(list(cfg.d2_log_a), dtype=torch.float32))
+            self.register_buffer(
+                "d2_h", torch.tensor(D2_H_PRIOR / D2_H_PRIOR.sum(), dtype=torch.float32)
+            )
         if not cfg.standalone:  # a correction: start as the two-tower model
             nn.init.zeros_(self.head[2].weight)
             nn.init.zeros_(self.head[2].bias)
@@ -381,7 +450,43 @@ class PeakAtomModel(nn.Module):
         out = torch.exp(-0.5 * (delta / tol[..., None, None]) ** 2)
         return out * (pmask[:, :, None, None] & fmask[:, None, :, None]).float()
 
-    def cross_score(self, tok, pmask, cls, peak_mz, peak_pol, peak_w, mb) -> torch.Tensor:
+    def d2_score(self, f, phi, peak_mz, peak_w, peak_ce, pmask, mb) -> torch.Tensor:
+        """Physics cosine with learned fragment corrections (see PeakAtomConfig.d2) -> (M,)."""
+        e = mb["edges"].long()
+        eok = (e[..., 0] >= 0).float()
+        u, v = e[..., 0].clamp(min=0), e[..., 1].clamp(min=0)
+        mem = mb["mem"].float()  # (M, F, N)
+        nf = mem.shape[1]
+        mu = mem.gather(2, u[:, None, :].expand(-1, nf, -1))
+        mv = mem.gather(2, v[:, None, :].expand(-1, nf, -1))
+        bound = (mu - mv).abs() * eok[:, None, :]  # (M, F, E): exactly one end inside
+        m0 = mb["mass"][:, 0].float()  # intact molecule (neutral)
+        ce = peak_ce.float() * 100.0
+        known = (ce > 0) & pmask
+        ce_q = (ce * known).sum(-1) / known.sum(-1).clamp(min=1)
+        x = ce_q * M_N2 / (M_N2 + m0) / (3 * mb["nall"].float() - 6).clamp(min=1) * 1000.0
+        x = torch.where(known.any(-1), x, torch.full_like(x, X_DEFAULT)).clamp(min=0.5)
+        ring = mb["bring"]
+        la = torch.where(ring, self.d2_log_a[1], self.d2_log_a[0])
+        q = mb["bs"].float() * (1 - torch.exp(-torch.exp(la - mb["bE"].float() / x[:, None])))
+        p = torch.where(ring, q.clamp(min=1e-8).sqrt(), q).clamp(1e-4, 1 - 1e-4)
+        logw = torch.einsum("mfe,me->mf", bound, p.log())
+        fm = mb["fmask"] & (mb["depth"] > 0)
+        mass = mb["mass"].float()
+        fm = fm & (mass + M_PROTON >= 50.0) & (mass < m0[:, None])
+        g = self.g_head(f).squeeze(-1).float()
+        w = torch.exp(logw + g) * fm.float()  # (M, F)
+        pred = torch.einsum("mpfk,mf,k->mp", phi.float(), w, self.d2_h)
+        obs = peak_w.float() * (pmask & (peak_mz >= 50.0) & (peak_mz < m0[:, None])).float()
+        cos = (obs * (pred + 1e-12).sqrt()).sum(-1) / (
+            obs.norm(dim=-1) * w.sum(-1).clamp(min=1e-12).sqrt() + 1e-9
+        )
+        self.last_cos = cos
+        return self.d2_log_scale.exp() * cos
+
+    def cross_score(
+        self, tok, pmask, cls, peak_mz, peak_pol, peak_w, mb, peak_ce=None
+    ) -> torch.Tensor:
         """tok (M, P, d) peak states, cls (M, d), peak_* (M, P), mb molecule batch -> (M,)."""
         f = self.fragments(mb)
         fmask = mb["fmask"]
@@ -401,6 +506,11 @@ class PeakAtomModel(nn.Module):
             p = layer(p, f, fmask, phi, pmask)
             if self.cfg.peak_self:
                 p = self.peak_self[i](p, src_key_padding_mask=~pmask)
+        if self.cfg.d2:
+            if peak_ce is None:
+                peak_ce = torch.full_like(peak_mz, -0.01)
+            s = self.d2_score(f, phi, peak_mz, peak_w, peak_ce, pmask, mb)
+            return s * mb["valid"].float()
         w = peak_w * pmask.float()
         w = w / w.sum(-1, keepdim=True).clamp(min=1e-6)
         pooled = (self.norm(p) * w.unsqueeze(-1)).sum(1)
@@ -436,8 +546,21 @@ class PeakAtomModel(nn.Module):
             "mz": torch.as_tensor(tok[:, 0], device=dev)[None],
             "pol": torch.as_tensor(tok[:, 8], device=dev)[None],
             "w": torch.as_tensor(tok[:, 1], device=dev)[None],
+            "ce": torch.as_tensor(tok[:, 5], device=dev)[None],
         }
         return e
+
+    def d2_table(self):
+        """BarrierTable for D2 edge parameters: bond_barriers.* next to the checkpoint
+        (``self.d2_dir``, set by load_model) or the training artifacts."""
+        if getattr(self, "_bar", None) is None:
+            from casmi.bondtable import BarrierTable
+
+            d = getattr(self, "d2_dir", None)
+            self._bar = BarrierTable(
+                str(Path(d) / "bond_barriers") if d else "artifacts/cleave/bond_barriers"
+            )
+        return self._bar
 
     @torch.no_grad()
     def cross_rerank(self, sim: np.ndarray, smiles, chunk: int = 64) -> np.ndarray:
@@ -454,7 +577,14 @@ class PeakAtomModel(nn.Module):
         dev = q["tok"].device
         for s0 in range(0, len(top), chunk):
             idx = top[s0 : s0 + chunk]
-            mb = collate_mols([mol_tensors(smiles[i], self.cfg.max_frags) for i in idx])
+            mols = [mol_tensors(smiles[i], self.cfg.max_frags) for i in idx]
+            if self.cfg.d2:
+                bar = self.d2_table()
+                mols = [
+                    None if m is None else {**m, **(edge_params(smiles[i], m["edges"], bar) or {})}
+                    for m, i in zip(mols, idx, strict=True)
+                ]
+            mb = collate_mols(mols)
             mb = {k: torch.from_numpy(v).to(dev) for k, v in mb.items()}
             n = len(idx)
             rep = lambda t, n=n: t.expand(n, *t.shape[1:])  # noqa: E731
@@ -466,6 +596,7 @@ class PeakAtomModel(nn.Module):
                 rep(q["pol"]),
                 rep(q["w"]),
                 mb,
+                peak_ce=rep(q["ce"]) if "ce" in q else None,
             )
             sx = sx.float().cpu().numpy()
             self.last_cross[idx] = sx
