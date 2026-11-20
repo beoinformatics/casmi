@@ -54,6 +54,13 @@ class PeakAtomConfig:
     # peak-to-peak self-attention after each cross layer: peaks coordinate their explanations
     # (complementary halves of one cleavage, competing claims on one fragment)
     peak_self: bool = False
+    # > 0: Sinkhorn rounds per cross layer instead of one softmax: each peak distributes 1 unit
+    # of assignment, each fragment absorbs at most frag_cap units, "unexplained" is unlimited
+    sinkhorn_iters: int = 0
+    frag_cap: float = 2.0
+    # fragments first ask the peaks "is my ion there?" (reverse cross-attention per layer); the
+    # score also reads the fragment states (expected-but-missing evidence)
+    reverse: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -159,9 +166,12 @@ class CrossLayer(nn.Module):
     """Peaks (queries) attend to fragments + an 'unexplained' token; attention bias and a value
     term from the peak-fragment mass-match channels."""
 
-    def __init__(self, d: int, n_heads: int, dropout: float):
+    def __init__(
+        self, d: int, n_heads: int, dropout: float, sinkhorn_iters: int = 0, cap: float = 2.0
+    ):
         super().__init__()
         self.h, self.dh = n_heads, d // n_heads
+        self.iters, self.log_cap = sinkhorn_iters, math.log(cap)
         self.nq, self.nk = nn.LayerNorm(d), nn.LayerNorm(d)
         self.q, self.k, self.v = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
         self.null_k = nn.Parameter(torch.zeros(1, 1, d))
@@ -179,8 +189,24 @@ class CrossLayer(nn.Module):
         )
         self.drop = nn.Dropout(dropout)
 
-    def forward(self, p, f, fmask, phi):
-        """p (M, P, d) peaks, f (M, F, d) fragments, fmask (M, F), phi (M, P, F, N_PHI)."""
+    def assign(self, logits, pmask):
+        """Logits (M, H, P, 1 + F) (column 0 = unexplained) -> assignment weights, rows sum to 1.
+        Sinkhorn mode: alternate row normalisation with capping each fragment column at
+        ``cap`` units summed over the real peaks (log domain); excess moves to other options."""
+        if not self.iters:
+            return logits.softmax(-1)
+        lg = logits.log_softmax(-1)
+        real = pmask[:, None, :, None]
+        for _ in range(self.iters):
+            col = lg.masked_fill(~real, -1e4).logsumexp(-2, keepdim=True)  # (M, H, 1, 1 + F)
+            excess = (col - self.log_cap).clamp(min=0)
+            excess = torch.cat([torch.zeros_like(excess[..., :1]), excess[..., 1:]], -1)
+            lg = (lg - excess).log_softmax(-1)
+        return lg.exp()
+
+    def forward(self, p, f, fmask, phi, pmask=None):
+        """p (M, P, d) peaks, f (M, F, d) fragments, fmask (M, F), phi (M, P, F, N_PHI),
+        pmask (M, P) real peaks (needed in Sinkhorn mode)."""
         m, np_, d = p.shape
         fk = torch.cat([self.null_k.expand(m, -1, -1), self.nk(f)], 1)
         fv = torch.cat([self.null_v.expand(m, -1, -1), self.nk(f)], 1)
@@ -192,13 +218,59 @@ class CrossLayer(nn.Module):
         km = F.pad(fmask, (1, 0), value=True)
         with torch.autocast(p.device.type, enabled=False):
             a = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(self.dh) + bias.float()
-            a = a.masked_fill(~km[:, None, None, :], -1e4).softmax(-1)
+            a = self.assign(a.masked_fill(~km[:, None, None, :], -1e4), pmask)
             a = self.drop(a)
             o = (a @ v.float()).transpose(1, 2).reshape(m, np_, d)
             ph = torch.einsum("mhpf,mpfc->mphc", a, phi0.float()).reshape(m, np_, -1)
         o = self.o(o.to(p.dtype)) + self.phi_v(ph.to(p.dtype))
         p = p + self.drop(o)
         return p + self.drop(self.ff(p))
+
+
+class ReverseLayer(nn.Module):
+    """Fragments (queries) attend to the peaks + an 'absent' token, with the transposed mass-match
+    bias: each fragment learns whether its ion is in the spectrum."""
+
+    def __init__(self, d: int, n_heads: int, dropout: float):
+        super().__init__()
+        self.h, self.dh = n_heads, d // n_heads
+        self.nq, self.nk = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.q, self.k, self.v = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
+        self.null_k = nn.Parameter(torch.zeros(1, 1, d))
+        self.null_v = nn.Parameter(torch.zeros(1, 1, d))
+        self.bias = nn.Linear(N_PHI, n_heads, bias=False)
+        nn.init.constant_(self.bias.weight, 2.0)
+        self.phi_v = nn.Linear(n_heads * N_PHI, d)
+        self.o = nn.Linear(d, d)
+        self.ff = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, 4 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(4 * d, d),
+        )
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, f, p, pmask, phi):
+        """f (M, F, d) fragments, p (M, P, d) peaks, pmask (M, P), phi (M, P, F, N_PHI)."""
+        m, nf, d = f.shape
+        pk = torch.cat([self.null_k.expand(m, -1, -1), self.nk(p)], 1)
+        pv = torch.cat([self.null_v.expand(m, -1, -1), self.nk(p)], 1)
+        q = self.q(self.nq(f)).view(m, nf, self.h, self.dh).transpose(1, 2)
+        k = self.k(pk).view(m, -1, self.h, self.dh).transpose(1, 2)
+        v = self.v(pv).view(m, -1, self.h, self.dh).transpose(1, 2)
+        phit = F.pad(phi.transpose(1, 2), (0, 0, 1, 0))  # (M, F, 1 + P, N_PHI); null: no match
+        bias = self.bias(phit).permute(0, 3, 1, 2)  # (M, H, F, 1 + P)
+        km = F.pad(pmask, (1, 0), value=True)
+        with torch.autocast(f.device.type, enabled=False):
+            a = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(self.dh) + bias.float()
+            a = a.masked_fill(~km[:, None, None, :], -1e4).softmax(-1)
+            a = self.drop(a)
+            o = (a @ v.float()).transpose(1, 2).reshape(m, nf, d)
+            ph = torch.einsum("mhfp,mfpc->mfhc", a, phit.float()).reshape(m, nf, -1)
+        o = self.o(o.to(f.dtype)) + self.phi_v(ph.to(f.dtype))
+        f = f + self.drop(o)
+        return f + self.drop(self.ff(f))
 
 
 class PeakAtomModel(nn.Module):
@@ -213,8 +285,14 @@ class PeakAtomModel(nn.Module):
         self.fmass = Fourier(16, 0.01, 1000.0)
         self.fmass_in = nn.Linear(32, d)
         self.cross = nn.ModuleList(
-            CrossLayer(d, cfg.n_heads, cfg.dropout) for _ in range(cfg.cross_layers)
+            CrossLayer(d, cfg.n_heads, cfg.dropout, cfg.sinkhorn_iters, cfg.frag_cap)
+            for _ in range(cfg.cross_layers)
         )
+        if cfg.reverse:
+            self.rev = nn.ModuleList(
+                ReverseLayer(d, cfg.n_heads, cfg.dropout) for _ in range(cfg.cross_layers)
+            )
+            self.fnorm = nn.LayerNorm(d)
         if cfg.peak_self:
             self.peak_self = nn.ModuleList(
                 nn.TransformerEncoderLayer(
@@ -229,7 +307,8 @@ class PeakAtomModel(nn.Module):
                 for _ in range(cfg.cross_layers)
             )
         self.norm = nn.LayerNorm(d)
-        self.head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
+        n_in = 3 * d if cfg.reverse else 2 * d  # + pooled fragment states
+        self.head = nn.Sequential(nn.Linear(n_in, d), nn.GELU(), nn.Linear(d, 1))
         if not cfg.standalone:  # a correction: start as the two-tower model
             nn.init.zeros_(self.head[2].weight)
             nn.init.zeros_(self.head[2].bias)
@@ -281,13 +360,19 @@ class PeakAtomModel(nn.Module):
             phi = torch.zeros_like(phi)
         p = tok
         for i, layer in enumerate(self.cross):
-            p = layer(p, f, fmask, phi)
+            if self.cfg.reverse:
+                f = self.rev[i](f, p, pmask, phi)
+            p = layer(p, f, fmask, phi, pmask)
             if self.cfg.peak_self:
                 p = self.peak_self[i](p, src_key_padding_mask=~pmask)
         w = peak_w * pmask.float()
         w = w / w.sum(-1, keepdim=True).clamp(min=1e-6)
         pooled = (self.norm(p) * w.unsqueeze(-1)).sum(1)
-        s = self.head(torch.cat([pooled, cls], -1)).squeeze(-1)
+        parts = [pooled, cls]
+        if self.cfg.reverse:  # mean fragment state: did the candidate's expected ions show up?
+            fm = fmask.float().unsqueeze(-1)
+            parts.append((self.fnorm(f) * fm).sum(1) / fm.sum(1).clamp(min=1))
+        s = self.head(torch.cat(parts, -1)).squeeze(-1)
         return s * mb["valid"].float()
 
     def encode_spectra(self, b: dict):

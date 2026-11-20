@@ -79,3 +79,41 @@ def test_zero_init_cross_score_and_gradients():
     s.sum().backward()
     assert model.gnn[0].mlp[0].weight.grad.abs().sum() > 0
     assert model.cross[0].bias.weight.grad.abs().sum() > 0
+
+
+def test_sinkhorn_caps_fragment_columns():
+    from casmi.models.peakatom import CrossLayer
+
+    layer = CrossLayer(16, 2, 0.0, sinkhorn_iters=20, cap=1.0)
+    # 4 peaks all strongly prefer fragment 1 (column 1); fragment 2 is a weaker option
+    logits = torch.full((1, 2, 4, 4), -2.0)
+    logits[..., 0] = 0.0  # unexplained
+    logits[..., 1] = 6.0
+    logits[..., 2] = 3.0
+    pmask = torch.tensor([[True, True, True, True]])
+    plain = logits.softmax(-1)
+    a = layer.assign(logits, pmask)
+    assert torch.allclose(a.sum(-1), torch.ones(1, 2, 4), atol=1e-5)  # rows still sum to 1
+    assert plain[..., 1].sum(-1).min() > 3.5  # softmax: all 4 peaks claim fragment 1
+    assert a[..., 1].sum(-1).max() < 1.05  # Sinkhorn: fragment 1 holds ~1 unit
+    assert a[..., 2].sum(-1).min() > 0.5  # the rest moves to other options
+
+
+def test_reverse_and_sinkhorn_variants_run():
+    torch.manual_seed(0)
+    for kw in ({"sinkhorn_iters": 3}, {"reverse": True}):
+        model = PeakAtomModel(MCFG, PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, **kw))
+        mb = _torch(
+            collate_mols([mol_tensors("CCOC(=O)c1ccccc1"), mol_tensors("OCC1OC(O)C(O)C1O")])
+        )
+        s = model.cross_score(
+            torch.randn(2, 5, MCFG.d_model),
+            torch.tensor([[True] * 4 + [False]] * 2),
+            torch.randn(2, MCFG.d_model),
+            torch.tensor([[105.03, 77.04, 151.075, 60.0, 0.0]] * 2),
+            torch.zeros(2, 5),
+            torch.rand(2, 5),
+            mb,
+        )
+        s.sum().backward()
+        assert torch.isfinite(s).all() and s.shape == (2,)

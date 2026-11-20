@@ -137,6 +137,9 @@ def main() -> None:
     ap.add_argument("--n-sample", type=int, default=23, help="window negatives with graphs")
     ap.add_argument("--n-cross", type=int, default=15, help="hardest of those in the cross loss")
     ap.add_argument("--eval-batches", type=int, default=16, help="fixed holdout batches")
+    ap.add_argument("--sinkhorn", type=int, default=0, help="Sinkhorn rounds per cross layer")
+    ap.add_argument("--frag-cap", type=float, default=2.0, help="assignment units per fragment")
+    ap.add_argument("--reverse", action="store_true", help="fragments attend to peaks first")
     ap.add_argument(
         "--molstore", default="", help="precomputed molecule tensors dir (built here if missing)"
     )
@@ -152,6 +155,9 @@ def main() -> None:
         gnn_layers=args.gnn_layers,
         cross_layers=args.cross_layers,
         peak_self=args.peak_self,
+        sinkhorn_iters=args.sinkhorn,
+        frag_cap=args.frag_cap,
+        reverse=args.reverse,
         n_sample=7 if args.tiny else args.n_sample,
         n_cross=3 if args.tiny else args.n_cross,
         standalone=not args.correction,
