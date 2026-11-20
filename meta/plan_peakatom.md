@@ -59,7 +59,9 @@ Add two mass-match channels at +1.00336 / +2.0067 and the expected isotope ratio
 fragment's carbon (and O) count as a feature: separates isotope from chemistry and confirms the
 assignment (the right fragment predicts the right satellite height). No learning needed for the
 ratio. Also a likely factor in the fixed-cap Sinkhorn loss (run C): isotope satellites exhaust a
-fragment's capacity.
+fragment's capacity. **One fragment, one budget:** H-shifted and isotope peaks are variants of
+the same fragment (same heavy atoms) and share its capacity (isotope share fixed by arithmetic);
+a lost / gained heavy atom is a different fragment.
 
 
 Depth-2 fragments (66 ms / molecule, ~1,100 fragments: too slow and too many tokens for v1);

@@ -76,7 +76,12 @@ small gains).
    training-free discriminator on its own).
    1b. **Training-free count model (user, 2026-11-20):** enumerate plausible fragments
    (connected, no holes, ≤ 2 cleavages), bucket their ion masses (± H shifts), bucket counts =
-   predicted peak heights; score = cosine(observed spectrum, count histogram). The "uniform
+   predicted peak heights; score = cosine(observed spectrum, count histogram). **No
+   overcounting (user, 2026-11-20):** a fragment is defined by its heavy atoms; a lost or gained
+   heavy atom is a different fragment (its own enumeration entry), while H shifts and isotopes
+   are variants of the same fragment's ion. One unit per fragment, split over its variants
+   (isotopes at their exact ratios, H shifts by a prior favouring k = −1 / 0), never a full
+   count per variant. The "uniform
    functional" baseline: how much of the spectrum pure combinatorics explains. Compare on the
    gate with classic presence/absence assignment (np 0.401) and peak-fragment D (0.565
    combined). If close, the learned functional only needs to correct the counts.
