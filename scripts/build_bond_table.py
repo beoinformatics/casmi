@@ -65,24 +65,22 @@ def events(mol: Chem.Mol):
     return out
 
 
-def count_one(job):
+def observe(job):
+    """(mol, x bin, [(kind, bond indices, observed)]) for one spectrum, or None."""
     mz, it, smiles, positive, prec, ce = job
     mol = Chem.MolFromSmiles(smiles)
-    if mol is None or mol.GetNumAtoms() > 80:
-        return Counter()
+    if mol is None or mol.GetNumAtoms() > 80 or not len(mz):
+        return None
     it = it**2  # library stores sqrt
     n_all = mol.GetNumAtoms() + sum(a.GetTotalNumHs() for a in mol.GetAtoms())
     eb = x_bin(energy_per_dof(ce, prec, n_all))
-    if not len(mz):
-        return Counter()
     keep = (mz < prec - 0.5) & (it >= 0.01 * it.max())
     mz = np.sort(mz[keep])
     am = np.array(
         [chem.element_mass(a.GetSymbol()) + a.GetTotalNumHs() * M_H for a in mol.GetAtoms()]
     )
-    keys = bond_keys(mol)
     sign = 1.0 if positive else -1.0
-    cnt = Counter()
+    out = []
     for kind, bidx, a, b in events(mol):
         masses = [am[list(a)].sum(), am[list(b)].sum()]
         if all(m < 50 or m > prec - 0.5 for m in masses):
@@ -92,6 +90,18 @@ def count_one(job):
         hit = bool(
             (np.searchsorted(mz, ions + tol, side="right") > np.searchsorted(mz, ions - tol)).any()
         )
+        out.append((kind, bidx, hit))
+    return mol, eb, out
+
+
+def count_one(job):
+    r = observe(job)
+    cnt = Counter()
+    if r is None:
+        return cnt
+    mol, eb, obs = r
+    keys = bond_keys(mol)
+    for kind, bidx, hit in obs:
         for bi in bidx:
             for lv, key in zip(LEVELS, keys[bi], strict=True):
                 cnt[(kind, lv, key, eb, 0)] += 1

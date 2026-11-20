@@ -152,7 +152,7 @@ class PhysicsScorer:
         depth: int = 2,
         max_frag: int = 6000,
         gamma: float | None = None,
-        cache_size: int = 512,
+        cache_size: int = 48,  # fragment tables are several MB each (K x n_bonds matrices)
     ):
         self.bar = BarrierTable(barriers)
         self.bt = BondTable(bond_table) if bond_table else None
