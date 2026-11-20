@@ -340,6 +340,9 @@ class Learned(Baseline):
                 w.assign(qid=q.qid, split=q.split, cond=self._cond, is_answer=w.ik14.isin(answer))
             )
             self.learned.diag_win = None
+            if len(self.diag_rows) % 25 == 0:  # interim results: <path>.partial.parquet
+                part = Path(self.diag_path).with_suffix(".partial.parquet")
+                pd.concat(self.diag_rows, ignore_index=True).to_parquet(part, index=False)
         if self.dump_path and "top" in info:
             answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
             for r, (smi, sc, ik) in enumerate(info["top"], 1):

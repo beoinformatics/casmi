@@ -1,4 +1,5 @@
 """Model-channel gate: within-formula MRR of the model score alone (EXPERIMENTS 2026-11-19).
+Interim results: pass the evaluator's <path>.partial.parquet (written every 25 queries).
 
     python scripts/evaluate.py --predictor learned --cfg '{"model": ..., "prior_weight": 0.1,
         "db_keep": ["in_train", "in_coconut"], "diag_windows": "artifacts/cmp/X.parquet"}' \
