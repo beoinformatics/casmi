@@ -335,6 +335,7 @@ def main() -> None:
     model.train()
     t1, run = time.time(), {"loss": [], "cross_ce": [], "top1_twotower": [], "top1_pf": []}
     t_start[0] = t1
+    skipped = skipped_all = 0  # optimizer steps the fp16 GradScaler skipped (inf / NaN grads)
     for step in range(1, args.steps + 1):
         b = to_torch(stream.next() if stream else sampler.batch(), device)
         loss, l_x, t2, tx = step_losses(b, True)
@@ -342,8 +343,14 @@ def main() -> None:
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        scale0 = scaler.get_scale()
         scaler.step(opt)
         scaler.update()
+        if scaler.is_enabled() and scaler.get_scale() < scale0:
+            skipped += 1
+            skipped_all += 1
+        if step == 300 and skipped_all > 240:
+            raise SystemExit(f"{skipped_all} of 300 steps skipped by the GradScaler: inf/NaN grads")
         sched.step()
         for k, v in zip(run, (loss, l_x, t2, tx), strict=True):
             run[k].append(v.item())
@@ -353,9 +360,12 @@ def main() -> None:
                 "step": step,
                 **{k: float(np.mean(v)) for k, v in run.items()},
                 "s_per_step": (time.time() - t1) / step,
+                "amp_scale": scaler.get_scale() if scaler.is_enabled() else 1.0,
+                "skipped_steps": skipped,
                 **evaluate(),
             }
             run = {k: [] for k in run}
+            skipped = 0
             print(json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + "\n")
             log.flush()

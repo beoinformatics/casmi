@@ -451,7 +451,15 @@ class PeakAtomModel(nn.Module):
         return out * (pmask[:, :, None, None] & fmask[:, None, :, None]).float()
 
     def d2_score(self, f, phi, peak_mz, peak_w, peak_ce, pmask, mb) -> torch.Tensor:
-        """Physics cosine with learned fragment corrections (see PeakAtomConfig.d2) -> (M,)."""
+        """Physics cosine with learned fragment corrections (see PeakAtomConfig.d2) -> (M,).
+        Always fp32: under fp16 autocast the einsum and the sqrt of near-zero predicted heights
+        overflow, and the GradScaler then skips every step (first D2 pod run, 2026-11-20)."""
+        with torch.autocast(device_type=phi.device.type, enabled=False):
+            return self._d2_score(
+                f.float(), phi.float(), peak_mz.float(), peak_w.float(), peak_ce, pmask, mb
+            )
+
+    def _d2_score(self, f, phi, peak_mz, peak_w, peak_ce, pmask, mb) -> torch.Tensor:
         e = mb["edges"].long()
         eok = (e[..., 0] >= 0).float()
         u, v = e[..., 0].clamp(min=0), e[..., 1].clamp(min=0)
@@ -478,7 +486,7 @@ class PeakAtomModel(nn.Module):
         w = torch.exp(logw + g) * fm.float()  # (M, F)
         pred = torch.einsum("mpfk,mf,k->mp", phi.float(), w, self.d2_h)
         obs = peak_w.float() * (pmask & (peak_mz >= 50.0) & (peak_mz < m0[:, None])).float()
-        cos = (obs * (pred + 1e-12).sqrt()).sum(-1) / (
+        cos = (obs * (pred + 1e-6).sqrt()).sum(-1) / (
             obs.norm(dim=-1) * w.sum(-1).clamp(min=1e-12).sqrt() + 1e-9
         )
         self.last_cos = cos
