@@ -212,7 +212,18 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
     rerank_adducts = tuple(cfg.pop("rerank_adducts", ()))
     # documentation-prior weights and the per-spectrum aggregation rule (LearnedConfig fields)
-    lkeys = ("w_coconut", "w_pmid", "w_spectral", "w_np", "w_sid", "w_syn", "agg", "diversity")
+    lkeys = (
+        "w_coconut",
+        "w_pmid",
+        "w_spectral",
+        "w_np",
+        "w_sid",
+        "w_syn",
+        "agg",
+        "diversity",
+        "physics_weight",
+        "physics_top",
+    )
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
     # two-tier candidates (casmi.candidates.tiered): cfg "tier2_db" = artifacts subdirectory of
     # the big tier (e.g. "db_full"), ranked by the contrastive model + prior and given the ranks
@@ -224,7 +235,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     # artifacts/, optional proton_model for charge retention, competing-channel survival gamma
     phys = {
         k: cfg.pop(k)
-        for k in ("barriers", "bond_table", "gamma", "prescreen", "rescore")
+        for k in ("barriers", "bond_table", "gamma", "prescreen", "rescore", "variants")
         if k in cfg
     }
     bcfg = BaselineConfig(**cfg)
@@ -240,6 +251,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             str(art / phys["bond_table"]) if phys.get("bond_table") else "",
             proton=str(art / proton_model) if proton_model else "",
             gamma=phys.get("gamma"),
+            variants=str(art / phys["variants"]) if phys.get("variants") else "",
         )
         pc = PhysicsConfig(
             prescreen=phys.get("prescreen", PhysicsConfig.prescreen),
@@ -298,6 +310,15 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         # molecule (learned reranker + fusion), so a few hundred entries are enough
         frag = FragmentScorer(cache_size=256, proton=proton)
     learned = LearnedRanker(base, fp, net, lcfg, fwd=fwd, frag=frag)
+    if lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
+        from casmi.physics import PhysicsScorer
+
+        learned.physics = PhysicsScorer(
+            str(art / phys.get("barriers", "cleave/bond_barriers")),
+            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
+            variants=str(art / phys["variants"]) if phys.get("variants") else "",
+        )
+        print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
     if kind == "learned":
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker

@@ -65,3 +65,32 @@ def test_physics_survival_matches():
     )
     ps = PhysicsScorer(str(ART / "bond_barriers"), gamma=0.5)
     assert ps.score(SMI, [(mz, it, prec, 1.0, ce)]) == pytest.approx(ref, rel=1e-9)
+
+
+@pytest.mark.skipif(not (ART / "variants.json").exists(), reason="variant table not built")
+@pytest.mark.parametrize("prec_shift", [1.007276, 22.989218])  # [M+H]+ and [M+Na]+
+def test_physics_variants_match(prec_shift):
+    from rdkit import Chem
+    from rdkit.Chem import Descriptors
+
+    from casmi.physics import PhysicsScorer
+
+    cm, mz, it = _spectrum()
+    cm._init(
+        str(ART / "bond_table_x.parquet"),
+        str(ART / "bond_barriers"),
+        variants=str(ART / "variants.json"),
+    )
+    prec = Descriptors.ExactMolWt(Chem.MolFromSmiles(SMI)) + prec_shift
+    ce = 40.0
+    t = cm.frag_table(SMI, 2, 6000)
+    tx = cm.at_energy(t, ce, prec)
+    smz, swt = cm.sticks_var(tx, 1.0, tx[6], prec, "HAL")
+    sel = (mz >= 50) & (mz < prec - 0.5)
+    ref = cm.cos_score(mz[sel], it[sel], smz, swt, prec)
+    ps = PhysicsScorer(
+        str(ART / "bond_barriers"),
+        str(ART / "bond_table_x.parquet"),
+        variants=str(ART / "variants.json"),
+    )
+    assert ps.score(SMI, [(mz, it, prec, 1.0, ce)]) == pytest.approx(ref, rel=1e-9)

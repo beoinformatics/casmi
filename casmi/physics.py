@@ -38,6 +38,16 @@ KS = np.arange(-3, 4)
 H_PRIOR = np.array([0.02, 0.08, 0.35, 0.35, 0.12, 0.06, 0.02])  # k = -1 cut piece, 0 one H gained
 PPM, DA, LOW, BIN = 10.0, 0.003, 50.0, 0.005
 X_DEFAULT = 12.8  # energy per mode when the CE is unknown (median of the training bins)
+M_NA, M_K = 22.989218, 38.963158
+M_CO, M_H2O = 27.994915, 18.010565
+# rearrangement losses: (mass, carbons needed, oxygens needed)
+LOSS_DEF = {
+    "CO": (M_CO, 1, 1),
+    "2CO": (2 * M_CO, 2, 2),
+    "H2O": (M_H2O, 0, 1),
+    "CO+H2O": (M_CO + M_H2O, 1, 2),
+}
+H_PSEUDO = 50.0  # backoff pseudo-matches towards the polarity-level H-shift distribution
 
 
 @dataclass
@@ -54,6 +64,9 @@ class FragTable:
     fr: Fragments
     keep: np.ndarray  # indices into fr of the kept fragments (depth > 0)
     n_all: int  # all atoms incl. H (vibrational modes 3N - 6)
+    nc: np.ndarray  # (K,) carbons per fragment
+    no: np.ndarray  # (K,) oxygens per fragment
+    hkeys: list  # (K,) "kind|element|order" of the fragment's first boundary bond ("" none)
 
 
 def frag_table(smiles: str, depth: int = 2, max_frag: int = 6000) -> FragTable | None:
@@ -95,11 +108,23 @@ def frag_table(smiles: str, depth: int = 2, max_frag: int = 6000) -> FragTable |
     pair_in = (
         inner[:, pairs[:, 0]] * inner[:, pairs[:, 1]] if len(pairs) else np.zeros((len(idx), 0))
     )
+    bl = list(m.GetBonds())
+    bound = (inside[:, u] ^ inside[:, v]).astype(float)
+    hkeys = []
+    for r, bi in enumerate(np.where(bound.any(1), bound.argmax(1), -1)):
+        if bi < 0:
+            hkeys.append("")
+            continue
+        bd = bl[bi]
+        a0 = bd.GetBeginAtomIdx()
+        el = sym[a0] if inside[r, a0] else sym[bd.GetEndAtomIdx()]
+        order = "a" if bd.GetIsAromatic() else str(int(bd.GetBondTypeAsDouble()))
+        hkeys.append(f"{'ring' if bd.IsInRing() else 'bridge'}|{el}|{order}")
     return FragTable(
         mass=fr.masses[keep],
         depth=fr.depth[keep],
         env=env,
-        bound=(inside[:, u] ^ inside[:, v]).astype(float),
+        bound=bound,
         inner=inner,
         ring=np.array([b.IsInRing() for b in m.GetBonds()]),
         pairs=pairs,
@@ -108,6 +133,9 @@ def frag_table(smiles: str, depth: int = 2, max_frag: int = 6000) -> FragTable |
         fr=fr,
         keep=keep,
         n_all=m.GetNumAtoms() + int(nh.sum()),
+        nc=nc,
+        no=no,
+        hkeys=hkeys,
     )
 
 
@@ -138,6 +166,77 @@ def cosine(mz, it, smz, swt, prec: float) -> float:
     return float((it * at).sum() / (np.linalg.norm(it) * np.sqrt(b.sum()) + 1e-12))
 
 
+class Variants:
+    """Counted ion-variant table (scripts/build_variant_table.py): H-shift prior per cut key,
+    Na+/K+ cation share, rearrangement-loss rates. One fragment, one unit split over variants."""
+
+    def __init__(self, path: str):
+        import json
+
+        with open(path) as f:
+            self.v = json.load(f)
+        self.cation_share = {}
+        for a, c in self.v["cation"].items():
+            cm = M_NA if a == "[M+Na]+" else M_K
+            self.cation_share[cm] = c["p_cation"] / max(c["p_cation"] + c["p_h"], 1e-9)
+        self._hp: dict = {}
+
+    def h_prior(self, key: str, pos: bool) -> np.ndarray:
+        pol = "+" if pos else "-"
+        full = f"{pol}|{key}"
+        if full not in self._hp:
+            base = np.array(self.v["hshift"].get(pol, H_PRIOR), float)
+            base = base / base.sum()
+            c = np.array(self.v["hshift"].get(full, [0] * 7), float) if key else np.zeros(7)
+            self._hp[full] = (c + H_PSEUDO * base) / (c.sum() + H_PSEUDO)
+        return self._hp[full]
+
+    def sticks(self, t: FragTable, sign: float, w: np.ndarray, prec: float):
+        """Ion sticks with counted H shifts, cation-retaining ions ([M+Na]+ / [M+K]+ spectra)
+        and rearrangement losses of every ion and of the precursor."""
+        from rdkit.Chem import Descriptors
+
+        pos = sign > 0
+        hp = np.stack([self.h_prior(k, pos) for k in t.hkeys])
+        dm = np.array([0.0, D13C, 2 * D13C])
+        main = w.astype(float).copy()
+        out_mz, out_w = [], []
+        cat = None
+        if pos:
+            mw = Descriptors.ExactMolWt(t.mol)
+            cat = next((c for c in (M_NA, M_K) if abs(prec - mw - c) < 0.01), None)
+        if cat is not None:
+            share = self.cation_share.get(cat, 0.0)
+            out_mz.append((t.mass[:, None] + cat + dm[None, :]).ravel())
+            out_w.append((w[:, None] * share * t.env).ravel())
+            main = main * (1 - share)
+        losses = []
+        for name, (lm, c, o) in LOSS_DEF.items():
+            rate = self.v["loss"].get(name, {}).get("rate", 0.0)
+            ok = (t.nc >= c) & (t.no >= o)
+            if rate > 0 and ok.any():
+                losses.append((lm, rate * ok))
+        main = main * (1 - (sum(r for _, r in losses) if losses else 0.0))
+        base_mz = t.mass[:, None, None] + sign * M_PROTON + KS[None, :, None] * M_H
+        base_mz = base_mz + dm[None, None, :]
+        base_w = hp[:, :, None] * t.env[:, None, :]
+        out_mz.append(base_mz.ravel())
+        out_w.append((main[:, None, None] * base_w).ravel())
+        for lm, r in losses:
+            out_mz.append((base_mz - lm).ravel())
+            out_w.append(((w * r)[:, None, None] * base_w).ravel())
+        syms = [a.GetSymbol() for a in t.mol.GetAtoms()]
+        mc, mo = syms.count("C"), syms.count("O")
+        for name, (lm, c, o) in LOSS_DEF.items():
+            pr = self.v["precursor_loss"].get(name, {}).get("rate", 0.0)
+            if pr > 0 and mc >= c and mo >= o:
+                out_mz.append(np.array([prec - lm]))
+                out_w.append(np.array([pr]))
+        mz, wt = np.concatenate(out_mz), np.concatenate(out_w)
+        ok = wt > 0
+        return mz[ok], wt[ok]
+
+
 class PhysicsScorer:
     """``barriers``: casmi.bondtable.BarrierTable path prefix (energy-resolved p_b); ``bond_table``:
     pooled BondTable, used when a spectrum's CE is unknown and ``infer_ce`` is off; ``proton``:
@@ -152,6 +251,7 @@ class PhysicsScorer:
         depth: int = 2,
         max_frag: int = 6000,
         gamma: float | None = None,
+        variants: str = "",
         cache_size: int = 48,  # fragment tables are several MB each (K x n_bonds matrices)
     ):
         self.bar = BarrierTable(barriers)
@@ -162,6 +262,7 @@ class PhysicsScorer:
 
             self.proton = ProtonScorer(proton, fp_cache=5000)
         self.depth, self.max_frag, self.gamma = depth, max_frag, gamma
+        self.variants = Variants(variants) if variants else None
         self._tabs: OrderedDict = OrderedDict()
         self._charge: OrderedDict = OrderedDict()
         self.cache_size = cache_size
@@ -245,6 +346,9 @@ class PhysicsScorer:
                 continue
             x = energy_per_dof(ce, prec, t.n_all)
             w = self.weights(t, smiles, x, sign, ce)
-            smz, swt = sticks(t, sign, w)
+            if self.variants is not None:
+                smz, swt = self.variants.sticks(t, sign, w, prec)
+            else:
+                smz, swt = sticks(t, sign, w)
             out.append(cosine(mz, it, smz, swt, prec))
         return float(np.mean(out)) if out else np.nan

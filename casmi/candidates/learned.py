@@ -56,6 +56,11 @@ class LearnedConfig:
     #   + subform_weight * z(window log-likelihood of the candidate's bits) + prior
     model_weight: float = 1.0
     subform_weight: float = 0.0
+    # training-free physics rescore (casmi.physics, attach_physics): the top physics_top
+    # candidates by model score get score += physics_weight * std(score) * z(physics), z and std
+    # over those candidates (= the gated equal-weight z-sum "sim + cos_vAll" within a formula)
+    physics_weight: float = 0.0
+    physics_top: int = 64
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -193,6 +198,7 @@ class LearnedRanker:
             self.cfg = cfg = _replace(cfg, max_peaks=core.cfg.max_peaks)
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
+        self.physics = None  # casmi.physics.PhysicsScorer (attach_physics)
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
         self.diag = False  # True: rank() keeps the scored window in self.diag_win
         self.diag_win = None
@@ -258,6 +264,26 @@ class LearnedRanker:
             t["precursor_mz"],
         )
 
+    def physics_rescore(self, sim, smiles, spectra, precursor_mz, adducts, ces):
+        """Add the physics score to the top cfg.physics_top candidates (see LearnedConfig)."""
+        cfg = self.cfg
+        sim = np.asarray(sim, dtype=float).copy()
+        top = np.argsort(-sim, kind="stable")[: cfg.physics_top]
+        ces = list(ces) if ces is not None else [None] * len(spectra)
+        specs = []
+        for (mz, it), p, a, c in zip(spectra, precursor_mz, adducts, ces, strict=True):
+            e = _ce_float(c)
+            sign = 1.0 if str(a).endswith("+") else -1.0
+            specs.append((mz, it, float(p), sign, e if e > 0 else np.nan))
+        ph = np.array([self.physics.score(s, specs) for s in smiles[top]])
+        phys = np.full(len(sim), np.nan)
+        phys[top] = ph
+        ok = np.isfinite(ph)
+        if ok.sum() > 1 and np.nanstd(ph) > 0:
+            z = np.where(ok, (ph - np.nanmean(ph)) / np.nanstd(ph), 0.0)
+            sim[top] = sim[top] + cfg.physics_weight * sim[top].std() * z
+        return sim, phys
+
     @torch.no_grad()
     def rank(self, precursor_mz, adducts, spectra, modes, ces, instruments):
         cfg, base = self.cfg, self.base
@@ -308,6 +334,11 @@ class LearnedRanker:
                 sim_tt = sim
                 if hasattr(self.model, "cross_rerank"):  # peak-fragment cross-encoder
                     sim = self.model.cross_rerank(sim, win.smiles.to_numpy())
+                phys = np.full(len(sim), np.nan)
+                if self.physics is not None and cfg.physics_weight > 0 and len(sim) > 1:
+                    sim, phys = self.physics_rescore(
+                        sim, win.smiles.to_numpy(), spectra, precursor_mz, adducts, ces
+                    )
                 if self.diag and self.subform is None:  # model score alone (channel diagnostics)
                     self.diag_win = pd.DataFrame(
                         {
@@ -318,6 +349,7 @@ class LearnedRanker:
                             # peak-fragment score alone (NaN outside the reranked top rows)
                             "sim_pf": getattr(self.model, "last_cross", np.full(len(sim), np.nan)),
                             "prior": doc_prior(win, cfg),
+                            "phys": phys,  # physics score (NaN outside the rescored top)
                         }
                     )
                     ce = [_ce_float(v) for v in ces] if ces is not None else None
