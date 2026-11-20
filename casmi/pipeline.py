@@ -36,6 +36,51 @@ from casmi.candidates.library import SpectralLibrary, load_structures
 
 FALLBACK_PPM = (10.0, 30.0, 100.0)
 PROGRESS_EVERY = 20
+# never crash on one molecule: slots still empty after the window passes are filled with the
+# nearest-mass structures of the full DB (any distance); a list that is still empty gets caffeine
+LAST_RESORT = "Cn1c(=O)c2c(ncn2C)n(C)c1=O"  # caffeine
+M_PROTON_ = 1.007276
+
+
+def fallback_mass(precursor_mz, adducts) -> float:
+    """Neutral mass of a query; if the adducts do not parse, precursor m/z -/+ a proton."""
+    from casmi.candidates.baseline import query_mass
+
+    try:
+        m = query_mass(precursor_mz, adducts)
+        if np.isfinite(m) and m > 0:
+            return float(m)
+    except Exception:
+        pass
+    mz = float(np.nanmedian(np.asarray(precursor_mz, float)))
+    neg = sum(str(a).endswith("-") for a in adducts) > len(adducts) / 2
+    return mz + M_PROTON_ if neg else mz - M_PROTON_
+
+
+def fill_nearest(db, mass: float, out: list, seen: set, n_want: int, width: int = 64) -> int:
+    """Append the full DB's structures nearest in mass (any distance; the db_keep restriction is
+    lifted) until ``out`` has ``n_want`` entries. Returns the number added."""
+    if not np.isfinite(mass) or len(out) >= n_want:
+        return 0
+    keep, db.keep = db.keep, None
+    try:
+        i, n0 = int(np.searchsorted(db.mass, mass)), len(out)
+        while True:
+            lo, hi = max(0, i - width), min(len(db), i + width)
+            win = db.rows(lo, hi)
+            order = np.argsort(np.abs(win.mass.to_numpy(float) - mass), kind="stable")
+            for smi in win.smiles.to_numpy()[order]:
+                k = chem.inchikey14(smi) or smi
+                if k not in seen:
+                    seen.add(k)
+                    out.append(smi)
+                    if len(out) >= n_want:
+                        return len(out) - n0
+            if lo == 0 and hi == len(db):
+                return len(out) - n0
+            width *= 4
+    finally:
+        db.keep = keep
 
 
 def mem_gb() -> str:
@@ -313,8 +358,8 @@ def run(
     # the Kaggle pipeline can be scored on validation queries written in test.parquet format
     # (scripts/parity_test.py) and compared with evaluate.py on the same queries.
     holdout = cfg.pop("holdout_ik14", "")
-    # cfg "strict" (default on): validate the test file upfront, raise on empty answer lists and
-    # on more than MAX_SHORT_LISTS molecules with < 25 guesses instead of degrading silently
+    # cfg "strict" (default on): validate the test file upfront and report empty / short answer
+    # lists loudly (warnings since 2026-11-20: the run never crashes on input or one molecule)
     strict = bool(cfg.pop("strict", True))
     if cfg.get("ranker", "baseline") in ("learned", "fusion") and db_path:
         print("learned ranker: fingerprints are aligned with the DB directory; ignoring --db")
@@ -365,13 +410,17 @@ def run(
 
     test = io.load_test(test_path)
     if strict:
-        print(f"STRICT: input checks passed {validate_test(test)}", flush=True)
+        try:
+            print(f"STRICT: input checks passed {validate_test(test)}", flush=True)
+        except InputDataError as e:  # report, do not crash: the lists below still get filled
+            print(f"WARNING (strict input check): {e}", flush=True)
     else:
         print("strict mode OFF: fallbacks are silent", flush=True)
     groups = list(test.groupby("molecule_id", sort=False))
     if limit:
         groups = groups[:limit]
     rows, diag, t1 = [], [], time.time()
+    n_errors = n_filled_nearest = n_last_resort = 0
     for i, (mid, g) in enumerate(groups, 1):
         if i % PROGRESS_EVERY == 0 or i == 1:
             el = time.time() - t1
@@ -380,10 +429,15 @@ def run(
                 f" memory {mem_gb()}, now {mid}",
                 flush=True,
             )
-        spectra = io.preprocess_frame(g, pcfg)
-        modes = g.ionization_mode.to_numpy()
-        extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
         out, info, seen, ppm, fill_ppm = [], {}, set(), FALLBACK_PPM[0], None
+        try:
+            spectra = io.preprocess_frame(g, pcfg)
+            modes = g.ionization_mode.to_numpy()
+            extra = (g.collision_energy_ev.tolist(), g.instrument_type.tolist()) if learned else ()
+        except Exception as e:
+            n_errors += 1
+            print(f"WARNING {mid}: preprocessing failed ({type(e).__name__}: {e})", flush=True)
+            spectra = None
         n_want = getattr(base_cfg, "n_out", 25)
         # widen the window until the list is full (new structures appended); a restricted pool
         # (db_keep) is lifted only for the slots it cannot fill (hidden-test 016 crashed on
@@ -391,12 +445,17 @@ def run(
         passes = [(p, True) for p in FALLBACK_PPM]
         if keep_mask is not None:
             passes += [(p, False) for p in FALLBACK_PPM]
-        for p, restricted in passes:
+        for p, restricted in passes if spectra is not None else []:
             db.keep = keep_mask if restricted else None
             ranker.cfg = replace(base_cfg, ppm=p)
-            o, inf = ranker.rank(
-                g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
-            )
+            try:
+                o, inf = ranker.rank(
+                    g.precursor_mz.to_numpy(), g.adduct.tolist(), spectra, modes, *extra
+                )
+            except Exception as e:  # one molecule must never stop the run
+                n_errors += 1
+                print(f"WARNING {mid}: ranker failed at {p} ppm ({type(e).__name__}: {e})")
+                continue
             if not out and o:
                 info, ppm = inf, p
             elif o:
@@ -409,11 +468,26 @@ def run(
             if len(out) >= n_want:
                 break
         db.keep = keep_mask
-        if strict and not out:
-            raise RuntimeError(f"STRICT: no candidates for {mid} at any window {FALLBACK_PPM}")
+        if len(out) < n_want:
+            try:
+                n_nearest = fill_nearest(
+                    db,
+                    fallback_mass(g.precursor_mz.to_numpy(), g.adduct.tolist()),
+                    out,
+                    seen,
+                    n_want,
+                )
+                if n_nearest:
+                    n_filled_nearest += 1
+            except Exception as e:
+                n_errors += 1
+                print(f"WARNING {mid}: nearest-mass fill failed ({type(e).__name__}: {e})")
+        if not out:
+            out = [LAST_RESORT]
+            n_last_resort += 1
         if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
             out = []
-        rows.append((mid, ";".join(out) if out else "C"))
+        rows.append((mid, ";".join(out) if out else LAST_RESORT))
         # per-molecule diagnostics (what the test looks like to the pipeline; no labels involved)
         diag.append(
             {
@@ -432,9 +506,14 @@ def run(
     ranker.cfg = base_cfg
     dg = pd.DataFrame(diag)
     short = float((dg.n_out < 25).mean()) if len(dg) and not probe else 0.0
-    print(f"lists filled from a wider window: {int(dg.fill_ppm.notna().sum())}; short: {short:.1%}")
-    if strict and short > MAX_SHORT_LISTS:
-        raise RuntimeError(f"STRICT: {short:.1%} of molecules have fewer than 25 guesses")
+    print(
+        f"lists filled from a wider window: {int(dg.fill_ppm.notna().sum())}; from the nearest "
+        f"masses: {n_filled_nearest}; caffeine (last resort): {n_last_resort}; errors caught: "
+        f"{n_errors}; short: {short:.1%}",
+        flush=True,
+    )
+    if strict and short > MAX_SHORT_LISTS:  # report only: a degraded list beats a crash
+        print(f"WARNING: {short:.1%} of molecules have fewer than 25 guesses", flush=True)
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
     diag_path = Path(out_path).with_name("diagnostics.csv")
