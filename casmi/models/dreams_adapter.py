@@ -22,7 +22,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from casmi.models import featurize as feat
-from casmi.models.dreams import D_MODEL, to_input
+from casmi.models.dreams import D_MODEL, DreamsBackbone, to_input
 from casmi.models.encoders import EncoderConfig, Fourier, MolEncoder
 
 D_SUMMARY = 2 * D_MODEL
@@ -39,6 +39,7 @@ class AdapterConfig:
     mol_hidden: int = 1024
     n_fourier: int = 32
     n_peaks: int = 100  # DreaMS input peaks
+    finetune_layers: int = 0  # > 0: the last k backbone layers train (backbone saved in model.pt)
     dreams_ckpt: str = "data/external/dreams/ssl_model.ckpt"
 
     def to_dict(self) -> dict:
@@ -55,12 +56,17 @@ def embed_rows(backbone, spectra, precs, device, batch: int = 0, n_peaks: int = 
         x = torch.from_numpy(to_input(spectra[s : s + batch], precs[s : s + batch], n_peaks))
         x = x.to(device)
         with torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
-            h = backbone(x).float()
-        real = (x[..., 0] > 0).float()
-        real[:, 0] = 0
-        mean = (h * real.unsqueeze(-1)).sum(1) / real.sum(1, keepdim=True).clamp(min=1)
-        out[s : s + batch] = torch.cat([h[:, 0], mean], -1).cpu().numpy().astype(np.float16)
+            h = summarise(backbone(x).float(), x)
+        out[s : s + batch] = h.cpu().numpy().astype(np.float16)
     return out
+
+
+def summarise(h: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """Token states (M, n, 1024) of inputs x (M, n, 2) -> [precursor token, mean peak token]."""
+    real = (x[..., 0] > 0).float()
+    real[:, 0] = 0
+    mean = (h * real.unsqueeze(-1)).sum(1) / real.sum(1, keepdim=True).clamp(min=1)
+    return torch.cat([h[:, 0], mean], -1)
 
 
 class Adapter(nn.Module):
@@ -116,6 +122,9 @@ class DreamsAdapterModel(nn.Module):
         )
         self.logit_scale = nn.Parameter(torch.tensor(math.log(1 / 0.07)))
         self.backbone = None
+        if cfg.finetune_layers:  # a submodule: trained and saved
+            self.ft = DreamsBackbone()
+            self.ft.freeze_below(cfg.finetune_layers)
 
     def scale(self) -> torch.Tensor:
         return self.logit_scale.exp().clamp(max=100.0)
@@ -123,9 +132,20 @@ class DreamsAdapterModel(nn.Module):
     def attach_backbone(self, backbone) -> None:
         object.__setattr__(self, "backbone", backbone.eval())  # not a submodule: not saved
 
+    def _bb(self):
+        return self.ft if self.cfg.finetune_layers else self.backbone
+
     def encode_batch(self, b: dict) -> torch.Tensor:
+        """Cached summaries (b["emb"]) or, for fine-tuning, DreaMS inputs b["dspec"]
+        (B, K, 1 + n, 2) run through the backbone here."""
+        emb = b.get("emb")
+        if emb is None:
+            x = b["dspec"][b["smask"]]
+            h = summarise(self.ft(x), x)
+            emb = h.new_zeros(*b["smask"].shape, h.shape[-1])
+            emb[b["smask"]] = h.to(emb.dtype)
         return self.adapter(
-            b["emb"],
+            emb,
             b["smask"],
             b["adduct"],
             b["mode"],
@@ -137,15 +157,14 @@ class DreamsAdapterModel(nn.Module):
     def spec(self, peaks, mask, adduct, mode, instrument, ce, precursor_mz):
         """The S spectra of ONE molecule (ranker interface; peaks as the library stores them)
         -> (1, d_emb)."""
-        if self.backbone is None:
+        bb = self._bb()
+        if bb is None:
             raise RuntimeError("attach_backbone() first")
         pk, mk = peaks.cpu().numpy(), mask.cpu().numpy()
         spectra = [(pk[i, mk[i], 0], pk[i, mk[i], 1]) for i in range(len(pk))]
         dev = peaks.device
-        self.backbone.to(dev)
-        e = embed_rows(
-            self.backbone, spectra, precursor_mz.cpu().numpy(), dev, n_peaks=self.cfg.n_peaks
-        )
+        bb.to(dev)
+        e = embed_rows(bb, spectra, precursor_mz.cpu().numpy(), dev, n_peaks=self.cfg.n_peaks)
         e = torch.from_numpy(e).to(dev)[None]
         one = lambda t: t[None]  # noqa: E731
         return self.adapter(

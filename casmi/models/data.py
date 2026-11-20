@@ -16,6 +16,7 @@ import numpy as np
 from casmi import chem
 from casmi.formula import M_PROTON
 from casmi.models import featurize as F
+from casmi.models.dreams import to_input
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,10 @@ class SamplerConfig:
     # frozen DreaMS summaries (N_index, 2048) float16, aligned with the index rows
     # (casmi/models/dreams_adapter.py); batches then carry "emb" instead of peaks
     dreams_cache: str = ""
+    # DreaMS fine-tuning: batches carry DreaMS inputs "dspec" (B, K, 1 + n, 2) built live
+    # from the (augmented) library spectra instead of cached summaries
+    dreams_live: bool = False
+    dreams_peaks: int = 100
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -295,16 +300,22 @@ class ContrastiveSampler:
         return out
 
     def batch_dreams(self, holdout: bool = False) -> dict:
-        """Set draws of cached DreaMS summaries: emb (B, K, 2048), smask (B, K), meta (B, K)."""
+        """Set draws of cached DreaMS summaries: emb (B, K, 2048), smask (B, K), meta (B, K);
+        with ``dreams_live`` DreaMS inputs dspec (B, K, 1 + n, 2) instead of emb."""
         cfg = self.cfg
-        if getattr(self, "_dcache", None) is None:
+        live = cfg.dreams_live
+        if not live and getattr(self, "_dcache", None) is None:
             self._dcache = np.load(cfg.dreams_cache, mmap_mode="r")
         pool = self.hold_s if holdout else self.train_s
         n = min(cfg.batch_size, len(pool))
         s = self.rng.choice(pool, size=n, replace=False, p=None if holdout else self.p_train)
         kmax = cfg.set_k
         out = {
-            "emb": np.zeros((n, kmax, self._dcache.shape[1]), np.float16),
+            **(
+                {"dspec": np.zeros((n, kmax, 1 + cfg.dreams_peaks, 2), np.float32)}
+                if live
+                else {"emb": np.zeros((n, kmax, self._dcache.shape[1]), np.float16)}
+            ),
             "smask": np.zeros((n, kmax), bool),
             "adduct": np.zeros((n, kmax), np.int64),
             "mode": np.zeros((n, kmax), np.int64),
@@ -316,10 +327,14 @@ class ContrastiveSampler:
         for i, x in enumerate(s):
             k = np.sort(self._pick_set(int(x)))
             r, m = self.rows[k], len(k)
-            e = self._dcache[k].astype(np.float32)
-            if not holdout and cfg.int_jitter > 0:  # feature noise as augmentation
-                e = e + self.rng.normal(0, 0.05, e.shape).astype(np.float32) * e.std()
-            out["emb"][i, :m] = e
+            if live:  # peak-level augmentation (int / m/z jitter, dropout) as other models
+                sp = [self._raw(int(row), not holdout) for row in r]
+                out["dspec"][i, :m] = to_input(sp, self.prec[r], cfg.dreams_peaks)
+            else:
+                e = self._dcache[k].astype(np.float32)
+                if not holdout and cfg.int_jitter > 0:  # feature noise as augmentation
+                    e = e + self.rng.normal(0, 0.05, e.shape).astype(np.float32) * e.std()
+                out["emb"][i, :m] = e
             out["smask"][i, :m] = True
             out["adduct"][i, :m] = self.adduct_idx[r]
             out["mode"][i, :m] = self.mode_idx[r]
@@ -334,7 +349,7 @@ class ContrastiveSampler:
 
     def batch(self, holdout: bool = False) -> dict:
         cfg = self.cfg
-        if cfg.dreams_cache:
+        if cfg.dreams_cache or cfg.dreams_live:
             return self.batch_dreams(holdout)
         if cfg.merged:
             return self.batch_merged(holdout)

@@ -195,6 +195,14 @@ def main() -> None:
     ap.add_argument("--dreams-ckpt", default="data/external/dreams/ssl_model.ckpt")
     ap.add_argument("--adapter-d", type=int, default=512)
     ap.add_argument("--adapter-layers", type=int, default=2)
+    ap.add_argument(
+        "--dreams-finetune",
+        type=int,
+        default=0,
+        help="> 0: fine-tune the last k DreaMS layers, inputs built live (no cache needed)",
+    )
+    ap.add_argument("--backbone-lr", type=float, default=3e-5)
+    ap.add_argument("--init", default="", help="warm start: model.pt to load (non-strict)")
     ap.add_argument("--n-local", type=int, default=4)
     ap.add_argument("--n-set", type=int, default=2)
     ap.add_argument("--w-bce", type=float, default=1.0, help="fingerprint-bit BCE weight")
@@ -243,14 +251,15 @@ def main() -> None:
         mz_jitter_ppm=args.mz_jitter_ppm,
         merged=args.merged,
         monomer_view=args.monomer_view,
-        dreams_cache=args.dreams_cache,
+        dreams_cache="" if args.dreams_finetune else args.dreams_cache,
+        dreams_live=args.dreams_finetune > 0,
     )
     t0 = time.time()
     idx_info = json.loads((Path(args.index).parent / "info.json").read_text())
     # simulated / external spectra referenced by the index (scripts/simulate_library.py)
     lib = SpectralLibrary(args.library, extra=idx_info.get("library_extra", []))
     fp = np.load(args.fp, mmap_mode="r")
-    if args.dreams_cache and not Path(args.dreams_cache).exists():
+    if args.dreams_cache and not args.dreams_finetune and not Path(args.dreams_cache).exists():
         build_dreams_cache(lib, args.index, args.dreams_cache, args.dreams_ckpt, device)
     sampler = ContrastiveSampler(lib, fp, args.index, scfg)
     print(
@@ -268,14 +277,20 @@ def main() -> None:
     )
 
     setcfg, mcfg, acfg = None, None, None
-    if args.dreams_cache:
+    if args.dreams_cache or args.dreams_finetune:
         acfg = AdapterConfig(
             d_model=args.adapter_d,
             n_layers=args.adapter_layers,
             dropout=args.dropout,
             dreams_ckpt=args.dreams_ckpt,
+            finetune_layers=args.dreams_finetune,
         )
-        model = DreamsAdapterModel(acfg).to(device)
+        model = DreamsAdapterModel(acfg)
+        if args.dreams_finetune:
+            from casmi.models.dreams import load_backbone
+
+            model.ft.load_state_dict(load_backbone(args.dreams_ckpt).state_dict())
+        model = model.to(device)
     elif args.merged:
         mcfg = (
             MergedConfig(
@@ -327,9 +342,20 @@ def main() -> None:
         model = SetModel(setcfg).to(device)
     else:
         model = ContrastiveModel(enc).to(device)
+    if args.init:
+        sd = torch.load(args.init, map_location=device)
+        miss, unexp = model.load_state_dict(sd, strict=False)
+        miss = [k for k in miss if not k.startswith("ft.")]  # backbone comes from the ckpt
+        print(f"init from {args.init}: missing {miss}, unexpected {unexp}", flush=True)
+        assert not miss and not unexp
     two_heads = bool(setcfg) or bool(mcfg and mcfg.z_head)
     n_params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    bb = [p for n, p in model.named_parameters() if n.startswith("ft.") and p.requires_grad]
+    rest = [p for n, p in model.named_parameters() if not n.startswith("ft.")]
+    groups = [{"params": rest}] + ([{"params": bb, "lr": args.backbone_lr}] if bb else [])
+    if bb:
+        print(f"fine-tuning {sum(p.numel() for p in bb):,} backbone parameters", flush=True)
+    opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.wd)
     t_start = [time.time()]
 
     def progress(s: int) -> float:

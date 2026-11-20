@@ -137,7 +137,8 @@ def load_model(path: str, device: str = "cpu") -> tuple[ContrastiveModel, dict]:
 
         model = DreamsAdapterModel(AdapterConfig(**cfg["adapter"]))
         model.load_state_dict(torch.load(p / "model.pt", map_location=device))
-        model.attach_backbone(load_backbone(model.cfg.dreams_ckpt).to(device))
+        if not model.cfg.finetune_layers:  # fine-tuned: the backbone is in model.pt
+            model.attach_backbone(load_backbone(model.cfg.dreams_ckpt).to(device))
         return model.to(device).eval(), cfg
     if cfg.get("model_type") == "merged":
         from casmi.models.merged import MergedConfig, MergedModel

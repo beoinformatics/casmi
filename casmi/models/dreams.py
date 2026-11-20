@@ -84,9 +84,31 @@ class DreamsBackbone(nn.Module):
                     x = F.dropout(x, self.dropout, self.training)
             return x
 
+    def freeze_below(self, n_train: int) -> None:
+        """Fine-tuning: only the last ``n_train`` layers and the final LayerNorm train."""
+        self.n_train = n_train
+        for p in self.parameters():
+            p.requires_grad_(False)
+        for i in range(N_LAYERS - n_train, N_LAYERS):
+            mods = [self.ff_in[i], self.ff_out[i], self.norms[2 * i], self.norms[2 * i + 1]]
+            self.att_w[i].requires_grad_(True)
+            for m in mods:
+                m.requires_grad_(True)
+        self.norms[-1].requires_grad_(True)
+
     def forward(self, spec: torch.Tensor) -> torch.Tensor:
-        """spec (B, n, 2) -> token states (B, n, 1024); token 0 is the precursor."""
-        b, n, _ = spec.shape
+        """spec (B, n, 2) -> token states (B, n, 1024); token 0 is the precursor. After
+        ``freeze_below(k)`` the frozen part runs without autograd (no activations kept)."""
+        first = N_LAYERS - getattr(self, "n_train", N_LAYERS)
+        with torch.set_grad_enabled(torch.is_grad_enabled() and first == 0):
+            x, bias, qmask = self._embed(spec)
+            for i in range(first):
+                x = self._layer(i, x, bias, qmask)
+        for i in range(first, N_LAYERS):
+            x = self._layer(i, x, bias, qmask)
+        return self.norms[-1](x)
+
+    def _embed(self, spec: torch.Tensor):
         pad = spec[..., 0] == 0
         pe = F.relu(self.ff_peak(spec / spec.new_tensor([MAX_MZ, 1.0])))
         ff = self._fourier(spec[..., 0])
@@ -94,24 +116,26 @@ class DreamsBackbone(nn.Module):
         s = ff.sum(-1)
         bias = (s[:, :, None] - s[:, None, :]).unsqueeze(1)  # (B, 1, n, n): s_i - s_j
         qmask = pad[:, None, :, None]
+        return F.dropout(x, self.dropout, self.training), bias, qmask
+
+    def _layer(self, i: int, x, bias, qmask):
+        b, n, _ = x.shape
         hd = D_MODEL // N_HEADS
-        x = F.dropout(x, self.dropout, self.training)
-        for i in range(N_LAYERS):
-            h = self.norms[2 * i](x)
-            w = self.att_w[i]
-            q, k, v = F.linear(h, w[: 3 * D_MODEL]).chunk(3, -1)
-            q, k, v = (t.reshape(b, n, N_HEADS, hd).transpose(1, 2) for t in (q, k, v))
-            with torch.autocast(spec.device.type, enabled=False):
-                a = (q.float() @ k.float().transpose(-2, -1)) * hd**-0.5 + bias
-                a = a.masked_fill(qmask, -1e9).softmax(-1)
-                a = F.dropout(a, self.dropout, self.training)
-                o = (a @ v.float()).transpose(1, 2).reshape(b, n, D_MODEL)
-            o = F.linear(o.to(h.dtype), w[3 * D_MODEL :])
-            x = x + F.dropout(o, self.dropout, self.training)
-            h = self.norms[2 * i + 1](x)
-            h = self.ff_out[i](F.dropout(F.relu(self.ff_in[i](h)), self.dropout, self.training))
-            x = x + F.dropout(h, self.dropout, self.training)
-        return self.norms[-1](x)
+        h = self.norms[2 * i](x)
+        w = self.att_w[i]
+        q, k, v = F.linear(h, w[: 3 * D_MODEL]).chunk(3, -1)
+        q, k, v = (t.reshape(b, n, N_HEADS, hd).transpose(1, 2) for t in (q, k, v))
+        with torch.autocast(x.device.type, enabled=False):
+            a = (q.float() @ k.float().transpose(-2, -1)) * hd**-0.5 + bias
+            a = a.masked_fill(qmask, -1e9).softmax(-1)
+            a = F.dropout(a, self.dropout, self.training)
+            o = (a @ v.float()).transpose(1, 2).reshape(b, n, D_MODEL)
+        o = F.linear(o.to(h.dtype), w[3 * D_MODEL :])
+        x = x + F.dropout(o, self.dropout, self.training)
+        h = self.norms[2 * i + 1](x)
+        h = self.ff_out[i](F.dropout(F.relu(self.ff_in[i](h)), self.dropout, self.training))
+        x = x + F.dropout(h, self.dropout, self.training)
+        return x
 
 
 # ---- checkpoint --------------------------------------------------------------------------------
