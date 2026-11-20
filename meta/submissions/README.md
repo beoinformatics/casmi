@@ -24,3 +24,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 016 | 2026-11-19 | [016-pool-train-coconut](016-pool-train-coconut.md) | error | – | – | 010 + candidate pool train ∪ COCONUT (702k); probe for the pool lever |
 | 016b | 2026-11-19 | [016b-pool-train-coconut-fill](016b-pool-train-coconut-fill.md) | – | 0.259 | – | 016 + full-DB fill for unfillable slots (016 threw) |
 | 017 | 2026-11-19 | [017-ref-abl-noforward-noengine2](017-ref-abl-noforward-noengine2.md) | – (not our code) | 0.347 | – | REF ablation: 014 + second engine off |
+| 018 | 2026-11-20 | [018-peak-fragment](018-peak-fragment.md) | within-formula np 0.544 / nplib 0.630 (merged 0.459 / 0.565) | **0.282** | best own | peak-to-fragment cross-attention model, simple learned ranker, train ∪ COCONUT pool | scored |

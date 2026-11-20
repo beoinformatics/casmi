@@ -1,7 +1,7 @@
 # 018 · peak-to-fragment cross-attention model (peakatom_v2)
 
 - **Date:** 2026-11-20
-- **Status:** submitted (ref 58604063, kernel v25, submitted 09:27 CET); scoring
+- **Status:** scored (ref 58604063, kernel v25, submitted 09:27 CET)
 - **Git commit:** `7ad4033` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` (unchanged), `casmi26-code` (versioned at submission),
   `casmi26-models` (new version: peakatom_v2 + mergedz_judge + the 010/016b models),
@@ -35,7 +35,7 @@ Local dry run (40 stand-in test molecules): 1.0 s/molecule, 3.3 GB.
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** **0.282** (best own; 016b 0.259, simple learned rankers 0.239–0.247)
 - **Rank:** –
 - **Notebook runtime:** stand-in run 913 s total; 400 molecules in 883 s (2.21 s/molecule, Kaggle CPU); 34 lists widened, 0 short
 - **Submission message:** "018 = peak-to-fragment cross-attention model (peakatom_v2), learned ranker, train+COCONUT pool"
@@ -45,3 +45,7 @@ Local dry run (40 stand-in test molecules): 1.0 s/molecule, 3.3 GB.
 - Reading: 016b (0.259) is the best own score, from a different ranker; no exact like-for-like
   reference exists for a simple learned ranker on this pool. A result ≥ ~0.31 (≥ +0.05) would
   be a signal; below that, LB noise (SE ≈ 0.035).
+- **Result (2026-11-20):** 0.282 = +0.023 vs 016b, +0.035 vs 008/010 (0.247), inside one LB SE
+  (≈ 0.035) but in the validated direction, with a simpler, ~8× faster pipeline (no fusion,
+  analogs, generation or forward rerank). Base case of the pre-submission estimate (bear
+  0.24–0.25, base 0.27–0.29, bull 0.31–0.34).
