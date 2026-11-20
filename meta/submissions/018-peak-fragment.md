@@ -1,0 +1,47 @@
+# 018 · peak-to-fragment cross-attention model (peakatom_v2)
+
+- **Date:** 2026-11-20
+- **Status:** pending
+- **Git commit:** `7ad4033` (branch `phase-3-baseline`)
+- **Kaggle datasets:** `casmi26-artifacts` (unchanged), `casmi26-code` (versioned at submission),
+  `casmi26-models` (new version: peakatom_v2 + mergedz_judge + the 010/016b models),
+  `casmi26-libext` (unchanged)
+- **Kaggle notebook:** `bindewald/casmi26-inference`, version: see below
+- **Config:** `{"ranker": "learned", "model": "models/peakatom_v2", "prior_weight": 0.1,
+  "library_extra": ["library_ext_massbank", "library_ext_gnps"], "db": "db",
+  "db_keep": ["in_train", "in_coconut"]}`
+
+## What changed vs previous submission (016b)
+
+- New model: peak-to-fragment cross-attention (casmi/models/peakatom.py, meta/plan_peakatom.md).
+  Each candidate's single-cleavage fragments are matched to the merged spectrum's peaks by mass
+  (7 H-shift channels); peaks attend to the fragments; the pair score is the two-tower cosine
+  plus the peak-fragment score / scale, for every window candidate (rerank_top 1024).
+- Simple learned ranker instead of 016b's fusion (fusion_v2 was trained on gpu6 features and
+  would not read the new model's scores), no forward-model rerank / analogs / generation.
+- Same candidate pool as 016b (train ∪ COCONUT, full-DB fill) and the same external libraries.
+
+## Purpose
+
+Structural model probe: the first model change that clears both validation splits by a margin
+an LB probe can see (validation +0.07–0.09 within formula).
+
+## Validation
+
+Within-formula MRR (EXPERIMENTS 2026-11-20): np 0.459 → 0.544 (+0.085, CI +0.047..+0.126),
+nplib 0.565 → 0.630 (+0.066, CI +0.034..+0.098). Pipeline c2 (this config without the libext
+channel difference): np_holdout 0.657, nplib_holdout 0.479 (merged control 0.662 / 0.396).
+Local dry run (40 stand-in test molecules): 1.0 s/molecule, 3.3 GB.
+
+## Kaggle result
+
+- **Public LB:** –
+- **Rank:** –
+- **Notebook runtime:** –
+- **Submission message:** "018 = peak-to-fragment cross-attention model (peakatom_v2), learned ranker, train+COCONUT pool"
+
+## Notes
+
+- Reading: 016b (0.259) is the best own score, from a different ranker; no exact like-for-like
+  reference exists for a simple learned ranker on this pool. A result ≥ ~0.31 (≥ +0.05) would
+  be a signal; below that, LB noise (SE ≈ 0.035).
