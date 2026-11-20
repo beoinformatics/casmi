@@ -249,10 +249,19 @@ class PeakAtomModel(nn.Module):
     def cross_score(self, tok, pmask, cls, peak_mz, peak_pol, peak_w, mb) -> torch.Tensor:
         """tok (M, P, d) peak states, cls (M, d), peak_* (M, P), mb molecule batch -> (M,)."""
         f = self.fragments(mb)
-        phi = self.phi(peak_mz, peak_pol, mb["mass"], pmask, mb["fmask"])
+        fmask = mb["fmask"]
+        ab = getattr(self, "ablate", "")  # diagnostics: what does the score rely on?
+        if ab == "only_whole":  # the intact molecule (fragment 0) alone
+            fmask = fmask & (torch.arange(fmask.shape[1], device=fmask.device) == 0)
+        elif ab == "no_whole":
+            fmask = fmask & (torch.arange(fmask.shape[1], device=fmask.device) > 0)
+        mb = {**mb, "fmask": fmask}
+        phi = self.phi(peak_mz, peak_pol, mb["mass"], pmask, fmask)
+        if ab == "phi_zero":  # no mass matches: fragments by structure only
+            phi = torch.zeros_like(phi)
         p = tok
         for layer in self.cross:
-            p = layer(p, f, mb["fmask"], phi)
+            p = layer(p, f, fmask, phi)
         w = peak_w * pmask.float()
         w = w / w.sum(-1, keepdim=True).clamp(min=1e-6)
         pooled = (self.norm(p) * w.unsqueeze(-1)).sum(1)
