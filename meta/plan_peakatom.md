@@ -25,9 +25,11 @@ A cross-encoder scored per (molecule's spectra, candidate) pair, on top of the m
    plus the intact molecule. Fragment state = mean of its atom states + depth embedding +
    Fourier(mass).
 4. **Mass relation (the inductive bias)**: for every peak p and fragment f, 7 match channels
-   φ_k = exp(−½ (Δ_k / tol)²), Δ_k = mz_p − (m_f ± m_proton + k·m_H), k = −3..3 (hydrogen
-   rearrangements), sign by the peak's polarity, tol = max(10 ppm, 3 mDa). A neutral loss is
-   covered by the complementary fragment of the same cleavage.
+   φ_k = exp(−½ (Δ_k / tol)²), Δ_k = mz_p − (m_f ± m_proton + k·m_H), k = −3..3 (m_f with the
+   atoms' hydrogens in the intact molecule: k = −1 the cut piece itself, heterolytic cleavage;
+   k = 0 one H gained, small-neutral losses; |k| ≥ 2 further rearrangements), sign by the
+   peak's polarity, tol = max(10 ppm, 3 mDa). A neutral loss is covered by the complementary
+   fragment of the same cleavage.
 5. **Cross-attention**: peaks attend to fragments (+ a learned "unexplained" token) with a
    per-head attention bias w_h · φ; the attended φ also enters the value path. 2 layers.
 6. **Score**: s = scale · cos(two-tower) + s_cross, s_cross from the intensity-weighted pooled

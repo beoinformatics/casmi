@@ -28,7 +28,11 @@ from casmi.models.merged import MergedConfig, MergedModel
 from casmi.models.propensity import N_ATOM_FEAT, N_BOND_TYPES, GINLayer, mol_graph
 
 RDLogger.DisableLog("rdApp.*")
-H_SHIFTS = np.arange(-3, 4)  # hydrogen rearrangements relative to [f + H]+ / [f - H]-
+# ion m/z = m_f +/- m_proton + k m_H with m_f the fragment's mass with the hydrogens its atoms had
+# in the intact molecule. k = -1: the cut piece itself carries the charge (heterolytic cleavage,
+# e.g. benzoyl C7H5O+ 105.034); k = 0: it gained one H (loss of a small neutral molecule, e.g.
+# protonated benzoic acid 123.044 after ethylene loss); |k| >= 2: further rearrangements
+H_SHIFTS = np.arange(-3, 4)
 N_PHI = len(H_SHIFTS)
 
 
