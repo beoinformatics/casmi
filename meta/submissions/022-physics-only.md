@@ -1,7 +1,7 @@
 # 022 · physics-only (training-free fragment counts)
 
 - **Date:** 2026-11-20
-- **Status:** pending
+- **Status:** scored
 - **Git commit:** `d379652` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-artifacts` (unchanged), `casmi26-code` (versioned: casmi/physics.py,
   casmi/candidates/physrank.py), `casmi26-models` (versioned: + physics_v1, 0.25 MB of tables),
@@ -31,11 +31,15 @@
 
 ## Kaggle result
 
-- **Public LB:** –
-- **Notebook runtime:** –
+- **Public LB:** 0.256 (021 = 0.290, 016b = 0.259, 008 = 0.247)
+- **Notebook runtime:** 400 molecules in 1,659 s (4.15 s/molecule), 34 lists filled from a wider window, 0 errors
 - **Submission message:** "022 = physics only: training-free fragment counts x bond barriers (no learned ranker)"
 
 ## Notes
+
+- Result: a training-free ranker (counted bond table + fitted barriers, no neural network scoring
+  candidates) is level with the full learned fusion stack of 016b (0.259) and 0.034 below the best
+  peak-fragment model (021), about one LB standard error.
 
 - Expectation: the class-1 library part (~0.09 of the LB) is unchanged; the class-2 part depends
   on ranking across formulas, which the physics score was never tuned or gated for.

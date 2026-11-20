@@ -80,6 +80,13 @@ X_DEFAULT = 12.8  # energy per mode used for survival when the CE is unknown (me
 _BT: BondTable | None = None
 _BAR: BarrierTable | None = None
 _PROTON = None
+_GNN = None  # casmi.models.bondgnn.BondGNNScorer (--bond-gnn): p_b from the molecule's GNN
+# with --bond-gnn: boundary-bond weights from the GNN's q_b(x) (ring bonds q_b, so a ring
+# opening weighs q_i q_j); x from the spectrum's CE, X_DEFAULT if unknown
+GNN_VARIANTS = {
+    "cos_gnn": (2, H_PEAKED, True, "bond"),
+    "cos_gnn_d1": (1, H_PEAKED, True, "bond"),
+}
 PPM, DA, LOW, BIN = 10.0, 0.003, 50.0, 0.005
 
 
@@ -141,6 +148,7 @@ def frag_table(smiles: str, depth: int, max_frag: int):
         pin if bm is not None else None,
         fr,
         keep,
+        smiles,
     )
 
 
@@ -186,16 +194,63 @@ def cos_score(mz, it, smz, swt, prec):
     return float((it * at).sum() / (np.linalg.norm(it) * norm + 1e-12))
 
 
-def _init(bond_table, barriers="", only=None, proton=""):
-    global _BT, _BAR, VARIANTS, _PROTON
+LL_EPS = (0.05, 0.2, 0.5)
+LL_ALPHA = (0.5, 1.0)
+
+
+def ll_scores(mz, it, smz, swt, prec) -> dict:
+    """Intensity-weighted log-likelihood of the observed peaks under the candidate's predicted
+    spectrum (user priority 2026-11-20: penalise both unexplained observed peaks and predicted
+    peaks that are absent). Predicted counts normalised to a density over m/z (each stick spread
+    over its +-tol window); every observed intensity unit comes from it with prob 1 - eps or from
+    a flat background u = 1 / (prec - 0.5 - LOW) with prob eps:
+        sum_p a_p log((1 - eps) d(m_p) + eps u) - log u,    a_p ∝ I_p^alpha, sum a_p = 1
+    (I = raw intensity; minus log u so that "explained like background" scores 0). Returns
+    {(eps, alpha): score}."""
+    hi_mz = prec - 0.5
+    keep = (smz >= LOW) & (smz < hi_mz)
+    smz, swt = smz[keep], swt[keep]
+    ok = (mz >= LOW) & (mz < hi_mz)
+    mz, it = mz[ok], it[ok]
+    if not len(mz) or hi_mz <= LOW:
+        return {}
+    u = 1.0 / (hi_mz - LOW)
+    tol = np.maximum(mz * PPM * 1e-6, DA)
+    if len(smz) and swt.sum() > 0:
+        o = np.argsort(smz)
+        sm, cw = smz[o], np.concatenate([[0.0], np.cumsum(swt[o])])
+        mass = cw[np.searchsorted(sm, mz + tol, side="right")] - cw[np.searchsorted(sm, mz - tol)]
+        dens = mass / swt.sum() / (2 * tol)
+    else:
+        dens = np.zeros(len(mz))
+    raw = it**2  # library intensities are sqrt
+    out = {}
+    for a in LL_ALPHA:
+        w = raw**a
+        w = w / w.sum()
+        for e in LL_EPS:
+            out[(e, a)] = float((w * np.log((1 - e) * dens + e * u)).sum() - np.log(u))
+    return out
+
+
+def _init(bond_table, barriers="", only=None, proton="", gnn=""):
+    global _BT, _BAR, VARIANTS, _PROTON, _GNN
     if bond_table:
         _BT = BondTable(bond_table)
         VARIANTS = {**VARIANTS, **BOND_VARIANTS}
     if barriers:
         _BAR = BarrierTable(barriers)
         VARIANTS = {**VARIANTS, **BARRIER_VARIANTS}
+    if gnn:
+        import torch
+
+        torch.set_num_threads(1)
+        from casmi.models.bondgnn import BondGNNScorer
+
+        _GNN = BondGNNScorer(gnn)
+        VARIANTS = {**VARIANTS, **GNN_VARIANTS}
     if only:
-        VARIANTS = {k: v for k, v in VARIANTS.items() if k in only}
+        VARIANTS = {k: v for k, v in VARIANTS.items() if k in only or k in GNN_VARIANTS}
     if proton:
         import torch
 
@@ -295,6 +350,20 @@ def at_energy(t, ce: float, prec: float):
     return (*t[:6], *_weights(t, p), *t[8:])
 
 
+def at_energy_gnn(t, ce: float, prec: float):
+    """Fragment table with boundary-bond weights q_b(x) from the bond GNN."""
+    if t is None or _GNN is None or t[8] is None:
+        return t
+    x = energy_per_dof(ce, prec, n_atoms_all(t[9]))
+    x = X_DEFAULT if not np.isfinite(x) else x
+    p = _GNN.bond_p(t[16], x)
+    if p is None:
+        return t
+    p = np.clip(p, 1e-4, 1 - 1e-4)
+    w = np.exp(t[8] @ np.log(p))
+    return (*t[:6], w, w, *t[8:])
+
+
 def _share_at(track, mz, val, tol):
     """Sum of val over peaks mz within tol of each track position (mz sorted)."""
     o = np.argsort(mz)
@@ -357,6 +426,16 @@ def score_query(job):
             if not len(mz) or it.sum() <= 0:
                 continue
             tx = {d: at_energy(tabs[d], ce, prec) for d in (1, 2)}
+            if _BAR is not None:
+                srcs = {"bar": tx[2]}
+                if _GNN is not None:
+                    srcs["gnn"] = at_energy_gnn(tabs[2], ce, prec)
+                for src, tb in srcs.items():
+                    if tb is None:
+                        continue
+                    smz, swt = sticks(tb, sign, H_PEAKED, True, "bond")
+                    for (e, a), v in ll_scores(mz, it, smz, swt, prec).items():
+                        acc.setdefault(f"ll_{src}_e{e}_a{a}", []).append(v)
             if infer and _BAR is not None and tabs[2][8] is not None:
                 grid[len(rows)][si] = np.array(
                     [
@@ -393,7 +472,10 @@ def score_query(job):
                 smz, swt = sticks(tx[2], sign, H_PEAKED, True, "surv")
                 series_s.append((round(prec, 2), ce, mz, sh, smz, swt, prec))
             for name, (d, hp, iso, dw) in VARIANTS.items():
-                tb = tx[d] if name in BARRIER_VARIANTS else tabs[d]
+                if name in GNN_VARIANTS:
+                    tb = at_energy_gnn(tabs[d], ce, prec)
+                else:
+                    tb = tx[d] if name in BARRIER_VARIANTS else tabs[d]
                 smz, swt = sticks(tb, sign, hp, iso, dw)
                 acc[name].append(cos_score(mz, it, smz, swt, prec))
             smz, _ = sticks(tabs[2], sign, H_FLAT, False, (1.0, 1.0))
@@ -449,7 +531,9 @@ def rr(s: np.ndarray, a: np.ndarray) -> float:
 
 def report(w: pd.DataFrame, cols) -> None:
     z = lambda x: (x - x.mean()) / (x.std() + 1e-9)  # noqa: E731
-    combos = [c for c in ("cos", "share", "cos_bond", "cos_barrier", "cos_infer") if c in w]
+    combos = [
+        c for c in ("cos", "share", "cos_bond", "cos_barrier", "cos_infer", "cos_gnn") if c in w
+    ] + sorted(c for c in w.columns if c.startswith("ll_"))
     if "trend" in w:  # trend added to the barrier count score (NaN = no CE series -> 0)
         t = w.groupby("qid").trend.transform(z).fillna(0)
         w["cos_barrier+trend"] = w.groupby("qid").cos_barrier.transform(z) + t
@@ -496,8 +580,20 @@ def report(w: pd.DataFrame, cols) -> None:
     print("random (1/n mean):", r.groupby("split").n.apply(lambda n: (1 / n).mean()).round(3))
     rng = np.random.default_rng(0)
     for sp, g in r.groupby("split"):
-        for c in [c for c in ("cos", "sim+cos", "cos_infer", "sim+cos_infer") if c in g]:
-            ref = "sim_tt" if "sim+" not in c else "sim"
+        pairs = [
+            ("cos", "sim_tt"),
+            ("sim+cos", "sim"),
+            ("cos_infer", "sim_tt"),
+            ("sim+cos_infer", "sim"),
+            ("cos_gnn", "cos_barrier"),
+            ("cos_gnn", "sim_tt"),
+            ("sim+cos_gnn", "sim+cos_barrier"),
+            ("sim+cos_gnn", "sim"),
+        ]
+        for c in sorted(c for c in g.columns if c.startswith("ll_")):
+            pairs += [(c, "cos_gnn" if "_gnn_" in c else "cos_barrier")]
+            pairs += [(f"sim+{c}", "sim+cos_gnn" if "_gnn_" in c else "sim+cos_barrier")]
+        for c, ref in [(c, ref) for c, ref in pairs if c in g and ref in g]:
             d = (g[c] - g[ref]).to_numpy()
             bs = [rng.choice(d, len(d)).mean() for _ in range(2000)]
             print(
@@ -572,6 +668,7 @@ def main() -> None:
         "--proton", default="", help="charge-retention model, e.g. artifacts/models/proton_v1"
     )
     ap.add_argument("--query-cache", default="artifacts/cmp/count_queries.pkl")
+    ap.add_argument("--bond-gnn", default="", help="bond-stability GNN dir (casmi/models/bondgnn)")
     args = ap.parse_args()
 
     cols = ["qid", "split", "ik14", "formula", "sim", "sim_tt", "sim_pf", "is_answer"]
@@ -597,7 +694,7 @@ def main() -> None:
         with Pool(
             args.workers,
             initializer=_init,
-            initargs=(args.bond_table, args.barriers, args.only, args.proton),
+            initargs=(args.bond_table, args.barriers, args.only, args.proton, args.bond_gnn),
         ) as pool:
             for i, res in enumerate(pool.imap_unordered(score_query, jobs), 1):
                 acc.append(pd.DataFrame(res))
@@ -619,12 +716,13 @@ def main() -> None:
         s = s.drop(columns="x_pairs")
     w = w.merge(s, on=["qid", "ik14"], how="left")
     w.to_parquet(args.out, index=False)
-    _init(args.bond_table, args.barriers, args.only)
+    _init(args.bond_table, args.barriers, args.only, gnn=args.bond_gnn)
     if args.comp:
         VARIANTS.update({k: None for k in COMP_VARIANTS})
     if args.proton:
         VARIANTS.update({k: None for k in CHARGE_VARIANTS})
     extra = [c for c in ("trend", "trend_surv", "cos_infer") if c in w]
+    extra += sorted(c for c in w.columns if c.startswith("ll_"))
     report(w, ["sim_tt", "sim_pf", "sim", "share", *VARIANTS, *extra])
 
 

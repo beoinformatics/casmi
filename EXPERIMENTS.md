@@ -1596,3 +1596,16 @@ tests/test_physics.py), `casmi/candidates/physrank.py` (library hits, then the m
 `{"ranker": "physics", "bond_table": "cleave/bond_table_x.parquet"}`. 15 parity molecules:
 4.4 s/molecule, 4.1 GB. ProtonScorer fingerprint cache was 200k x 1024 floats (0.8 GB per
 process): now a parameter (5,000 in multi-process / pipeline use).
+
+## 2026-11-20 · 022 physics-only on the LB; bond-stability GNN
+
+- **022 (physics only, no learned ranker): public LB 0.256** (021 peak-fragment E 0.290, 016b
+  fusion stack 0.259, 008 0.247). Kaggle runtime 4.15 s/molecule.
+- **Bond-stability GNN** (`casmi/models/bondgnn.py`, `scripts/train_bond_gnn.py`, RunPod 33 min):
+  per-bond barrier E_b and plateau s_b from a 4-layer GIN (189k params), Boltzmann form kept,
+  ring opening q_i q_j. Data: 376k family-honest spectra, 228,825 molecules, 13.8M observations
+  (`scripts/build_bond_events.py`), 10 % of structures held out. Held-out NLL per observation
+  0.2715 vs 0.322 for the bond table + barriers refitted on the training molecules (−15.8 %;
+  base rate 0.423). Within-formula gate: no ranking gain (physics np 0.454 vs 0.458, nplib 0.597
+  vs 0.590; on top of D np −0.023, nplib +0.011, all CIs include 0). Better bond probabilities
+  do not move the ranking; the scoring rule is the next suspect (likelihood score, running).

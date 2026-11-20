@@ -55,3 +55,17 @@ def test_trend_score_prefers_matching_breakdown_curve():
     bad = cm.trend_score(series([(0.7, 0.3), (0.4, 0.6), (0.1, 0.9)]))
     assert good > 0.9 and bad < -0.9
     assert np.isnan(cm.trend_score(series([(0.5, 0.5)] * 3)[:1]))
+
+
+def test_likelihood_penalises_missing_and_unexplained_peaks():
+    mz = np.array([100.0, 150.0, 200.0])
+    it = np.sqrt(np.array([1.0, 1.0, 1.0]))
+    exact = cm.ll_scores(mz, it, mz.copy(), np.ones(3), 300.0)
+    # same three ions plus 300 predicted ions that are absent: density at the observed peaks drops
+    extra = np.linspace(60, 290, 300)
+    spread = cm.ll_scores(mz, it, np.concatenate([mz, extra]), np.ones(303), 300.0)
+    # only two of the three observed peaks explained
+    partial = cm.ll_scores(mz, it, mz[:2].copy(), np.ones(2), 300.0)
+    for key in exact:
+        assert exact[key] > spread[key]
+        assert exact[key] > partial[key]
