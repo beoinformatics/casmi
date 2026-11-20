@@ -71,5 +71,11 @@ small gains).
 1. Support computation (connected subgraphs, formula dedup) + observed-density annotation;
    check: share of observed intensity inside the true structure's support vs decoys' (a
    training-free discriminator on its own).
+   1b. **Training-free count model (user, 2026-11-20):** enumerate plausible fragments
+   (connected, no holes, ≤ 2 cleavages), bucket their ion masses (± H shifts), bucket counts =
+   predicted peak heights; score = cosine(observed spectrum, count histogram). The "uniform
+   functional" baseline: how much of the spectrum pure combinatorics explains. Compare on the
+   gate with classic presence/absence assignment (np 0.401) and peak-fragment D (0.565
+   combined). If close, the learned functional only needs to correct the counts.
 2. Density model + training (one pod run, ~2 h).
 3. Gate alone and combined; LB probe only if it clears both splits.
