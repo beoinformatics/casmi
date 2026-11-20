@@ -5,6 +5,27 @@ it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
 ---
 
+## 2026-11-20 — Calibrate validation to the leaderboard by importance weighting
+
+**Evidence:** validation and LB disagree by a factor of ~3 on class 2 (probe A: ≈ 0.18 MRR on the
+~88 % of hidden-test molecules without a library hit, vs 0.48–0.66 on nplib / np c2). Model
+gains shrink on the way to the LB: within-formula np +0.10 (016b → 019) became +0.03 on the LB
+(0.259 → 0.288). The peak-fragment gains are largest on N-containing molecules (+0.13) and
+smaller on CHO-only (+0.04–0.08), which would fit a hidden test richer in CHO-only molecules.
+
+**Decision (user idea):** fit per-molecule weights on the validation set so that, for every
+submitted version, the weighted validation score reproduces its public LB score; use the
+weighting (if it predicts held-out versions) as the judge, and read its coefficients as a
+description of the hidden test ("are there more CHO-only / heavier / more aromatic molecules
+than in validation?"). Method and data: `meta/plan_lb_calibration.md`. From now on every
+submission keeps a parity run of its exact cfg (`artifacts/val_by_version/`). No work on priors.
+
+**What would change it:** leave-one-version-out shows no better LB prediction than the
+unweighted validation score, or the fit needs more than a handful of parameters (fitting LB
+noise).
+
+---
+
 ## 2026-11-19 — More data for the model: unused adducts, simulated natural products
 
 **Evidence:** train already holds every major public library (MSnLib, RIKEN, GNPS, MassBank,
