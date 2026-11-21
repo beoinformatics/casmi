@@ -178,10 +178,16 @@ def main() -> None:
                 continue
             g = w[w.qid == qid].sort_values("cos_vAll", ascending=False)
             dec = g[~g.is_answer].head(a.decoys)
+
             # the spectrum with the most peaks, known energy preferred
+            def lowres(m):  # masses recorded to one decimal (old low-resolution library data)
+                m = np.asarray(m, float)
+                return len(m) >= 3 and (np.abs(m * 10 - np.round(m * 10)) < 1e-6).mean() > 0.9
+
             order = sorted(
                 range(len(spectra)),
                 key=lambda i: (
+                    not lowres(spectra[i][0]),
                     np.isfinite(spectra[i][4]) and spectra[i][4] > 0,
                     len(spectra[i][0]),
                 ),
