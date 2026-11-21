@@ -207,3 +207,98 @@ def observe(
         control=ctl,
         shared=shared,
     )
+
+
+FLOOR = 0.001  # cluster intensities are read down to the library's own floor
+
+
+def piece_formula(mol: Chem.Mol, atoms) -> str:
+    """Hill formula of a piece with its atoms' own H counts (neutral, as enumerated)."""
+    cnt: dict[str, int] = {}
+    for i in atoms:
+        a = mol.GetAtomWithIdx(int(i))
+        cnt[a.GetSymbol()] = cnt.get(a.GetSymbol(), 0) + 1
+        cnt["H"] = cnt.get("H", 0) + a.GetTotalNumHs()
+    order = (["C", "H"] if "C" in cnt else []) + sorted(e for e in cnt if e not in ("C", "H"))
+    if "C" not in cnt and "H" in cnt:
+        order = sorted(cnt)
+    return "".join(f"{e}{cnt[e] if cnt[e] > 1 else ''}" for e in order if cnt.get(e))
+
+
+@dataclass
+class Cluster:
+    """One clean peak and the H-shift / isotope neighbourhood of the piece that explains it."""
+
+    lid: int  # local identity id
+    k: int  # H shift of the clean peak
+    v: np.ndarray  # (7,) share of spectrum intensity at the piece's ions k = -3..3
+    iso: np.ndarray  # (2,) intensity at +1, +2 13C spacings of the clean peak / clean peak
+    contam: int  # bit k+3 set: another identity of the molecule also has an ion at k
+    rel: float  # clean peak / base peak
+
+
+def clean_clusters(
+    mass: np.ndarray,
+    lid: np.ndarray,
+    mz: np.ndarray,
+    inten: np.ndarray,
+    sign: float,
+    prec: float,
+) -> list[Cluster]:
+    """Per identity with a clean peak (rules of ``observe``), its strongest clean peak and the
+    intensities at all seven H shifts of that piece; linear intensities in."""
+    mz, inten = np.asarray(mz, float), np.asarray(inten, float)
+    if not len(mz) or inten.max() <= 0:
+        return []
+    ok = (mz >= LOW) & (mz < prec - 0.5) & (inten >= FLOOR * inten.max())
+    o = np.argsort(mz[ok])
+    mz, inten = mz[ok][o], inten[ok][o]
+    if not len(mz):
+        return []
+    share = inten / inten.sum()
+    cw = np.concatenate([[0.0], np.cumsum(share)])
+    tol_of = lambda x: np.maximum(x * PPM * 1e-6, DA)  # noqa: E731
+
+    def at(x: np.ndarray) -> np.ndarray:
+        t = tol_of(x)
+        return cw[np.searchsorted(mz, x + t, side="right")] - cw[np.searchsorted(mz, x - t)]
+
+    base = mass + sign * M_PROTON
+    rows = np.flatnonzero((base >= LOW) & (base < prec - 0.5))
+    if not len(rows):
+        return []
+    ions = (base[rows][:, None] + KS[None, :] * M_H).ravel()
+    order = np.argsort(ions)
+    ions_s = ions[order]
+    strong = inten >= 0.01 * inten.max()  # MIN_REL of observe
+    best: dict[int, tuple[float, int, float]] = {}
+    for j in np.flatnonzero(strong):
+        p, tol = mz[j], max(mz[j] * PPM * 1e-6, DA)
+        lo, hi = _span(mz, p - D13C, tol)
+        if hi > lo and inten[lo:hi].max() > inten[j]:
+            continue  # isotope-suspect
+        lo, hi = _span(ions_s, p, tol)
+        if hi == lo:
+            continue
+        hit = order[lo:hi]
+        ids = lid[rows[hit // 7]]
+        if len(np.unique(ids)) != 1:
+            continue
+        a, k = int(ids[0]), int(KS[hit[0] % 7])
+        if a not in best or share[j] > best[a][0]:
+            best[a] = (share[j], k, float(mass[rows[hit[0] // 7]]))
+    out = []
+    for a, (sh, k, m0) in best.items():
+        pos = m0 + sign * M_PROTON + KS * M_H
+        v = at(pos)
+        main = m0 + sign * M_PROTON + k * M_H
+        iso = at(np.array([main + D13C, main + 2 * D13C])) / max(sh, 1e-12)
+        contam = 0
+        for b, x in enumerate(pos):
+            lo, hi = _span(ions_s, x, max(x * PPM * 1e-6, DA))
+            if hi > lo and (lid[rows[order[lo:hi] // 7]] != a).any():
+                contam |= 1 << b
+        out.append(
+            Cluster(a, k, v, iso, contam, float(inten[np.argmin(np.abs(mz - main))] / inten.max()))
+        )
+    return out

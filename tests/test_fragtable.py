@@ -95,3 +95,21 @@ def test_context_keys_loss_and_site():
     two = [s for s, d in zip(site, t.depth, strict=True) if d == 2]
     assert max(len(s) for s in two) >= 2  # two-cut pieces have a site per cut atom
     assert all("1" in x for s in site for x in s)
+
+
+def test_clean_cluster_reads_all_shifts_of_the_piece():
+    from casmi.fragtable import clean_clusters, piece_formula
+
+    t, names, lid = _setup()
+    ions = t.mass + M_PROTON
+    for f in np.flatnonzero((ions > 80) & (ions < PREC - 5)):
+        if len(_contenders(t, lid, ions[f])) == 1 and len(_contenders(t, lid, ions[f] - M_H)) <= 1:
+            break
+    mz = [ions[f] - M_H, ions[f], ions[f] + 5 * M_H]
+    cl = clean_clusters(t.mass, lid, mz, [0.5, 1.0, 0.25], 1.0, PREC)
+    c = next(c for c in cl if c.lid == lid[f])
+    assert c.k == 0
+    assert np.isclose(c.v[3], 1.0 / 1.75) and np.isclose(c.v[2], 0.5 / 1.75)
+    assert c.v[[0, 1, 4, 5, 6]].sum() == 0 and c.rel == 1.0
+    assert piece_formula(t.mol, t.fr.atoms[t.keep[f]]).startswith("C")
+    assert piece_formula(t.mol, [0]) == "CH3"  # methoxy carbon
