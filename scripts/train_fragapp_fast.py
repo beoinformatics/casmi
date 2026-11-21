@@ -110,6 +110,7 @@ def main() -> None:
     ap.add_argument("--mols", type=int, default=0, help="molecules per step (0: 64 / 16)")
     ap.add_argument("--rows", type=int, default=0, help="rows per molecule (0: 256 / 128)")
     ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--share", type=float, default=1.0, help="use this share of the molecules")
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--out", default="artifacts/models/fragapp_groups/model.pt")
     a = ap.parse_args()
@@ -143,10 +144,12 @@ def main() -> None:
     bounds = np.searchsorted(mol[order], np.arange(len(iks) + 1))
     rows_of = [order[bounds[i] : bounds[i + 1]] for i in range(len(iks))]
     test = np.array([held_out(str(ik)) for ik in iks])
-    tr_m, te_m = np.flatnonzero(~test), np.flatnonzero(test)
+    use = np.random.default_rng(1).random(len(iks)) < a.share  # same subsample for both splits
+    tr_m, te_m = np.flatnonzero(~test & use), np.flatnonzero(test & use)
     Y, W, CTX = rz["y"], rz["weight"], torch.from_numpy(rz["ctx"])
     print(
-        f"{len(mol)} rows, {len(iks)} molecules ({test.sum()} held out); loaded in "
+        f"{len(mol)} rows, {len(iks)} molecules; using {len(tr_m)} train / {len(te_m)} held out; "
+        f"loaded in "
         f"{time.time() - t0:.0f} s; readout {a.readout}, {M} molecules x {R} rows per step",
         flush=True,
     )
