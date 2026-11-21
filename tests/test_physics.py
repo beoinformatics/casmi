@@ -143,3 +143,41 @@ def test_frag_select_keeps_most_probable_and_matches_harness():
     )
     assert len(ps.table(SMI).mass) == 50
     assert ps.score(SMI, [(mz, it, prec, 1.0, ce)]) == pytest.approx(ref, rel=1e-9)
+
+
+def _profile_ckpt(path, bias):
+    """A profile network whose output ignores its input: softmax(bias)."""
+    import torch
+
+    from casmi.models.peakprofile import Net
+
+    net = Net()
+    with torch.no_grad():
+        for p in net.parameters():
+            p.zero_()
+        net.f[-1].bias.copy_(torch.tensor(bias, dtype=torch.float32))
+    torch.save({"state": net.state_dict(), "nbits": 512, "hidden": 256}, path)
+    return str(path)
+
+
+def test_learned_shift_profile_is_optional_and_local(tmp_path):
+    from casmi.physics import KS, PhysicsScorer
+
+    _, mz, it = _spectrum()
+    spec = [(mz, it, 357.12, 1.0, 40.0)]
+    var = str(ART / "variants.json") if (ART / "variants.json").exists() else ""
+    base = PhysicsScorer(str(ART / "bond_barriers"), variants=var)
+    ck = _profile_ckpt(tmp_path / "p.pt", [0, 0, 0, 5, 0, 0, 0])  # all weight on k = 0
+    off = PhysicsScorer(str(ART / "bond_barriers"), variants=var, profile=ck, profile_mix=0.0)
+    on = PhysicsScorer(str(ART / "bond_barriers"), variants=var, profile=ck)
+    s0 = base.score(SMI, spec)
+    assert off.score(SMI, spec) == pytest.approx(s0, abs=1e-12)  # mix 0 = today's scorer
+    assert on.score(SMI, spec) != pytest.approx(s0, abs=1e-6)
+    # only fragments with an ion near an observed peak get the learned shares
+    t = on.table(SMI)
+    hp = on.shift_shares(t, SMI, None, 1.0, 357.12, mz, 15.0)
+    hp0 = base.shift_shares(t, SMI, None, 1.0, 357.12, mz, 15.0)
+    changed = ~np.isclose(hp, hp0).all(1)
+    assert changed.any() and not changed.all()
+    assert np.allclose(hp[changed].argmax(1), list(KS).index(0))
+    assert np.allclose(hp.sum(1), 1.0)

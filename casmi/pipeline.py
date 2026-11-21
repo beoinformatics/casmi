@@ -193,6 +193,17 @@ def validate_test(test: pd.DataFrame) -> dict:
     }
 
 
+def _profile_kw(art: Path, phys: dict) -> dict:
+    """Optional learned H-shift profiles in the physics scorer (cfg "physics_profile": artifacts
+    path of a casmi.models.peakprofile checkpoint; "physics_profile_mix": its share, default 1)."""
+    if not phys.get("physics_profile"):
+        return {}
+    return {
+        "profile": str(art / phys["physics_profile"]),
+        "profile_mix": float(phys.get("physics_profile_mix", 1.0)),
+    }
+
+
 def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig.
     ``db_dir``: the artifacts subdirectory holding candidates.parquet and its fingerprints."""
@@ -236,7 +247,16 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     # artifacts/, optional proton_model for charge retention, competing-channel survival gamma
     phys = {
         k: cfg.pop(k)
-        for k in ("barriers", "bond_table", "gamma", "prescreen", "rescore", "variants")
+        for k in (
+            "barriers",
+            "bond_table",
+            "gamma",
+            "prescreen",
+            "rescore",
+            "variants",
+            "physics_profile",
+            "physics_profile_mix",
+        )
         if k in cfg
     }
     bcfg = BaselineConfig(**cfg)
@@ -253,6 +273,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             proton=str(art / proton_model) if proton_model else "",
             gamma=phys.get("gamma"),
             variants=str(art / phys["variants"]) if phys.get("variants") else "",
+            **_profile_kw(art, phys),
         )
         pc = PhysicsConfig(
             prescreen=phys.get("prescreen", PhysicsConfig.prescreen),
@@ -327,6 +348,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             str(art / phys.get("barriers", "cleave/bond_barriers")),
             str(art / phys["bond_table"]) if phys.get("bond_table") else "",
             variants=str(art / phys["variants"]) if phys.get("variants") else "",
+            **_profile_kw(art, phys),
         )
         print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
     if kind == "learned":

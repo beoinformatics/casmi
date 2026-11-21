@@ -147,12 +147,31 @@ def frag_table(
     )
 
 
-def sticks(t: FragTable, sign: float, w: np.ndarray):
-    """Ion sticks (m/z, weight): each fragment's weight split over H shifts x isotopes."""
-    hp = H_PRIOR / H_PRIOR.sum()
+def flat_mol(mol: Chem.Mol) -> Chem.Mol:
+    """Stereo-free copy for piece_string (RDKit cannot canonicalise a fragment that cuts through
+    a stereo double bond; the stereo-free strings are identical otherwise)."""
+    m = Chem.Mol(mol)
+    Chem.RemoveStereochemistry(m)
+    return m
+
+
+def piece_string(mol: Chem.Mol, atoms) -> str:
+    """Identity of a fragment: canonical SMILES of its heavy atoms with their parent H counts
+    (cut atoms show as under-bonded), no stereo; ``mol`` from flat_mol. Shared with
+    casmi.fragtable."""
+    return Chem.MolFragmentToSmiles(
+        mol, atomsToUse=sorted(atoms), canonical=True, allHsExplicit=True, isomericSmiles=False
+    )
+
+
+def sticks(t: FragTable, sign: float, w: np.ndarray, hp: np.ndarray | None = None):
+    """Ion sticks (m/z, weight): each fragment's weight split over H shifts x isotopes;
+    ``hp``: (K, 7) per-fragment shift shares (default: the fixed prior for all)."""
+    if hp is None:
+        hp = np.broadcast_to(H_PRIOR / H_PRIOR.sum(), (len(t.mass), len(KS)))
     dm = np.array([0.0, D13C, 2 * D13C])
     mz = t.mass[:, None, None] + sign * M_PROTON + KS[None, :, None] * M_H + dm[None, None, :]
-    wt = w[:, None, None] * hp[None, :, None] * t.env[:, None, :]
+    wt = w[:, None, None] * hp[:, :, None] * t.env[:, None, :]
     ok = wt > 0
     return mz[ok], wt[ok]
 
@@ -199,13 +218,21 @@ class Variants:
             self._hp[full] = (c + H_PSEUDO * base) / (c.sum() + H_PSEUDO)
         return self._hp[full]
 
-    def sticks(self, t: FragTable, sign: float, w: np.ndarray, prec: float):
-        """Ion sticks with counted H shifts, cation-retaining ions ([M+Na]+ / [M+K]+ spectra)
-        and rearrangement losses of every ion and of the precursor."""
+    def counted_hp(self, t: FragTable, pos: bool) -> np.ndarray:
+        """(K, 7) counted H-shift shares per fragment (by its first cut key)."""
+        return np.stack([self.h_prior(k, pos) for k in t.hkeys])
+
+    def sticks(
+        self, t: FragTable, sign: float, w: np.ndarray, prec: float, hp: np.ndarray | None = None
+    ):
+        """Ion sticks with counted H shifts (or ``hp``, (K, 7) per-fragment shares),
+        cation-retaining ions ([M+Na]+ / [M+K]+ spectra) and rearrangement losses of every ion
+        and of the precursor."""
         from rdkit.Chem import Descriptors
 
         pos = sign > 0
-        hp = np.stack([self.h_prior(k, pos) for k in t.hkeys])
+        if hp is None:
+            hp = self.counted_hp(t, pos)
         dm = np.array([0.0, D13C, 2 * D13C])
         main = w.astype(float).copy()
         out_mz, out_w = [], []
@@ -262,6 +289,8 @@ class PhysicsScorer:
         variants: str = "",
         cache_size: int = 48,  # fragment tables are several MB each (K x n_bonds matrices)
         frag_select: bool = False,  # cap by physics weight, not enumeration order (frag_table)
+        profile: str = "",  # casmi.models.peakprofile checkpoint: learned H-shift shares
+        profile_mix: float = 1.0,  # share of the learned profile vs the counted / fixed one
     ):
         self.bar = BarrierTable(barriers)
         self.bt = BondTable(bond_table) if bond_table else None
@@ -276,6 +305,13 @@ class PhysicsScorer:
         self._tabs: OrderedDict = OrderedDict()
         self._charge: OrderedDict = OrderedDict()
         self.cache_size = cache_size
+        self.profile = None
+        self.profile_mix = profile_mix
+        if profile:
+            from casmi.models.peakprofile import ProfileModel
+
+            self.profile = ProfileModel(profile)
+        self._ident: OrderedDict = OrderedDict()  # (smiles, depth) -> (flat mol, {row: string})
 
     def table(self, smiles: str, depth: int | None = None) -> FragTable | None:
         key = (smiles, depth or self.depth)
@@ -344,6 +380,49 @@ class PhysicsScorer:
             w = w * self.charge(t, smiles, "positive" if sign > 0 else "negative", ce)
         return w
 
+    def shift_shares(self, t: FragTable, smiles: str, depth, sign, prec, mz, x) -> np.ndarray:
+        """(K, 7) H-shift shares per fragment. Without a profile model: the counted table (or the
+        fixed prior). With one: the learned profile for fragments that have an ion within
+        tolerance of an observed peak, mixed with the default by ``profile_mix``; the others keep
+        the default (their ions are not observed, so their split moves no matched intensity)."""
+        pos = sign > 0
+        if self.variants is not None:
+            hp = self.variants.counted_hp(t, pos)
+        else:
+            hp = np.broadcast_to(H_PRIOR / H_PRIOR.sum(), (len(t.mass), len(KS))).copy()
+        if self.profile is None or not len(t.mass):
+            return hp
+        from casmi.models.peakprofile import energy_group
+
+        obs = np.sort(mz[(mz >= LOW) & (mz < prec - 0.5)])
+        if not len(obs):
+            return hp
+        ions = (t.mass + sign * M_PROTON)[:, None] + KS[None, :] * M_H
+        tol = np.maximum(ions * PPM * 1e-6, DA)
+        near = (
+            np.searchsorted(obs, ions - tol) < np.searchsorted(obs, ions + tol, side="right")
+        ).any(1)
+        rows = np.flatnonzero(near)
+        if not len(rows):
+            return hp
+        key = (smiles, depth or self.depth)
+        if key not in self._ident:
+            self._ident[key] = (flat_mol(t.mol), {})
+        self._ident.move_to_end(key)
+        while len(self._ident) > 4 * self.cache_size:
+            self._ident.popitem(last=False)
+        flat, names = self._ident[key]
+        for r in rows:
+            if r not in names:
+                names[r] = piece_string(flat, t.fr.atoms[t.keep[r]])
+        heavy = [len(t.fr.atoms[t.keep[r]]) for r in rows]
+        learned = self.profile.profiles(
+            [names[r] for r in rows], t.depth[rows], heavy, pos, energy_group(x)
+        )
+        a = self.profile_mix
+        hp[rows] = (1 - a) * hp[rows] + a * learned
+        return hp
+
     def score(self, smiles: str, spectra, depth: int | None = None) -> float:
         """Mean cosine over the spectra; NaN if the molecule cannot be fragmented."""
         t = self.table(smiles, depth)
@@ -356,9 +435,14 @@ class PhysicsScorer:
                 continue
             x = energy_per_dof(ce, prec, t.n_all)
             w = self.weights(t, smiles, x, sign, ce)
+            hp = (
+                self.shift_shares(t, smiles, depth, sign, prec, mz, x)
+                if self.profile is not None
+                else None
+            )
             if self.variants is not None:
-                smz, swt = self.variants.sticks(t, sign, w, prec)
+                smz, swt = self.variants.sticks(t, sign, w, prec, hp)
             else:
-                smz, swt = sticks(t, sign, w)
+                smz, swt = sticks(t, sign, w, hp)
             out.append(cosine(mz, it, smz, swt, prec))
         return float(np.mean(out)) if out else np.nan

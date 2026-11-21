@@ -38,7 +38,7 @@ import numpy as np
 from rdkit import Chem
 
 from casmi.formula import M_H, M_PROTON
-from casmi.physics import D13C, DA, KS, LOW, PPM, FragTable
+from casmi.physics import D13C, DA, KS, LOW, PPM, FragTable, flat_mol, piece_string
 
 SITE_RADIUS = 2
 LOSS_MAX = 15  # heavy atoms: a larger complement means a small piece, whose identity recurs
@@ -47,17 +47,9 @@ MIN_REL = 0.01  # peaks below this share of the base peak are ignored
 
 
 def identities(t: FragTable) -> list[str]:
-    """Identity string of every fragment row of the table."""
-    return [
-        Chem.MolFragmentToSmiles(
-            t.mol,
-            atomsToUse=sorted(t.fr.atoms[k]),
-            canonical=True,
-            allHsExplicit=True,
-            isomericSmiles=False,
-        )
-        for k in t.keep
-    ]
+    """Identity string of every fragment row of the table (casmi.physics.piece_string)."""
+    m = flat_mol(t.mol)
+    return [piece_string(m, t.fr.atoms[k]) for k in t.keep]
 
 
 def context_keys(t: FragTable) -> tuple[list[str], list[list[str]], list[int]]:

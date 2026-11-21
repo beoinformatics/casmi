@@ -25,54 +25,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from rdkit import Chem, RDLogger
-from rdkit.Chem import rdFingerprintGenerator
-from torch import nn
+from rdkit import RDLogger
 
 sys.path.insert(0, str(Path(__file__).parent))
 from peak_isomer_bench import KN, egroup, is_test, rank_of  # noqa: E402
 
 RDLogger.DisableLog("rdApp.*")
-NBITS = 512
-
-
-def piece_fps(idents: list[str]) -> np.ndarray:
-    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=NBITS)
-    out = np.zeros((len(idents), NBITS), np.float32)
-    for i, s in enumerate(idents):
-        m = Chem.MolFromSmiles(s, sanitize=False)
-        if m is None:
-            continue
-        m.UpdatePropertyCache(strict=False)
-        Chem.FastFindRings(m)
-        out[i] = gen.GetCountFingerprintAsNumPy(m)
-    return np.log1p(out)
-
-
-def context(depth, pol, eg, heavy) -> np.ndarray:
-    c = np.zeros((len(depth), 7), np.float32)
-    c[:, 0] = depth == 1
-    c[:, 1] = depth >= 2
-    c[:, 2] = pol == "+"
-    c[np.arange(len(eg)), 3 + eg] = 1
-    c[:, 6] = np.asarray(heavy) / 30.0
-    return c
-
-
-class Net(nn.Module):
-    def __init__(self, d_in: int, h: int = 256):
-        super().__init__()
-        self.f = nn.Sequential(
-            nn.Linear(d_in, h),
-            nn.GELU(),
-            nn.Dropout(0.1),
-            nn.Linear(h, h),
-            nn.GELU(),
-            nn.Linear(h, 7),
-        )
-
-    def forward(self, x):
-        return self.f(x)
+from casmi.models.peakprofile import NBITS, Net, context, piece_fps  # noqa: E402
 
 
 def rng_perm(x: np.ndarray) -> np.ndarray:
@@ -129,7 +88,7 @@ def main() -> None:
         print(f"  epoch {ep + 1}: train CE {tot / len(tr):.4f}", flush=True)
     net.eval()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state": net.state_dict(), "nbits": NBITS}, a.out)
+    torch.save({"state": net.state_dict(), "nbits": NBITS, "hidden": 256}, a.out)
     te = np.flatnonzero(d.test.to_numpy())
     with torch.no_grad():
         Xte = inputs(inv[te], d.pol.to_numpy()[te], d.eg.to_numpy()[te])
@@ -155,8 +114,12 @@ def main() -> None:
             lp = torch.log_softmax(net(x), -1).numpy()
         ll = (lp * q[j]).sum(1)
         c = np.array([cnt.get((d.g.iat[j], s), 0) for s in ids], float)
-        prior = np.log((c + 0.5) / (c + 0.5).sum())
-        return ll, prior
+        return ll, c
+
+    def prior_term(c: np.ndarray, lam: float, beta: float) -> np.ndarray:
+        """Gated prior (user, 2026-11-21: "seen in training" is known at inference): a piece seen
+        in training gets lam log(count); an unseen one a fitted constant beta instead."""
+        return np.where(c > 0, lam * np.log(np.maximum(c, 1.0)), beta)
 
     # weights of the profile term and the prior, fitted on held-out training structures (cal)
     cal = np.flatnonzero(d.cal.to_numpy())
@@ -171,19 +134,28 @@ def main() -> None:
         p = np.exp(s_ - s_.max())
         return (1 - eps) * p / p.sum() + eps / len(p)
 
-    best, best_lp = (1.0, 1.0, 0.0), -np.inf
-    for t in (0.3, 0.5, 0.7, 1.0, 1.4, 2.0, 3.0, 5.0):
-        for lam in (0.0, 0.1, 0.25, 0.5, 1.0):
-            for eps in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5):
-                lp = sum(np.log(post(lam * pr + t * ll, eps)[true]) for ll, pr, true in cache)
-                if lp > best_lp:
-                    best, best_lp = (t, lam, eps), lp
-    best_t, lam, eps = best
-    lp0 = sum(np.log(post(lam * pr + best_t * ll, 0.0)[true]) for ll, pr, true in cache)
+    def fit_lp(t, lam, beta, eps):
+        return sum(
+            np.log(post(prior_term(c, lam, beta) + t * ll, eps)[true]) for ll, c, true in cache
+        )
+
+    grid = [
+        (t, lam, beta, eps)
+        for t in (0.5, 0.7, 1.0, 1.4, 2.0, 3.0)
+        for lam in (0.0, 0.1, 0.25, 0.5, 1.0)
+        for beta in (-3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0)
+        for eps in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
+        if not (lam == 0.0 and beta != 0.0)
+    ]
+    lps = [fit_lp(*g) for g in grid]
+    best_t, lam, beta, eps = grid[int(np.argmax(lps))]
+    lp0 = fit_lp(best_t, lam, beta, 0.0)
+    nog = max(lp for g, lp in zip(grid, lps, strict=True) if g[1] == 0.0)
     print(
-        f"profile temperature {best_t}, prior weight {lam}, pseudocount share {eps} "
-        f"(fitted on {len(fit)} held-out examples; mean log P(truth) {best_lp / len(cache):.3f}, "
-        f"without pseudocounts {lp0 / len(cache):.3f})"
+        f"profile temperature {best_t}, prior weight {lam}, unseen offset {beta}, pseudocount "
+        f"share {eps} (fitted on {len(fit)} held-out examples; mean log P(truth) "
+        f"{max(lps) / len(cache):.3f}; without pseudocounts {lp0 / len(cache):.3f}; "
+        f"without prior {nog / len(cache):.3f})"
     )
     rng = np.random.default_rng(0)
     rows = []
@@ -192,9 +164,10 @@ def main() -> None:
         for setting, pool in (("closed", closed.get(g, [])), ("open", list(allid[g]))):
             if len(pool) < 2 or ident not in pool:
                 continue
-            ll, prior = scores(j, pool)
+            ll, c = scores(j, pool)
+            prior = np.log(c + 0.5)
             t = pool.index(ident)
-            s = lam * prior + best_t * ll
+            s = prior_term(c, lam, beta) + best_t * ll
             p0 = post(s, 0.0)
             p = post(s, eps)
             rows.append(
@@ -206,8 +179,10 @@ def main() -> None:
                     "chance": np.mean(1.0 / np.arange(1, len(pool) + 1)),
                     "prior": 1 / rank_of(prior, t),
                     "model": 1 / rank_of(ll, t),
-                    "prior+model": 1 / rank_of(s, t),
-                    "top1": float(np.argmax(s) == t),
+                    "prior+model": 1
+                    / rank_of(0.1 * prior + best_t * ll, t),  # previous run: ungated, 0.1
+                    "gated": 1 / rank_of(s, t),
+                    "top1": float(np.argmax(s) == t),  # gated
                     "p_top": float(p.max()),
                     "p_true": float(p[t]),
                     "p_top0": float(p0.max()),
@@ -215,7 +190,7 @@ def main() -> None:
                 }
             )
     r = pd.DataFrame(rows)
-    cols = ["chance", "prior", "model", "prior+model", "top1"]
+    cols = ["chance", "prior", "model", "prior+model", "gated", "top1"]
     print("\nMRR by setting (open: unseen = identity has no training example)")
     print(
         r.groupby("setting")[cols]
@@ -229,7 +204,7 @@ def main() -> None:
     print("\nopen set, by depth")
     print(o.groupby("depth")[cols].mean().round(3).assign(n=o.groupby("depth").size()))
     idx = rng.integers(0, len(o), (2000, len(o)))
-    for x, y in (("model", "chance"), ("prior+model", "prior")):
+    for x, y in (("model", "chance"), ("prior+model", "prior"), ("gated", "model")):
         dd = (o[x] - o[y]).to_numpy()
         lo, hi = np.percentile(dd[idx].mean(1), [2.5, 97.5])
         print(f"open: {x} - {y}: {dd.mean():+.3f} ({lo:+.3f} .. {hi:+.3f})")

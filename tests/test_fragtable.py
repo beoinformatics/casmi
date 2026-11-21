@@ -113,3 +113,10 @@ def test_clean_cluster_reads_all_shifts_of_the_piece():
     assert c.v[[0, 1, 4, 5, 6]].sum() == 0 and c.rel == 1.0
     assert piece_formula(t.mol, t.fr.atoms[t.keep[f]]).startswith("C")
     assert piece_formula(t.mol, [0]) == "CH3"  # methoxy carbon
+
+
+def test_identity_survives_cut_through_stereo_double_bond():
+    t = frag_table("C/C=C/c1ccccc1OC")  # trans-propenyl: cuts next to the stereo double bond
+    ident = identities(t)
+    assert len(ident) == len(t.keep) and all(ident)
+    assert not any("/" in s or "\\\\" in s for s in ident)
