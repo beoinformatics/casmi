@@ -187,3 +187,35 @@ def test_d2_starts_as_physics_and_learns_corrections():
         model.g_head[1].bias.fill_(-40.0)
     model.cross_score(*args, peak_ce=ce)
     assert (model.last_cos <= 1 + 1e-5).all() and (model.last_cos >= 0).all()
+
+
+def test_d2_cosine_bounded_with_duplicate_peaks():
+    """Worst case: every fragment ion matched by two peaks, heights = sqrt(prediction)."""
+    torch.manual_seed(0)
+    model = PeakAtomModel(MCFG, PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, d2=True))
+    mb = _d2_batch(["CCOC(=O)c1ccccc1"])
+    ok = mb["fmask"][0] & (mb["depth"][0] > 0)
+    ions = sorted(
+        {round(float(m) + M_PROTON, 5) for m, o in zip(mb["mass"][0], ok, strict=True) if o}
+    )
+    ions = [x for x in ions if x >= 50]
+    hs = [-1, 0, 1]  # H shifts around each ion
+    mz = torch.tensor([[x + k * M_H + d for x in ions for k in hs for d in (0.0, 1e-4)]])
+    p = mz.shape[1]
+
+    def cos(w):
+        model.cross_score(
+            torch.randn(1, p, MCFG.d_model),
+            torch.ones(1, p, dtype=torch.bool),
+            torch.randn(1, MCFG.d_model),
+            mz,
+            torch.zeros(1, p),
+            w,
+            mb,
+            peak_ce=torch.full((1, p), 0.3),
+        )
+        return model.last_cos
+
+    cos(torch.ones(1, p))
+    best = cos(model.last_pred.detach().clamp(min=0).sqrt())
+    assert (best <= 1 + 1e-5).all() and best > 0.5

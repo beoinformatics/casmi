@@ -484,7 +484,11 @@ class PeakAtomModel(nn.Module):
         fm = fm & (mass + M_PROTON >= 50.0) & (mass < m0[:, None])
         g = self.g_head(f).squeeze(-1).float()
         w = torch.exp(logw + g) * fm.float()  # (M, F)
-        pred = torch.einsum("mpfk,mf,k->mp", phi.float(), w, self.d2_h)
+        # a fragment ion's unit is shared by the peaks it matches (two peaks within tolerance of
+        # one ion would each take it in full: cos 1.046 > 1 in the third pod run, 2026-11-21)
+        phi = phi.float()
+        phi = phi / phi.sum(1, keepdim=True).clamp(min=1.0)
+        pred = torch.einsum("mpfk,mf,k->mp", phi, w, self.d2_h)
         pv = (pmask & (peak_mz >= 50.0) & (peak_mz < m0[:, None])).float()
         obs = peak_w.float() * pv
         # the sqrt floor enters the predicted norm too (sum_p (pred_p + eps) <= sum_f w_f + eps P),
@@ -493,7 +497,7 @@ class PeakAtomModel(nn.Module):
         cos = (obs * (pred + eps).sqrt()).sum(-1) / (
             obs.norm(dim=-1) * (w.sum(-1) + eps * pv.sum(-1)).clamp(min=1e-12).sqrt() + 1e-9
         )
-        self.last_cos = cos
+        self.last_cos, self.last_pred = cos, pred
         return self.d2_log_scale.exp() * cos
 
     def cross_score(
