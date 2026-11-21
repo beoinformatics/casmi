@@ -11,6 +11,12 @@ P(peak) = 1 - prod (1 - p_f h_fk) over the candidate's ions in it.
 Buckets where neither the spectrum nor the candidate has anything contribute ~0 for all.
 Variants bucket_eps{e}; base = today's cosine. Queries with candidates > --max-heavy skipped.
 
+share_nu{v} (user, 2026-11-21: the bucket sum is an intensity proxy): the candidate's predicted
+intensity share of an observed peak, pi_j = (1 - v) Lambda_j / Lambda + v / N, Lambda_j the summed
+p_f h_fk of its ions within tolerance, Lambda the sum over all its in-range ions, N the number of
+observed peaks; score = sum_j o_j log pi_j, o_j the observed intensity shares (cross-entropy of
+observed vs predicted spectrum). --known-ce: only spectra with a known collision energy.
+
   python scripts/bucketlik_gate.py --workers 3
 """
 
@@ -32,6 +38,7 @@ from casmi.formula import M_H, M_PROTON
 from casmi.physics import D13C, DA, KS, LOW, PPM, cosine
 
 EPS = (0.01, 0.05)
+NUS = (0.01, 0.05)
 
 
 def init(phys: str, queries: str, model: str) -> None:
@@ -77,12 +84,25 @@ def bucket_ll(t, p, hp, mz, it, prec, sign, eps_list):
         absent = float(b_lq[~has].sum())  # sum of log(1 - P(peak)) over absent buckets
     else:
         absent = 0.0
-    return {e: float(np.log(np.maximum(p_obs, e)).sum()) + absent for e in eps_list}
+    out = {f"bucket_eps{e}": float(np.log(np.maximum(p_obs, e)).sum()) + absent for e in eps_list}
+    # intensity shares: expected intensity of a bucket ~ summed show probabilities of its ions
+    qs = np.concatenate([[0.0], np.cumsum(q[o])])
+    lam_obs = qs[hi] - qs[lo]
+    lam_tot = max(float(q.sum()), 1e-12)
+    o_sh = inten[~iso] / max(inten[~iso].sum(), 1e-12)
+    for nu in NUS:
+        pi = (1 - nu) * lam_obs / lam_tot + nu / max(len(obs), 1)
+        out[f"share_nu{nu}"] = float((o_sh * np.log(pi)).sum())
+    return out
 
 
 def one_query(job) -> list[dict]:
-    qid, max_heavy = job
+    qid, max_heavy, known_ce = job
     spectra, cands = fg._Q[qid]
+    if known_ce:
+        spectra = [s for s in spectra if np.isfinite(s[4]) and s[4] > 0]
+        if not spectra:
+            return [{"qid": qid, "ik14": ik, "skipped": True} for ik, _ in cands]
     mols = [Chem.MolFromSmiles(s) for _, s in cands]
     if any(m is not None and m.GetNumAtoms() > max_heavy for m in mols):
         return [{"qid": qid, "ik14": ik, "skipped": True} for ik, _ in cands]
@@ -107,8 +127,8 @@ def one_query(job) -> list[dict]:
             )
             p = fg.appearance(feats, frac, t.depth, sign > 0, x)
             hp = fg._SC.variants.counted_hp(t, sign > 0)
-            for e, v in bucket_ll(t, p, hp, mz, it, prec, sign, EPS).items():
-                acc.setdefault(f"bucket_eps{e}", []).append(v)
+            for k, v in bucket_ll(t, p, hp, mz, it, prec, sign, EPS).items():
+                acc.setdefault(k, []).append(v)
         out.append(row | {k: float(np.mean(v)) for k, v in acc.items()})
     return out
 
@@ -119,6 +139,7 @@ def main() -> None:
     ap.add_argument("--phys", default="artifacts/models/physics_v1")
     ap.add_argument("--model", default="artifacts/models/fragapp_groups/model.pt")
     ap.add_argument("--max-heavy", type=int, default=60)
+    ap.add_argument("--known-ce", action="store_true")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", default="artifacts/cmp/bucketlik_gate.parquet")
@@ -131,7 +152,7 @@ def main() -> None:
     todo = [q for q in todo if q not in done][: a.limit or None]
     t0 = time.time()
     with Pool(a.workers, initializer=init, initargs=(a.phys, a.queries, a.model)) as pool:
-        jobs = [(q, a.max_heavy) for q in todo]
+        jobs = [(q, a.max_heavy, a.known_ce) for q in todo]
         for n, res in enumerate(pool.imap_unordered(one_query, jobs), 1):
             rows += res
             if n % 25 == 0:
