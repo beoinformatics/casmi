@@ -3,6 +3,20 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-21 — Train energy-dependent models on single-energy spectra only
+
+**Evidence:** 19.5 % of training spectra (495k) and ~25 % of the (local stand-in) test spectra are
+stepped-energy merges (collision_energy_ev = [20, 40, 60] etc.), read so far as one energy (40).
+A stepped spectrum is the sum of spectra at each step, so its energy is ambiguous.
+
+**Decision (user):** train energy-dependent models (breakdown curves) on single-energy spectra
+only (`artifacts/ce_steps.parquet`, steps <= 1), like training the appearance model on clean
+peaks. Stepped spectra are handled at inference by averaging the trained model's prediction over
+the steps.
+
+**What would change it:** too little single-energy data for some chemistry, or evidence that
+stepped spectra behave unlike the average of their steps.
+
 ## 2026-11-21 — Exclude low-precision spectra (for now)
 
 **Evidence:** a gallery failure (N-acetylmuramic acid, nplib_holdout) had cosine 0.002 because its
