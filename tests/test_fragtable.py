@@ -1,0 +1,80 @@
+import numpy as np
+
+from casmi.formula import M_H, M_PROTON
+from casmi.fragtable import identities, key_hash, observe
+from casmi.physics import D13C, KS, frag_table
+
+SMILES = "COc1ccc(CC(=O)OC2CCCCC2N)cc1"
+PREC = 264.16
+
+
+def _setup():
+    t = frag_table(SMILES)
+    ident = identities(t)
+    names, lid = np.unique(ident, return_inverse=True)
+    return t, names, lid
+
+
+def _contenders(t, lid, p, tol=0.003):
+    ions = t.mass[:, None] + M_PROTON + KS[None, :] * M_H
+    return {int(i) for i in lid[(np.abs(ions - p) <= tol).any(1)]}
+
+
+def test_identity_marks_cut_atoms_and_hash_is_stable():
+    t, names, _ = _setup()
+    assert "[CH3][O]" in names  # methoxy piece: the oxygen lost its ring neighbour
+    assert "[CH3]" in names
+    assert key_hash("+", 1, "[CH3][O]") == key_hash("+", 1, "[CH3][O]")
+    assert key_hash("+", 1, "[CH3][O]") != key_hash("+", 2, "[CH3][O]")
+    assert key_hash("-", 1, "[CH3][O]") < 2**63
+
+
+def test_clean_peak_counts_one_identity_others_unobserved():
+    t, names, lid = _setup()
+    ions = t.mass + M_PROTON  # k = 0
+    for f in np.flatnonzero((ions > 60) & (ions < PREC - 1)):
+        if len(_contenders(t, lid, ions[f])) == 1:
+            break
+    ob = observe(t.mass, lid, np.ones(len(t.mass)), [ions[f]], [1.0], 1.0, PREC)
+    row = int(np.flatnonzero(ob.ids == lid[f])[0])
+    assert ob.status[row] == 1 and ob.k_clean[row, 3] == 1 and ob.int_clean[row] == 1.0
+    assert (np.delete(ob.status, row) == 0).all()
+    assert not ob.shared and ob.k_shared.sum() == 0
+    assert np.isclose(ob.w_share.sum(), 1.0)
+
+
+def test_shared_peak_credits_nobody_and_is_recorded():
+    t, names, lid = _setup()
+    ions = t.mass + M_PROTON
+    pick = None
+    for f in np.flatnonzero((ions > 60) & (ions < PREC - 1)):
+        c = _contenders(t, lid, ions[f])
+        if len(c) > 1:
+            pick = (ions[f], c)
+            break
+    assert pick is not None
+    p, cont = pick
+    ob = observe(t.mass, lid, np.ones(len(t.mass)), [p], [1.0], 1.0, PREC)
+    assert ob.k_clean.sum() == 0 and ob.int_clean.sum() == 0
+    assert {int(i) for i in ob.ids[ob.status == 2]} == cont
+    assert {s[2] for s in ob.shared} == cont
+    assert (ob.status[~np.isin(ob.ids, list(cont))] == 0).all()
+
+
+def test_isotope_suspect_peak_is_not_a_positive():
+    t, names, lid = _setup()
+    ions = t.mass + M_PROTON
+    f = int(np.flatnonzero((ions > 80) & (ions < PREC - 3))[0])
+    # a weak peak one 13C above a strong one: whatever matches it must not be counted
+    ob = observe(
+        t.mass, lid, np.ones(len(t.mass)), [ions[f], ions[f] + D13C], [1.0, 0.1], 1.0, PREC
+    )
+    only = observe(t.mass, lid, np.ones(len(t.mass)), [ions[f]], [1.0], 1.0, PREC)
+    assert (ob.k_clean == only.k_clean).all() and (ob.k_shared == only.k_shared).all()
+    assert set(ob.status[ob.status != only.status]) <= {3}
+
+
+def test_out_of_range_and_empty():
+    t, names, lid = _setup()
+    assert observe(t.mass, lid, np.ones(len(t.mass)), [], [], 1.0, PREC) is None
+    assert observe(t.mass, lid, np.ones(len(t.mass)), [PREC], [1.0], 1.0, PREC) is None

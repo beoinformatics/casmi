@@ -1696,3 +1696,35 @@ discrimination unchanged. The early CHO gain of losses (225 queries) did not hol
 
   Paired: Dphys + physics vs D + physics np −0.025 (−0.048 .. −0.005), nplib +0.005 (−0.010 .. +0.020); Dphys combined vs D combined np −0.020 (−0.049 .. +0.008), nplib +0.002. Full window np 0.679 / nplib 0.496 vs D 0.687 / 0.481.
 - Verdict: does not hold on np_holdout; not shipped, 023 stays. The physics weight as an input speeds learning but does not change where D ends up; physics helps as the separate rescore. Selection and log-weight input were tested together (one run), so the np loss cannot be assigned to either.
+
+## 2026-11-21 — Phantom ions: residual diagnosis and step 0 upper bounds (flat)
+
+Plan: `meta/plan_phantom_ions.md`. Gate: 398 within-formula queries (125 np_holdout, 273 nplib_holdout).
+
+- **Residual diagnosis** (`scripts/physics_residual.py`; truth + 3 strongest decoys; cosine = √M · √Q · ρ per spectrum; recomputed scores = stored cos_vAll):
+
+| truth | np | nplib |
+|---|---|---|
+| M (observed intensity with a predicted ion) | 0.88 | 0.73 |
+| Q (predicted weight on an observed peak) | 0.11 | 0.044 |
+| ρ (pattern agreement on matched peaks) | 0.72 | 0.73 |
+| weight on unobserved two-cut fragments | 0.40 | 0.54 |
+| weight on single cuts, neither half seen | 0.25 | 0.28 |
+| weight on single cuts, other half seen | 0.06 | 0.035 |
+
+  Log-loss of the truth is mostly phantom ions (np 1.26 / nplib 1.93 vs missing fragments 0.02 / 0.07, wrong weights 0.31 / 0.29). Unmatched observed intensity: third cut 1 %, other sub-formula 4 / 11 %, not a sub-formula 7 / 15 %. Q falls with size (0.13 below 20 heavy atoms, 0.02 above 40). Truth and decoys have the same M, Q, ρ (gaps within ±0.03 log units).
+- **H shifts** (true structures, 13k unambiguous matches): more alike within a spectrum than chance (entropy 1.32 vs 1.46), mostly per molecule (variance between molecules 1.16, within 0.34); two-cut pieces shift further down (positive mode: k = −3 0.35 vs one cut k = −1 0.25). The counted table keys only single cuts.
+- **Step 0** (`scripts/hshift_bound.py`, `scripts/hshift_bound_report.py`; all 22,220 candidates), change vs today's physics, within-formula MRR:
+
+| variant | np phys | np D+phys | np D+Dphys+phys | nplib phys | nplib D+phys | nplib D+Dphys+phys |
+|---|---|---|---|---|---|---|
+| base | 0.459 | 0.573 | 0.563 | 0.595 | 0.668 | 0.672 |
+| H prior from the truth (oracle) | +0.025 | **+0.058** | **+0.043** | +0.015 | +0.008 | +0.010 |
+| pooled depth prior (drops cut type) | −0.010 | +0.020 | +0.020 | −0.011 | **−0.026** | **−0.022** |
+| two-cut weight × 0.3 | +0.008 | −0.006 | +0.004 | +0.005 | +0.001 | −0.001 |
+| two-cut weight × 0.1 | −0.008 | +0.007 | +0.021 | +0.015 | +0.000 | −0.002 |
+| two-cut fragments dropped | −0.024 | +0.001 | +0.007 | +0.012 | −0.009 | −0.014 |
+
+  Bold: 95 % paired interval excludes 0. Base differs from stored cos_vAll in 7 queries (count_model skips spectra without in-range peaks; the shipped scorer counts them as 0).
+- Verdict: flat. Upper bound for any shift prior < +0.01 on nplib combined; per-molecule headroom on np only. Steps 1 (depth-aware table) and 4 (per-query adaptation) dropped. Global rules move truth and decoys together; next: fragment-identity table (steps 2–3).
+- **Side finding — the 024 gate number came from a different combination than 024 ships.** The ensemble gate (0.610 / 0.683) summed z(D) + z(Dphys) + z(physics) without re-standardising the model sum; D and Dphys correlate 0.97, so physics had about half weight. 024's `combine_scores` re-standardises, then adds physics at weight 1: gate-equivalent 0.563 / 0.672 (023: 0.573 / 0.668). Most of the gain is the physics weight: D + 0.5 physics 0.599 / 0.676 (vs 023 np +0.026, −0.003 .. +0.055); D + Dphys + 0.5 physics 0.610 / 0.680 (np +0.036, +0.006 .. +0.071). The weight was read off the holdout gate, not tuned on np_tune.
