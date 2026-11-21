@@ -1,7 +1,7 @@
 # 023 · peak-fragment D + physics rescore (counted ion variants)
 
 - **Date:** 2026-11-20 (datasets and kernel run); submission 2026-11-21
-- **Status:** kernel v30 COMPLETE (2026-11-20 22:16 CET, 400 molecules in 2,745 s = 6.9 s/molecule, 0 errors); submitted 2026-11-21 ~01:00 CET (ref 58641968), scoring
+- **Status:** kernel v30 COMPLETE (2026-11-20 22:16 CET, 400 molecules in 2,745 s = 6.9 s/molecule, 0 errors); submitted 2026-11-21 ~01:00 CET (ref 58641968), scored
 - **Git commit:** `93e6bbf` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-code` (versioned: physics rescore in the learned ranker),
   `casmi26-models` (versioned: physics_v1 + variants.json), `casmi26-artifacts` and
@@ -25,5 +25,5 @@
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** **0.315** (best own; +0.025 vs 021 E 0.290, +0.027 vs 019 D 0.288: within the ~0.05 noise band, first own score above 0.3)
 - **Submission message:** "023 = peak-fragment D + physics rescore (counted ion variants)"

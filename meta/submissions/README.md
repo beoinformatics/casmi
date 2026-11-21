@@ -33,4 +33,4 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 020 | 2026-11-20 | [020-sinkhorn](020-sinkhorn.md) | within-formula np 0.525 / nplib 0.629 | 0.283 | +0.001 vs 018 (noise) | peak-fragment model C: Sinkhorn assignment, fixed cap 2 | scored |
 | 021 | 2026-11-20 | [021-reverse-sinkhorn](021-reverse-sinkhorn.md) | gate pending (OOM; rerun queued) | **0.290** | best own; = 019 within noise | peak-fragment model E: reverse attention + fixed cap | scored |
 | 022 | 2026-11-20 | [022-physics-only](022-physics-only.md) | within-formula np 0.458 / nplib 0.590 (physics alone) | 0.256 | −0.034 vs 021 | physics only: training-free fragment counts × bond barriers, no learned ranker | scored |
-| 023 | 2026-11-21 | [023-d-plus-physics](023-d-plus-physics.md) | within-formula np 0.573 / nplib 0.668 (D + cos_vAll) | – | – | D + physics rescore (top 64, counted ion variants) | scoring |
+| 023 | 2026-11-21 | [023-d-plus-physics](023-d-plus-physics.md) | within-formula np 0.573 / nplib 0.668 (D + cos_vAll) | **0.315** | +0.027 vs 019 (D), +0.025 vs 021; best own | D + physics rescore (top 64, counted ion variants) | scored |
