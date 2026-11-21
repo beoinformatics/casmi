@@ -1,7 +1,7 @@
 # 024 · D + Dphys + physics rescore at half weight
 
 - **Date:** 2026-11-21
-- **Status:** kernel v32 running (v31, physics weight 1.0, ran clean but was not submitted)
+- **Status:** submitted 2026-11-21 11:44 CET (ref 58662784), kernel v32; v31 (physics weight 1.0) ran clean, not submitted
 - **Git commit:** `c07b8c3` (branch `phase-3-baseline`)
 - **Kaggle datasets:** `casmi26-code` (versioned: model2), `casmi26-models` (versioned: + peakatom_Dphys), `casmi26-artifacts` and `casmi26-libext` unchanged
 - **Kaggle notebook:** `bindewald/casmi26-inference` v32 (build/kernel_024b.version); v31 = weight 1.0, unsubmitted
@@ -39,9 +39,10 @@ The 0.5 was read off the holdout gate, not tuned on np_tune (user chose to rerun
 - Fitted weights (5-fold CV, 10 repeats) do not beat equal weights out of fold (np 0.610, nplib 0.674).
 - Smoke (parity set, 8 molecules): 10.3 s/molecule vs 9.7 for the 023 cfg, 0 errors.
 - **Kaggle v31 (weight 1.0):** 400 molecules, 9.9 s/molecule, 0 errors.
+- **Kaggle v32 (weight 0.5, submitted):** 400 molecules, 10.3 s/molecule, 0 errors.
 - **Parity run:** deferred (user, 2026-11-21).
 
 ## Kaggle result
 
-- **Public LB:** –
+- **Public LB:** 0.311 (023: 0.315; within noise, ~0.035 standard error)
 - **Submission message:** "024 = D + Dphys + physics rescore at weight 0.5"
