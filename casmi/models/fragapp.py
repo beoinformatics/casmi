@@ -1,0 +1,142 @@
+"""Parent-aware fragment appearance model (user, 2026-11-21): a graph network over the whole
+molecule; the query fragment enters as a membership slot; the readout is the probability that
+the fragment is seen in a spectrum.
+
+Message passing runs once per molecule (atom and bond features as usual); the slot enters at the
+readout, so one pass serves every fragment of the molecule (the design of casmi/models/
+propensity.py). Readout per fragment: mean and sum of the atom states over the fragment, mean
+over its cut atoms (fragment atoms bonded to an atom outside), mean over the atoms across the cut
+(outside atoms bonded to the fragment: the charge competitor), mean over everything outside, mean
+over the molecule; plus context: depth, polarity, energy per mode (log, unknown flag), fragment /
+molecule size. Output: one logit.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+from rdkit import Chem
+from torch import nn
+
+ELEMS = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I"]
+ATOM_CARD = (len(ELEMS) + 1, 2, 5, 6, 2, 3)  # element, aromatic, H, degree, ring, charge sign
+BOND_CARD = (4, 2, 2)  # type, ring, conjugated
+BOND = {1.0: 0, 2.0: 1, 3.0: 2, 1.5: 3}
+N_CTX = 8
+
+
+def mol_graph(smiles: str):
+    """(atoms (n, 6), edges (e, 2) both directions, bonds (e, 3), adjacency (n, n) bool) or None."""
+    m = Chem.MolFromSmiles(smiles)
+    if m is None or m.GetNumAtoms() == 0:
+        return None
+    atoms = np.array(
+        [
+            (
+                ELEMS.index(a.GetSymbol()) if a.GetSymbol() in ELEMS else len(ELEMS),
+                int(a.GetIsAromatic()),
+                min(a.GetTotalNumHs(), 4),
+                min(a.GetDegree(), 5),
+                int(a.IsInRing()),
+                int(np.sign(a.GetFormalCharge())) + 1,
+            )
+            for a in m.GetAtoms()
+        ],
+        np.int64,
+    )
+    e, b = [], []
+    n = m.GetNumAtoms()
+    adj = np.zeros((n, n), bool)
+    for bd in m.GetBonds():
+        u, v = bd.GetBeginAtomIdx(), bd.GetEndAtomIdx()
+        f = (BOND.get(bd.GetBondTypeAsDouble(), 0), int(bd.IsInRing()), int(bd.GetIsConjugated()))
+        e += [(u, v), (v, u)]
+        b += [f, f]
+        adj[u, v] = adj[v, u] = True
+    return (
+        atoms,
+        np.array(e, np.int64).reshape(-1, 2),
+        np.array(b, np.int64).reshape(-1, 3),
+        adj,
+    )
+
+
+def fragment_masks(adj: np.ndarray, atom_lists) -> np.ndarray:
+    """(r, 4, n) float: fragment, cut atoms, atoms across the cut, outside."""
+    n = adj.shape[0]
+    r = len(atom_lists)
+    frag = np.zeros((r, n), bool)
+    for i, a in enumerate(atom_lists):
+        frag[i, a] = True
+    a_ = adj.astype(np.float32)
+    touches_out = (~frag).astype(np.float32) @ a_ > 0  # atom has a neighbour outside the fragment
+    touches_in = frag.astype(np.float32) @ a_ > 0  # atom has a neighbour inside the fragment
+    cut = frag & touches_out
+    across = ~frag & touches_in
+    return np.stack([frag, cut, across, ~frag], 1).astype(np.float32)
+
+
+def context(depth, positive, x, frac) -> np.ndarray:
+    depth, x = np.asarray(depth), np.asarray(x, float)
+    c = np.zeros((len(depth), N_CTX), np.float32)
+    c[:, 0] = depth == 1
+    c[:, 1] = depth >= 2
+    c[:, 2] = np.asarray(positive, bool)
+    known = np.isfinite(x)
+    c[:, 3] = known
+    c[:, 4] = np.where(known, np.log1p(np.nan_to_num(x, nan=0.0)) / 4.0, 0.0)
+    c[:, 5] = np.asarray(frac, float)
+    c[:, 6] = c[:, 5] ** 2
+    c[:, 7] = 1.0
+    return c
+
+
+class FragAppearance(nn.Module):
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+        super().__init__()
+        self.atom_emb = nn.ModuleList(nn.Embedding(c, d) for c in ATOM_CARD)
+        self.bond_emb = nn.ModuleList(
+            nn.ModuleList(nn.Embedding(c, d) for c in BOND_CARD) for _ in range(layers)
+        )
+        self.mlps = nn.ModuleList(
+            nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+            for _ in range(layers)
+        )
+        self.head = nn.Sequential(
+            nn.Linear(7 * d + N_CTX, 2 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 1),
+        )
+
+    def atom_states(self, atoms, edges, bonds) -> torch.Tensor:
+        h = sum(e(atoms[:, i]) for i, e in enumerate(self.atom_emb))
+        src, dst = edges[:, 0], edges[:, 1]
+        for emb, mlp in zip(self.bond_emb, self.mlps, strict=True):
+            eb = sum(e(bonds[:, i]) for i, e in enumerate(emb))
+            msg = torch.zeros_like(h).index_add_(0, dst, torch.relu(h[src] + eb))
+            h = h + mlp(h + msg)
+        return h
+
+    def readout(self, h: torch.Tensor, masks: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        """``h`` (n, d) one molecule; ``masks`` (r, 4, n); ``ctx`` (r, N_CTX) -> (r,) logits."""
+        cnt = masks.sum(2, keepdim=True).clamp(min=1)  # (r, 4, 1)
+        pooled = torch.einsum("rkn,nd->rkd", masks, h)
+        mean = pooled / cnt
+        mol = h.mean(0, keepdim=True).expand(len(masks), -1)
+        feats = torch.cat(
+            [
+                mean[:, 0],
+                pooled[:, 0] / 10.0,
+                mean[:, 1],
+                mean[:, 2],
+                mean[:, 3],
+                mol,
+                mean[:, 0] - mol,
+                ctx,
+            ],
+            1,
+        )
+        return self.head(feats)[:, 0]
