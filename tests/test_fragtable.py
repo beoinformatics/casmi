@@ -78,3 +78,20 @@ def test_out_of_range_and_empty():
     t, names, lid = _setup()
     assert observe(t.mass, lid, np.ones(len(t.mass)), [], [], 1.0, PREC) is None
     assert observe(t.mass, lid, np.ones(len(t.mass)), [PREC], [1.0], 1.0, PREC) is None
+
+
+def test_context_keys_loss_and_site():
+    from casmi.fragtable import LOSS_MAX, context_keys
+
+    t, names, lid = _setup()
+    loss, site, n_loss = context_keys(t)
+    ident = identities(t)
+    assert len(loss) == len(site) == len(ident)
+    i = ident.index("[CH3][O]")  # methoxy piece: the complement is everything else (large)
+    assert n_loss[i] > LOSS_MAX and loss[i] == ""
+    assert site[i] == ["[CH3][1O]"]  # one cut atom, marked
+    j = loss.index("[CH3][O]")  # the big piece that lost the methoxy
+    assert len(site[j]) == 1 and "[1c]" in site[j][0]
+    two = [s for s, d in zip(site, t.depth, strict=True) if d == 2]
+    assert max(len(s) for s in two) >= 2  # two-cut pieces have a site per cut atom
+    assert all("1" in x for s in site for x in s)

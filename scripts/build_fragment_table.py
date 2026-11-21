@@ -10,7 +10,9 @@ polarity, so compounds with hundreds of spectra do not dominate. Na/K adduct spe
 out (their cation ions sit at other masses). Validation structures are excluded.
 
 Output (artifacts/fragtable/):
-  fragments.parquet   one row per (polarity, depth, identity):
+  fragments.parquet   one row per key: kind (ident / loss / site, casmi.fragtable), polarity,
+                      depth, key string. loss and site rows sum the per-spectrum statuses of the
+                      molecule's identities that share the key (n_mol counts structures once):
       n_mol, n_spec           structures / spectra with the piece in range
       n_unobs, n_clean, n_shared, n_iso   spectra by status
       n_ctl                   spectra where a control ion (+0.05 Da) matches: chance rate
@@ -40,7 +42,7 @@ import pandas as pd
 
 from casmi.bondtable import energy_per_dof
 from casmi.candidates.library import SpectralLibrary
-from casmi.fragtable import identities, key_hash, observe
+from casmi.fragtable import context_keys, identities, key_hash, observe
 from casmi.physics import PhysicsScorer
 
 X_CUTS = (8.0, 15.0, 27.0)
@@ -74,6 +76,11 @@ def one_structure(job):
     np.minimum.at(depth, lid, t.depth)
     heavy = np.zeros(len(names), np.int64)
     heavy[lid] = [len(t.fr.atoms[k]) for k in t.keep]
+    # loss / site key per identity: from its first fragment row
+    loss_r, site_r, nl_r = context_keys(t)
+    first = np.unique(lid, return_index=True)[1]
+    site_of = [site_r[f] for f in first]
+    ctx = {"loss": (np.array(loss_r, object)[first], np.array(nl_r)[first])}
     acc: dict = {}
     shared = []
     for row, mz, it, positive, prec, ce in spectra:
@@ -115,7 +122,27 @@ def one_structure(job):
         d.insert(4, "ident", names[use])
         d.insert(5, "n_mol", 1)
         d.insert(6, "mult", acc[pol + "mult"][use])
-        frames.append(d)
+        frames.append(d.assign(kind="ident"))
+        base = d.drop(columns=["key", "ident", "n_heavy"])
+        rep = np.array([len(site_of[j]) for j in use])
+        sites = base.loc[base.index.repeat(rep)].assign(
+            ident=[x for j in use for x in site_of[j]], n_heavy=0
+        )
+        loss_s, loss_n = ctx["loss"]
+        for kind, e in (
+            ("loss", base.assign(ident=loss_s[use], n_heavy=loss_n[use])),
+            ("site", sites),
+        ):  # the same per-spectrum statuses under a coarser key
+            e = e[e.ident != ""]
+            if not len(e):
+                continue
+            g = e.groupby(["ident", "depth"], sort=False)
+            e = g[["mult", *COLS]].sum().join(g[["pol", "n_heavy"]].first()).reset_index()
+            e["n_mol"] = 1
+            e["key"] = [
+                key_hash(pol, int(dd), x, kind) for dd, x in zip(e.depth, e.ident, strict=True)
+            ]
+            frames.append(e.assign(kind=kind))
     sh = pd.DataFrame(shared, columns=["row", "mz", "share", "key", "k", "w"]) if shared else None
     return ik14, (pd.concat(frames) if frames else None), sh
 
@@ -158,7 +185,8 @@ def flush(frames, shared, done, parts: Path, n: int) -> None:
     if frames:
         d = pd.concat(frames)
         g = d.groupby("key", sort=False)
-        out = g[SUMS].sum().join(g[["pol", "depth", "n_heavy", "ident"]].first()).reset_index()
+        meta = g[["kind", "pol", "depth", "n_heavy", "ident"]].first()
+        out = g[SUMS].sum().join(meta).reset_index()
         out.to_parquet(parts / f"part_{n:05d}.parquet")
     if shared:
         pd.concat(shared).to_parquet(parts.parent / "shared" / f"shared_{n:05d}.parquet")
@@ -172,23 +200,24 @@ def merge(out: Path) -> None:
     sums = ", ".join(f"sum({c}) AS {c}" for c in SUMS)
     con.execute(
         f"""COPY (
-          SELECT key, any_value(pol) AS pol, any_value(depth) AS depth,
+          SELECT key, any_value(kind) AS kind, any_value(pol) AS pol, any_value(depth) AS depth,
                  any_value(n_heavy) AS n_heavy, any_value(ident) AS ident, {sums}
           FROM read_parquet('{out}/parts/part_*.parquet') GROUP BY key
         ) TO '{out}/fragments.parquet' (FORMAT parquet)"""
     )
-    n, mols, clean, spec = con.execute(
-        f"SELECT count(*), max(n_mol), sum(n_clean), sum(n_spec) FROM '{out}/fragments.parquet'"
+    n, mols = con.execute(
+        f"SELECT count(*), max(n_mol) FROM '{out}/fragments.parquet' WHERE kind = 'ident'"
     ).fetchone()
-    print(f"{n} identities; most common in {mols:.0f} structures; clean share {clean / spec:.3f}")
+    print(f"{n} identities; most common in {mols:.0f} structures")
     print(
         con.execute(
-            f"""SELECT pol, depth, count(*) AS identities, sum((n_mol >= 20)::int) AS seen20,
+            f"""SELECT kind, pol, depth, count(*) AS keys, sum((n_mol >= 20)::int) AS seen20,
+                 round(sum(CASE WHEN n_mol >= 20 THEN w_share END) / sum(w_share), 3) AS w_seen20,
                  round(sum(n_clean) / sum(n_spec), 4) AS clean,
                  round(sum(n_shared) / sum(n_spec), 4) AS shared_only,
                  round(sum(n_unobs) / sum(n_spec), 4) AS unobserved,
                  round(sum(n_ctl) / sum(n_spec), 4) AS chance
-               FROM '{out}/fragments.parquet' GROUP BY 1, 2 ORDER BY 1, 2"""
+               FROM '{out}/fragments.parquet' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"""
         )
         .df()
         .to_string(index=False)
