@@ -242,3 +242,56 @@ def readout_slot_dense(net: SlotAppearance, hp, valid, adj, frag, ctx):
     mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
     mol = mol.expand(-1, frag.shape[1], -1)
     return net.head(torch.cat([*pooled, mol, ctx], 2))[..., 0]
+
+
+# --- breakdown curves (user, 2026-11-21): each fragment rises and falls with collision energy --
+
+
+class CurveAppearance(FragAppearance):
+    """Parent-aware network whose head gives, per fragment, a breakdown curve over log energy
+    instead of one probability: log strength = h - ((log x - mu) / w)^2 (an upside-down parabola
+    in log strength, a bell curve in strength), plus h_unknown for spectra without an energy.
+    Energy is NOT a head input (context column 4 is zeroed): it acts only through the curve.
+    Strengths are turned into intensity shares per spectrum by a softmax over the molecule's
+    fragments plus one learned 'unexplained' slot (one shared intensity budget)."""
+
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+        super().__init__(d, layers, dropout)
+        self.head[-1] = nn.Linear(d, 4)  # h, mu, log w, h_unknown
+        self.other = nn.Parameter(torch.tensor(0.0))  # logit of the unexplained intensity
+        with torch.no_grad():
+            self.head[-1].bias.copy_(torch.tensor([0.0, 2.5, 0.3, -0.5]))
+
+    @staticmethod
+    def curve(out: torch.Tensor, logx: torch.Tensor, known: torch.Tensor) -> torch.Tensor:
+        """``out`` (..., 4) head output; ``logx`` log energy per mode; -> log strength."""
+        h, mu, logw, h_unk = out.unbind(-1)
+        w = torch.exp(logw).clamp(min=0.05)
+        lk = h - ((logx - mu) / w) ** 2
+        return torch.where(known, lk, h_unk)
+
+
+def readout_curve_dense(net: CurveAppearance, hp, valid, adj, frag, ctx, logx, known):
+    """Like readout_groups_dense, but returns (M, R) log strengths from the breakdown curves."""
+    ctx = ctx.clone()
+    ctx[..., 3:5] = 0  # energy only through the curve
+    f, cut, across, out = dense_masks(frag, valid, adj)
+    pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
+    cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    mean_f = pooled[0] / cnt[0]
+    feats = torch.cat(
+        [
+            mean_f,
+            pooled[0] / 10.0,
+            pooled[1] / cnt[1],
+            pooled[2] / cnt[2],
+            pooled[3] / cnt[3],
+            mol,
+            mean_f - mol,
+            ctx,
+        ],
+        2,
+    )
+    return net.curve(net.head(feats), logx, known)
