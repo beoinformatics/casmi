@@ -176,6 +176,19 @@ def main() -> None:
             mz, it, prec, sign, ce = spectra[order[-1]]
             mz, it = np.asarray(mz, float), np.asarray(it, float)
             panels = []
+            # reference: every fragment of the true structure shows, equal weight, flat H shifts
+            tt = sc.table(smi[tr.ik14])
+            if tt is not None:
+                flat = np.full((len(tt.mass), 7), 1 / 7)
+                fz, fw = sc.variants.sticks(tt, sign, np.ones(len(tt.mass)), prec, flat)
+                fc = cosine(mz, it, fz, fw, prec)
+                panels.append(
+                    f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[tr.ik14])}'
+                    "</div><div><h3>True structure · all fragments, equal weight (no physics)</h3>"
+                    f'<div class="meta">cosine this spectrum {fc:.3f}<br>reference: what the '
+                    "synthetic spectrum would be if every enumerated fragment showed</div></div>"
+                    f"</div>{mirror_svg(mz, it, fz, fw, prec, 'truth')}</div>"
+                )
             for role, row in [("truth", tr), *[("decoy", r) for _, r in dec.iterrows()]]:
                 ik = row.ik14
                 t = sc.table(smi[ik])
