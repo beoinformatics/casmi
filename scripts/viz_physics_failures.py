@@ -109,8 +109,11 @@ def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
     ]
     for t in np.linspace(x0, x1, 6):
         parts.append(f'<text x="{sx(t):.1f}" y="{H - 6}" text-anchor="middle">{t:.0f}</text>')
-    parts.append(f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">observed ↑</text>')
-    parts.append(f'<text x="{PAD_L + 4}" y="{H - PAD_B - 4}">synthetic ↓</text>')
+    parts.append(
+        f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">measured: query spectrum (true structure) ↑</text>'
+    )
+    who = "true structure" if role == "truth" else "this decoy"
+    parts.append(f'<text x="{PAD_L + 4}" y="{H - PAD_B - 4}">synthetic: {who} ↓</text>')
     for m_, v in zip(mz, io, strict=True):
         c = "obs"
         tip = f"observed m/z {m_:.4f}, intensity {v:.2f}"
@@ -215,7 +218,8 @@ def main() -> None:
                 fc = cosine(mz, it, fz, fw, prec)
                 panels.append(
                     f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[tr.ik14])}'
-                    "</div><div><h3>True structure · all fragments, equal weight (no physics)</h3>"
+                    "</div><div><h3>Synthetic spectrum: true structure, all fragments equal "
+                    "(no physics)</h3>"
                     f'<div class="meta">cosine this spectrum {fc:.3f} · {len(tt.mass)} fragments, '
                     "each with equal weight<br>reference: the synthetic spectrum if every "
                     f"enumerated fragment showed<br>{html.escape(smi[tr.ik14])}</div></div>"
@@ -235,10 +239,15 @@ def main() -> None:
                 smz, swt = sc.variants.sticks(t, sign, wt, prec, hp)
                 c = cosine(mz, it, smz, swt, prec)
                 rk = int(row["rank"]) if role == "truth" else int(row["rank"])
-                label = "True structure" if role == "truth" else "Decoy"
+                n_dec = sum(1 for p_ in panels if "Synthetic spectrum: decoy" in p_)
+                label = (
+                    "Synthetic spectrum: true structure"
+                    if role == "truth"
+                    else f"Synthetic spectrum: decoy {n_dec + 1}"
+                )
                 panels.append(
                     f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[ik])}</div>'
-                    f"<div><h3>{label} · physics rank {rk} of {int(tr.n_cand)}</h3>"
+                    f"<div><h3>{label} (physics rank {rk} of {int(tr.n_cand)})</h3>"
                     f'<div class="meta">cosine this spectrum {c:.3f} · query mean '
                     f"{row.cos_vAll:.3f}<br>{html.escape(smi[ik])}</div></div></div>"
                     f"{mirror_svg(mz, it, smz, swt, prec, role)}</div>"
@@ -247,7 +256,10 @@ def main() -> None:
             pol = "positive" if sign > 0 else "negative"
             body.append(
                 f'<div class="case"><b>Query {html.escape(qid)}</b> (named after the first '
-                "block of the true structure's InChIKey) · truth ranked "
+                "block of the true structure's InChIKey). The measured spectrum (upper halves) is "
+                "the query's, i.e. the true structure's, and identical in every panel below; only the "
+                "synthetic lower halves change. The decoys' own measured spectra are not shown. "
+                "Truth ranked "
                 f"{int(tr['rank'])} "
                 f"of {int(tr.n_cand)} by physics · spectrum shown: {pol}, {ce_txt}, precursor "
                 f"{prec:.4f}, {len(mz)} peaks"
