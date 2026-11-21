@@ -66,6 +66,15 @@ class LearnedConfig:
         return asdict(self)
 
 
+def combine_scores(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Equal-weight z-sum of two models' window scores, mapped back to a's mean and std."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if len(a) < 2 or a.std() == 0 or b.std() == 0:
+        return a
+    s = (a - a.mean()) / a.std() + (b - b.mean()) / b.std()
+    return a.mean() + a.std() * (s - s.mean()) / (s.std() + 1e-12)
+
+
 def _ce_float(v) -> float:
     """Collision energy as one float (-1 unknown) from a scalar, list or array."""
     if v is None:
@@ -200,6 +209,10 @@ class LearnedRanker:
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
         self.physics = None  # casmi.physics.PhysicsScorer (attach_physics)
+        # second scoring model (pipeline cfg "model2"): its window score is combined with the
+        # first's by an equal-weight z-sum, rescaled to the first model's mean / std (so the
+        # prior and physics weights keep their units); see combine_scores
+        self.second = None
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
         self.diag = False  # True: rank() keeps the scored window in self.diag_win
         self.diag_win = None
@@ -243,7 +256,7 @@ class LearnedRanker:
         return win.assign(score=score)
 
     @torch.no_grad()
-    def embed_spectra(self, spectra, precursor_mz, adducts, modes, ces, instruments):
+    def embed_spectra(self, spectra, precursor_mz, adducts, modes, ces, instruments, model=None):
         feats = [
             F.spectrum_features(mz, it, p, a, m, c, i, F.SpectrumFeatConfig(self.cfg.max_peaks))
             for (mz, it), p, a, m, c, i in zip(
@@ -255,7 +268,7 @@ class LearnedRanker:
             for k in ("peaks", "mask", "adduct", "mode", "instrument", "ce", "precursor_mz")
         }
         t = {k: (v.long() if k in ("adduct", "mode", "instrument") else v) for k, v in t.items()}
-        return self.model.spec(
+        return (model or self.model).spec(
             t["peaks"],
             t["mask"],
             t["adduct"],
@@ -264,6 +277,18 @@ class LearnedRanker:
             t["ce"],
             t["precursor_mz"],
         )
+
+    @torch.no_grad()
+    def model_scores(self, model, bits, win, spectra, precursor_mz, adducts, modes, ces, inst):
+        """One model's window score: two-tower cosine (aggregated over spectra), then the
+        peak-fragment cross-encoder when the model has one. -> (score, two-tower part)."""
+        s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, inst, model=model)
+        mol = getattr(model, "score_cols", model.mol)(bits.to(self.device))
+        sim = self.cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, self.cfg.agg)
+        sim_tt = sim
+        if hasattr(model, "cross_rerank"):  # peak-fragment cross-encoder
+            sim = model.cross_rerank(sim, win.smiles.to_numpy())
+        return sim, sim_tt
 
     def physics_rescore(self, sim, smiles, spectra, precursor_mz, adducts, ces):
         """Add the physics score to the top cfg.physics_top candidates (see LearnedConfig)."""
@@ -328,13 +353,13 @@ class LearnedRanker:
                     **{c: np.where(mk, 0, win[c].to_numpy()) for c in SPECTRAL_FLAGS if c in win}
                 )
             if len(win):
-                s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, instruments)
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
-                mol = getattr(self.model, "score_cols", self.model.mol)(bits.to(self.device))
-                sim = cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, cfg.agg)
-                sim_tt = sim
-                if hasattr(self.model, "cross_rerank"):  # peak-fragment cross-encoder
-                    sim = self.model.cross_rerank(sim, win.smiles.to_numpy())
+                args = (bits, win, spectra, precursor_mz, adducts, modes, ces, instruments)
+                sim, sim_tt = self.model_scores(self.model, *args)
+                sim2 = None
+                if self.second is not None:
+                    sim2, _ = self.model_scores(self.second, *args)
+                    sim = combine_scores(sim, sim2)
                 phys = np.full(len(sim), np.nan)
                 if self.physics is not None and cfg.physics_weight > 0 and len(sim) > 1:
                     sim, phys = self.physics_rescore(
@@ -353,6 +378,8 @@ class LearnedRanker:
                             "phys": phys,  # physics score (NaN outside the rescored top)
                         }
                     )
+                    if sim2 is not None:
+                        self.diag_win["sim2"] = sim2  # second model's score alone
                     ce = [_ce_float(v) for v in ces] if ces is not None else None
                     for name, fs in (getattr(self, "diag_frag", None) or {}).items():
                         # explained-intensity share, depth-weighted (casmi/fragment.py share_w)

@@ -280,6 +280,7 @@ class Learned(Baseline):
         proton_model = cfg.pop("proton_model", "")
         cleave_model = cfg.pop("cleave_model", "")
         subform_model = cfg.pop("subform_model", "")
+        model2 = cfg.pop("model2", "")  # second scoring model (equal-weight z-sum)
         cfg_diag = cfg.pop("diag_windows", "")  # parquet path: full scored windows (diagnostics)
         # diag: classic greedy fragment assignment (MetFrag-style) for every window candidate
         diag_frag = cfg.pop("diag_frag", False)
@@ -310,6 +311,8 @@ class Learned(Baseline):
         if len(fps) != len(self.ranker.db):
             raise ValueError(f"{len(fps):,} fingerprints vs {len(self.ranker.db):,} DB rows")
         self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
+        if model2:
+            self.learned.second = load_model(model2)[0]
         if subform_model:
             from casmi.candidates.subform_scorer import SubformScorer
 

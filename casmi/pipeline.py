@@ -199,6 +199,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     cfg = dict(cfg)
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
+    model2 = cfg.pop("model2", "")  # learned: second scoring model, equal-weight z-sum
     fusion = cfg.pop("fusion", "models/fusion")
     analog = cfg.pop("analog", "")  # AnalogIndex dir under artifacts/ (fusion an_* features)
     fusion_prior = cfg.pop("fusion_prior", 0.0)  # documentation prior added to the fusion score
@@ -310,6 +311,15 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         # molecule (learned reranker + fusion), so a few hundred entries are enough
         frag = FragmentScorer(cache_size=256, proton=proton)
     learned = LearnedRanker(base, fp, net, lcfg, fwd=fwd, frag=frag)
+    if model2:
+        net2, mcfg2 = load_model(str(art / model2))
+        core1, core2 = getattr(net, "base", net), getattr(net2, "base", net2)
+        p1 = getattr(core1.cfg, "per_spectrum_peaks", None) or getattr(core1.cfg, "n_peaks", None)
+        p2 = getattr(core2.cfg, "per_spectrum_peaks", None) or getattr(core2.cfg, "n_peaks", None)
+        if p1 != p2:
+            raise ValueError(f"model2 peak budget {p2} != model {p1}")
+        learned.second = net2
+        print(f"second model: {model2} ({mcfg2.get('n_params', '?')} params)", flush=True)
     if lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
         from casmi.physics import PhysicsScorer
 
