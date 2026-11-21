@@ -30,14 +30,14 @@ MAX_OPEN_CHUNKS = 64  # per process (~640 memmaps / file descriptors)
 _SMILES = None
 
 
-def _encode(rows: range, max_frags: int) -> dict:
+def _encode(rows: range, max_frags: int, select: str | None = None) -> dict:
     from casmi.models.peakatom import mol_tensors
     from casmi.models.propensity import N_ATOM_FEAT
 
     valid, xs, es, ms, ds, mem = [], [], [], [], [], []
     off = {k: [0] for k in ("atom", "edge", "frag", "mem")}
     for r in rows:
-        m = mol_tensors(_SMILES(r), max_frags)
+        m = mol_tensors(_SMILES(r), max_frags, select)
         valid.append(m is not None)
         if m is not None:
             xs.append(m["x"].astype(np.int8))
@@ -61,12 +61,12 @@ def _encode(rows: range, max_frags: int) -> dict:
 
 
 def _worker(args):
-    k, lo, hi, out, max_frags = args
+    k, lo, hi, out, max_frags, select = args
     d = Path(out) / f"chunk_{k:04d}"
     if (d / "done").exists():
         return k, 0.0
     t = time.time()
-    arrs = _encode(range(lo, hi), max_frags)
+    arrs = _encode(range(lo, hi), max_frags, select)
     tmp = d.with_name(f"{d.name}.tmp{os.getpid()}")  # per process: concurrent builders are safe
     tmp.mkdir(parents=True, exist_ok=True)
     for name, a in arrs.items():
@@ -93,14 +93,20 @@ def smiles_store(db: str):
     return lambda i: data[off[i] : off[i + 1]].tobytes().decode()
 
 
-def build(db: str, out: str, workers: int = 0, max_frags: int = 128, limit: int = 0) -> None:
+def build(
+    db: str, out: str, workers: int = 0, max_frags: int = 128, limit: int = 0, select=None
+) -> None:
+    """``select``: bond-barrier path prefix for physics-ranked fragments (peakatom.mol_tensors)."""
     global _SMILES
     import pyarrow.parquet as pq
 
     _SMILES = smiles_store(db)
     n = limit or pq.ParquetFile(db).metadata.num_rows
     Path(out).mkdir(parents=True, exist_ok=True)
-    jobs = [(k, lo, min(lo + CHUNK, n), out, max_frags) for k, lo in enumerate(range(0, n, CHUNK))]
+    jobs = [
+        (k, lo, min(lo + CHUNK, n), out, max_frags, select)
+        for k, lo in enumerate(range(0, n, CHUNK))
+    ]
     t0, done = time.time(), 0
     with Pool(workers or os.cpu_count()) as pool:  # fork: workers inherit _SMILES
         for _ in pool.imap_unordered(_worker, jobs):
@@ -108,17 +114,21 @@ def build(db: str, out: str, workers: int = 0, max_frags: int = 128, limit: int 
             if done % 10 == 0 or done == len(jobs):
                 print(f"molstore {done}/{len(jobs)} chunks ({time.time() - t0:.0f}s)", flush=True)
     (Path(out) / "info.json").write_text(
-        json.dumps({"rows": n, "chunk": CHUNK, "max_frags": max_frags, "db": db})
+        json.dumps({"rows": n, "chunk": CHUNK, "max_frags": max_frags, "db": db, "select": select})
     )
 
 
 class MolStore:
     """Read side: ``get(row)`` -> the dict ``peakatom.mol_tensors`` returns, or None."""
 
-    def __init__(self, path: str, fallback=None):
-        """``fallback``: row -> SMILES, used (computed on the fly) for rows outside the store."""
+    def __init__(self, path: str, fallback=None, select=None):
+        """``fallback``: row -> SMILES, used (computed on the fly) for rows outside the store.
+        ``select`` must match the store's build (fragment selection)."""
         self.path, self.fallback = Path(path), fallback
         info = json.loads((self.path / "info.json").read_text())
+        if bool(info.get("select")) != bool(select):
+            raise ValueError(f"molstore {path}: built with select={info.get('select')}")
+        self.select = select
         self.chunk, self.rows = info["chunk"], info["rows"]
         self._c: OrderedDict = OrderedDict()
         try:  # each open chunk holds ~10 memmaps (file descriptors); lift the soft limit
@@ -149,7 +159,7 @@ class MolStore:
                 raise KeyError(f"row {row} not in {self.path}")
             from casmi.models.peakatom import mol_tensors
 
-            return mol_tensors(self.fallback(int(row)))
+            return mol_tensors(self.fallback(int(row)), select=self.select)
         if not c["valid"][i]:
             return None
         a0, a1 = c["atom_off"][i], c["atom_off"][i + 1]

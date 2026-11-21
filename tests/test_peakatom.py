@@ -1,4 +1,7 @@
+from pathlib import Path
+
 import numpy as np
+import pytest
 import torch
 
 from casmi.formula import M_H, M_PROTON
@@ -219,3 +222,28 @@ def test_d2_cosine_bounded_with_duplicate_peaks():
     cos(torch.ones(1, p))
     best = cos(model.last_pred.detach().clamp(min=0).sqrt())
     assert (best <= 1 + 1e-5).all() and best > 0.5
+
+
+def test_frag_select_keeps_most_probable_fragments():
+    from rdkit import Chem
+
+    from casmi.fragment import FragmentConfig, enumerate_fragments
+    from casmi.models.peakatom import barrier_table, select_fragments
+
+    bar_path = "artifacts/cleave/bond_barriers"
+    if not Path(bar_path + ".parquet").exists():
+        pytest.skip("no bond barrier table")
+    # a glycosylated flavonoid (~60 heavy atoms): more single-cleavage fragments than the cap
+    smi = (
+        "OC1C(O)C(OC2=CC(O)=C3C(=O)C=C(OC3=C2)c2ccc(O)c(O)c2)OC(COC2OC(CO)C(O)C(O)C2O)"
+        "C1OC1OC(C)C(O)C(O)C1O"
+    )
+    m = Chem.MolFromSmiles(smi)
+    fr = enumerate_fragments(m, FragmentConfig(max_depth=1))
+    assert len(fr.masses) > 32
+    idx = select_fragments(m, fr, barrier_table(bar_path), 32)
+    assert len(idx) == 32 and idx[0] == 0 and len(set(idx.tolist())) == 32
+    assert (np.asarray(fr.masses)[idx[1:]] + M_PROTON >= 50).all()
+    t = mol_tensors(smi, 32, bar_path)
+    assert t["mem"].shape[0] == 32 and t["mem"][0].all()  # intact molecule first
+    assert not np.array_equal(t["mass"], mol_tensors(smi, 32)["mass"])  # differs from enum order

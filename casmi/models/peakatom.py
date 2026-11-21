@@ -74,6 +74,9 @@ class PeakAtomConfig:
     d2: bool = False
     d2_scale_init: float = 10.0
     d2_log_a: tuple[float, float] = (0.5, -0.5)
+    # fragments kept up to max_frags: False = enumeration order, True = most probable first
+    # (select_fragments; bond_barriers.* next to the checkpoint)
+    frag_select: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -83,10 +86,46 @@ class PeakAtomConfig:
 _FCFG = FragmentConfig(max_depth=1)
 
 
-def mol_tensors(smiles: str, max_frags: int = 128):
+_BAR: dict = {}
+
+
+def barrier_table(path: str):
+    """BarrierTable by path prefix (``.../bond_barriers``), loaded once per process."""
+    if path not in _BAR:
+        from casmi.bondtable import BarrierTable
+
+        _BAR[path] = BarrierTable(path)
+    return _BAR[path]
+
+
+def select_fragments(m, fr, bar, max_frags: int) -> np.ndarray:
+    """Indices of the fragments to keep: the intact molecule, then the ion-sized (m + H+ >= 50)
+    cleavage fragments by physics weight, the product of the barrier table's p_b over the
+    fragment's boundary bonds at the default energy (ring bonds sqrt(p), as in D2). Replaces
+    truncation in enumeration (bond-index) order, which kept the fragments of one end of the
+    SMILES for large molecules (user, 2026-11-21)."""
+    bonds = np.array([[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in m.GetBonds()], np.int64)
+    if not len(bonds):
+        return np.arange(min(len(fr.masses), max_frags))
+    lp = np.log(np.clip(bar.bond_p(m, X_DEFAULT), 1e-4, 1 - 1e-4))
+    mem = np.zeros((len(fr.masses), m.GetNumAtoms()), bool)
+    for i, a in enumerate(fr.atoms):
+        mem[i, list(a)] = True
+    logw = (mem[:, bonds[:, 0]] ^ mem[:, bonds[:, 1]]).astype(np.float64) @ lp
+    ok = np.asarray(fr.masses) + M_PROTON >= 50.0
+    ok[0] = False
+    rest = np.flatnonzero(ok)
+    rest = rest[np.argsort(-logw[rest], kind="stable")]
+    return np.concatenate([[0], rest])[:max_frags]
+
+
+def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
     """Heavy-atom graph + single-cleavage fragments, or None (unparsable / > 80 heavy atoms).
     Returns dict: x (n, N_ATOM_FEAT) float32, edges (E, 3) int16 [u, v, bond type],
-    mem (F, n) bool fragment membership, mass (F,) float64 neutral (own H), depth (F,) int8."""
+    mem (F, n) bool fragment membership, mass (F,) float64 neutral (own H), depth (F,) int8.
+    ``select``: None keeps the first ``max_frags`` in enumeration order (models up to D2 run 4);
+    a bond-barrier path prefix keeps the intact molecule + the most probable fragments
+    (select_fragments)."""
     g = mol_graph(smiles)
     m = Chem.MolFromSmiles(smiles) if g is not None else None
     fr = enumerate_fragments(m, _FCFG) if m is not None else None
@@ -96,31 +135,34 @@ def mol_tensors(smiles: str, max_frags: int = 128):
     t, u, v = np.nonzero(adj)
     keep = u < v
     edges = np.stack([u[keep], v[keep], t[keep]], 1).astype(np.int16)
-    k = min(len(fr.masses), max_frags)  # enumeration order: intact first, then cleavages
-    mem = np.zeros((k, x.shape[0]), bool)
-    for i, a in enumerate(fr.atoms[:k]):
-        mem[i, list(a)] = True
+    if select:
+        idx = select_fragments(m, fr, barrier_table(select), max_frags)
+    else:
+        idx = np.arange(min(len(fr.masses), max_frags))  # intact first, then cleavages
+    mem = np.zeros((len(idx), x.shape[0]), bool)
+    for i, j in enumerate(idx):
+        mem[i, list(fr.atoms[j])] = True
     return {
         "x": x,
         "edges": edges,
         "mem": mem,
-        "mass": fr.masses[:k].astype(np.float64),
-        "depth": fr.depth[:k].astype(np.int8),
+        "mass": np.asarray(fr.masses)[idx].astype(np.float64),
+        "depth": np.asarray(fr.depth)[idx].astype(np.int8),
     }
 
 
 class MolCache:
     """LRU cache of mol_tensors by key (DB row)."""
 
-    def __init__(self, smiles_of, size: int = 200_000, max_frags: int = 128):
-        self.smiles_of, self.size, self.max_frags = smiles_of, size, max_frags
+    def __init__(self, smiles_of, size: int = 200_000, max_frags: int = 128, select=None):
+        self.smiles_of, self.size, self.max_frags, self.select = smiles_of, size, max_frags, select
         self.d: OrderedDict = OrderedDict()
 
     def get(self, key: int):
         if key in self.d:
             self.d.move_to_end(key)
             return self.d[key]
-        v = mol_tensors(self.smiles_of(key), self.max_frags)
+        v = mol_tensors(self.smiles_of(key), self.max_frags, self.select)
         self.d[key] = v
         if len(self.d) > self.size:
             self.d.popitem(last=False)
@@ -566,19 +608,18 @@ class PeakAtomModel(nn.Module):
         }
         return e
 
-    def d2_table(self):
-        """BarrierTable for D2 edge parameters: bond_barriers.* next to the checkpoint
-        (``self.d2_dir``, set by load_model; package_kaggle ships a model dir's .parquet/.json)."""
-        if getattr(self, "_bar", None) is None:
-            from casmi.bondtable import BarrierTable
+    def barrier_path(self) -> str:
+        """bond_barriers path prefix next to the checkpoint (``self.d2_dir``, set by load_model;
+        package_kaggle ships a model dir's .parquet/.json). No fallback to a local artifacts/
+        path: on Kaggle it would not exist, elsewhere it could differ from the trained table."""
+        d = getattr(self, "d2_dir", None)
+        if d is None or not (Path(d) / "bond_barriers.parquet").exists():
+            raise FileNotFoundError(f"bond_barriers.* not next to the checkpoint ({d})")
+        return str(Path(d) / "bond_barriers")
 
-            d = getattr(self, "d2_dir", None)
-            if d is None or not (Path(d) / "bond_barriers.parquet").exists():
-                # no silent fallback to a local artifacts/ path: on Kaggle it would not exist,
-                # and anywhere else it could be a different table than the model trained with
-                raise FileNotFoundError(f"D2 needs bond_barriers.* next to its checkpoint ({d})")
-            self._bar = BarrierTable(str(Path(d) / "bond_barriers"))
-        return self._bar
+    def d2_table(self):
+        """BarrierTable for D2 edge parameters."""
+        return barrier_table(self.barrier_path())
 
     @torch.no_grad()
     def cross_rerank(self, sim: np.ndarray, smiles, chunk: int = 64) -> np.ndarray:
@@ -595,7 +636,8 @@ class PeakAtomModel(nn.Module):
         dev = q["tok"].device
         for s0 in range(0, len(top), chunk):
             idx = top[s0 : s0 + chunk]
-            mols = [mol_tensors(smiles[i], self.cfg.max_frags) for i in idx]
+            sel = self.barrier_path() if self.cfg.frag_select else None
+            mols = [mol_tensors(smiles[i], self.cfg.max_frags, sel) for i in idx]
             if self.cfg.d2:
                 bar = self.d2_table()
                 mols = [

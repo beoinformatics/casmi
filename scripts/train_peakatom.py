@@ -68,6 +68,7 @@ class PeakAtomSampler(ContrastiveSampler):
         self.smiles = smiles
         self.bar = None
         self._ep: OrderedDict = OrderedDict()
+        sel = barriers if pcfg.frag_select else None
         if pcfg.d2:  # D2: per-edge bond barrier / plateau from the bond table
             from casmi.bondtable import BarrierTable
 
@@ -75,9 +76,9 @@ class PeakAtomSampler(ContrastiveSampler):
         if store:  # precomputed tensors for every DB row (casmi/models/molstore.py), ~30 us each
             from casmi.models.molstore import MolStore
 
-            self.molcache = MolStore(store, fallback=smiles)
+            self.molcache = MolStore(store, fallback=smiles, select=sel)
         else:
-            self.molcache = MolCache(smiles, size=30_000, max_frags=pcfg.max_frags)  # ~6 KB each
+            self.molcache = MolCache(smiles, 30_000, pcfg.max_frags, sel)  # ~6 KB each
 
     def batch(self, holdout: bool = False) -> dict:
         b = self.batch_merged(holdout)
@@ -183,6 +184,11 @@ def main() -> None:
     ap.add_argument("--barriers", default="artifacts/cleave/bond_barriers")
     ap.add_argument("--w-fwd", type=float, default=0.5, help="D2: weight of 1 - cos(positive)")
     ap.add_argument("--d2-scale-init", type=float, default=10.0)
+    ap.add_argument(
+        "--frag-select",
+        action="store_true",
+        help="keep the most probable fragments (bond barriers), not the first in enumeration",
+    )
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -204,6 +210,7 @@ def main() -> None:
         n_cross=3 if args.tiny else args.n_cross,
         standalone=not args.correction,
         d2=args.d2,
+        frag_select=args.frag_select,
         d2_scale_init=args.d2_scale_init,
         d2_log_a=tuple(
             json.loads(Path(args.barriers + ".json").read_text())[k]["log_a"]
@@ -238,7 +245,8 @@ def main() -> None:
         from casmi.models.molstore import build
 
         t_ms = time.time()
-        build(args.db, args.molstore, max_frags=pcfg.max_frags)
+        sel = args.barriers if args.frag_select else None
+        build(args.db, args.molstore, max_frags=pcfg.max_frags, select=sel)
         print(f"molstore built in {time.time() - t_ms:.0f}s", flush=True)
     sampler.setup(SmilesStore(args.db), pcfg, args.molstore, args.barriers)
     print(f"data ready in {time.time() - t0:.0f}s; device {device}", flush=True)
@@ -289,7 +297,7 @@ def main() -> None:
         "git_commit": commit,
     }
     (out / "config.json").write_text(json.dumps(config, indent=2))
-    if args.d2:  # the bond table travels with the checkpoint (inference edge parameters)
+    if args.d2 or args.frag_select:  # the bond table travels with the checkpoint (inference)
         for ext in (".parquet", ".json"):
             shutil.copy(args.barriers + ext, out / ("bond_barriers" + ext))
     log = (out / "log.jsonl").open("w")
@@ -307,8 +315,9 @@ def main() -> None:
         loss = lo["loss"] + args.w_cross * l_x
         if args.d2 and args.w_fwd > 0:  # forward signal: the true candidate's spectrum fit
             cos = model.last_cos.view(tot.shape)[:, 0]
-            if float(model.last_cos.max()) > 1.01:  # a cosine above 1 is a scoring bug, not a fit
-                raise RuntimeError(f"D2 cosine {float(model.last_cos.max()):.3f} > 1")
+            cmax = float(model.last_cos.detach().max())
+            if cmax > 1.01:  # a cosine above 1 is a scoring bug, not a fit
+                raise RuntimeError(f"D2 cosine {cmax:.3f} > 1")
             loss = loss + args.w_fwd * (1 - cos).mean()
         return loss, l_x, top2, topx
 
