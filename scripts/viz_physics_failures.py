@@ -257,8 +257,9 @@ def main() -> None:
             body.append(
                 f'<div class="case"><b>Query {html.escape(qid)}</b> (named after the first '
                 "block of the true structure's InChIKey). The measured spectrum (upper halves) is "
-                "the query's, i.e. the true structure's, and identical in every panel below; only the "
-                "synthetic lower halves change. The decoys' own measured spectra are not shown. "
+                "the query's, i.e. the true structure's, and identical in every panel below; "
+                "only the synthetic lower halves change. The decoys' own measured spectra are "
+                "not shown. "
                 "Truth ranked "
                 f"{int(tr['rank'])} "
                 f"of {int(tr.n_cand)} by physics · spectrum shown: {pol}, {ce_txt}, precursor "
