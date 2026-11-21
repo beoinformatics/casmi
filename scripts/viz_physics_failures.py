@@ -160,6 +160,11 @@ def main() -> None:
         fg._NET = FragAppearance()
         fg._NET.load_state_dict(torch.load(a.appearance, weights_only=False)["state"])
         fg._NET.eval()
+    sc0 = PhysicsScorer(  # today's physics, for the ranks
+        f"{a.phys}/bond_barriers",
+        bond_table=f"{a.phys}/bond_table_x.parquet",
+        variants=f"{a.phys}/variants.json",
+    )
     with open(a.queries, "rb") as f:
         Q = pickle.load(f)
     w = pd.read_parquet(a.scores, columns=["qid", "split", "ik14", "is_answer", "cos_vAll"])
@@ -177,7 +182,17 @@ def main() -> None:
             mt = Chem.MolFromSmiles(smi[tr.ik14])
             if mt is None or mt.GetNumAtoms() > a.max_heavy:
                 continue
-            g = w[w.qid == qid].sort_values("cos_vAll", ascending=False)
+            spectra = [sp for sp in spectra if not low_precision(sp[0])]  # high resolution only
+            if not spectra:
+                continue
+            g = w[w.qid == qid].copy()
+            g["cos_vAll"] = [sc0.score(smi[ik], spectra) for ik in g.ik14]  # today's physics
+            g["rank"] = g.cos_vAll.rank(ascending=False, method="min")
+            g = g.sort_values("cos_vAll", ascending=False)
+            tr = g[g.is_answer].iloc[0].copy()
+            tr["n_cand"] = len(g)
+            if tr["rank"] < a.min_rank:
+                continue
             dec = g[~g.is_answer].head(a.decoys)
 
             # the spectrum with the most peaks, known energy preferred
@@ -254,7 +269,7 @@ def main() -> None:
         f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
         f"<h1>Physics score failures{' · appearance GNN weights' if a.appearance else ''}"
         f"{' · comb GNN' if a.profile else ''}</h1>"
-        "<p class='sub'>Within-formula gate queries where today's "
+        "<p class='sub'>High-resolution spectra only. Within-formula gate queries where today's "
         "physics cosine ranks the true structure 3rd or worse. Each panel: observed spectrum "
         "pointing up (square-root intensity), the physics model's synthetic spectrum for one "
         "candidate pointing down. The observed half is the same in every panel of a case; only "
