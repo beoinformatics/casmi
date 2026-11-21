@@ -34,7 +34,7 @@ def _encode(rows: range, max_frags: int, select: str | None = None) -> dict:
     from casmi.models.peakatom import mol_tensors
     from casmi.models.propensity import N_ATOM_FEAT
 
-    valid, xs, es, ms, ds, mem = [], [], [], [], [], []
+    valid, xs, es, ms, ds, mem, lw = [], [], [], [], [], [], []
     off = {k: [0] for k in ("atom", "edge", "frag", "mem")}
     for r in rows:
         m = mol_tensors(_SMILES(r), max_frags, select)
@@ -44,6 +44,8 @@ def _encode(rows: range, max_frags: int, select: str | None = None) -> dict:
             es.append(m["edges"])
             ms.append(m["mass"].astype(np.float32))
             ds.append(m["depth"])
+            if "logw" in m:
+                lw.append(m["logw"].astype(np.float32))
             mem.append(np.packbits(m["mem"], axis=1).ravel())
         n = (m["x"].shape[0], len(m["edges"]), len(m["mass"]), mem[-1].size) if m else (0,) * 4
         for k, v in zip(off, n, strict=True):
@@ -57,6 +59,7 @@ def _encode(rows: range, max_frags: int, select: str | None = None) -> dict:
         "mass": cat(ms, (0,), np.float32),
         "depth": cat(ds, (0,), np.int8),
         "mem": cat(mem, (0,), np.uint8),
+        **({"logw": cat(lw, (0,), np.float32)} if select else {}),
     }
 
 
@@ -174,6 +177,7 @@ class MolStore:
             "mem": mem.astype(bool),
             "mass": np.asarray(c["mass"][f0:f1], np.float64),
             "depth": np.asarray(c["depth"][f0:f1]),
+            **({"logw": np.asarray(c["logw"][f0:f1], np.float32)} if "logw" in c else {}),
         }
 
 

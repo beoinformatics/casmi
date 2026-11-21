@@ -77,6 +77,9 @@ class PeakAtomConfig:
     # fragments kept up to max_frags: False = enumeration order, True = most probable first
     # (select_fragments; bond_barriers.* next to the checkpoint)
     frag_select: bool = False
+    # the kept fragments' physics log-weight (select_fragments) as a fragment input, so the model
+    # sees which fragments are likely, not only which survive the cap (needs frag_select)
+    frag_logw: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -98,15 +101,17 @@ def barrier_table(path: str):
     return _BAR[path]
 
 
-def select_fragments(m, fr, bar, max_frags: int) -> np.ndarray:
+def select_fragments(m, fr, bar, max_frags: int, with_logw: bool = False):
     """Indices of the fragments to keep: the intact molecule, then the ion-sized (m + H+ >= 50)
     cleavage fragments by physics weight, the product of the barrier table's p_b over the
     fragment's boundary bonds at the default energy (ring bonds sqrt(p), as in D2). Replaces
     truncation in enumeration (bond-index) order, which kept the fragments of one end of the
-    SMILES for large molecules (user, 2026-11-21)."""
+    SMILES for large molecules (user, 2026-11-21). ``with_logw`` also returns the kept
+    fragments' log-weights (0 for the intact molecule)."""
     bonds = np.array([[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in m.GetBonds()], np.int64)
     if not len(bonds):
-        return np.arange(min(len(fr.masses), max_frags))
+        idx = np.arange(min(len(fr.masses), max_frags))
+        return (idx, np.zeros(len(idx), np.float32)) if with_logw else idx
     lp = np.log(np.clip(bar.bond_p(m, X_DEFAULT), 1e-4, 1 - 1e-4))
     mem = np.zeros((len(fr.masses), m.GetNumAtoms()), bool)
     for i, a in enumerate(fr.atoms):
@@ -116,7 +121,12 @@ def select_fragments(m, fr, bar, max_frags: int) -> np.ndarray:
     ok[0] = False
     rest = np.flatnonzero(ok)
     rest = rest[np.argsort(-logw[rest], kind="stable")]
-    return np.concatenate([[0], rest])[:max_frags]
+    idx = np.concatenate([[0], rest])[:max_frags].astype(np.int64)
+    if with_logw:
+        lw = logw[idx].astype(np.float32)
+        lw[0] = 0.0
+        return idx, lw
+    return idx
 
 
 def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
@@ -135,20 +145,24 @@ def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
     t, u, v = np.nonzero(adj)
     keep = u < v
     edges = np.stack([u[keep], v[keep], t[keep]], 1).astype(np.int16)
+    logw = None
     if select:
-        idx = select_fragments(m, fr, barrier_table(select), max_frags)
+        idx, logw = select_fragments(m, fr, barrier_table(select), max_frags, with_logw=True)
     else:
         idx = np.arange(min(len(fr.masses), max_frags))  # intact first, then cleavages
     mem = np.zeros((len(idx), x.shape[0]), bool)
     for i, j in enumerate(idx):
         mem[i, list(fr.atoms[j])] = True
-    return {
+    out = {
         "x": x,
         "edges": edges,
         "mem": mem,
         "mass": np.asarray(fr.masses)[idx].astype(np.float64),
         "depth": np.asarray(fr.depth)[idx].astype(np.int8),
     }
+    if logw is not None:
+        out["logw"] = logw
+    return out
 
 
 class MolCache:
@@ -220,6 +234,7 @@ def collate_mols(mols: list, d2: bool | None = None) -> dict:
         "fmask": np.zeros((mm, f), bool),
         "amask": np.zeros((mm, n), bool),
         "valid": np.zeros(mm, bool),
+        "logw": np.zeros((mm, f), np.float32),  # 0 when the molecule has none (no selection)
     }
     if d2 is None:
         d2 = any(m is not None and "bE" in m for m in mols)
@@ -245,6 +260,8 @@ def collate_mols(mols: list, d2: bool | None = None) -> dict:
         out["fmask"][i, :k] = True
         out["amask"][i, :a] = True
         out["valid"][i] = True
+        if "logw" in m:
+            out["logw"][i, :k] = m["logw"]
         if d2 and "bE" in m:
             ne = len(m["bE"])
             out["bE"][i, :ne], out["bs"][i, :ne], out["bring"][i, :ne] = (
@@ -416,6 +433,10 @@ class PeakAtomModel(nn.Module):
         self.depth = nn.Embedding(3, d)
         self.fmass = Fourier(16, 0.01, 1000.0)
         self.fmass_in = nn.Linear(32, d)
+        if cfg.frag_logw:
+            self.flogw = nn.Linear(2, d)
+            nn.init.zeros_(self.flogw.weight)
+            nn.init.zeros_(self.flogw.bias)
         self.cross = nn.ModuleList(
             CrossLayer(
                 d,
@@ -480,7 +501,11 @@ class PeakAtomModel(nn.Module):
         mem = mb["mem"].float()
         fs = (mem @ h.float()) / mem.sum(-1, keepdim=True).clamp(min=1)
         fs = fs.to(h.dtype) + self.depth(mb["depth"].long().clamp(0, 2))
-        return fs + self.fmass_in(self.fmass(mb["mass"].float()))
+        fs = fs + self.fmass_in(self.fmass(mb["mass"].float()))
+        if self.cfg.frag_logw:
+            lw = mb["logw"].float().clamp(-30.0, 0.0)[..., None]
+            fs = fs + self.flogw(torch.cat([lw / 10.0, torch.exp(lw)], -1)).to(fs.dtype)
+        return fs
 
     def phi(self, mz, pol, mass, pmask, fmask):
         """Mass-match channels (M, P, F, N_PHI): peak m/z vs fragment ion m/z + k H."""

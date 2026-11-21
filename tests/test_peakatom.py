@@ -252,3 +252,37 @@ def test_frag_select_keeps_most_probable_fragments():
 def test_collate_all_none_keeps_d2_fields():
     mb = collate_mols([None, None], d2=True)
     assert {"bE", "bs", "bring", "nall"} <= set(mb) and not mb["valid"].any()
+
+
+def test_frag_logw_feature_sorted_and_used(tmp_path):
+    bar_path = "artifacts/cleave/bond_barriers"
+    if not Path(bar_path + ".parquet").exists():
+        pytest.skip("no bond barrier table")
+    smi = "OC1C(O)C(OC2=CC(O)=C3C(=O)C=C(OC3=C2)c2ccc(O)c(O)c2)OC(CO)C1O"
+    t = mol_tensors(smi, 16, bar_path)
+    lw = t["logw"]
+    assert lw[0] == 0 and (lw[1:] <= 0).all() and (np.diff(lw[1:]) <= 1e-6).all()
+    assert "logw" not in mol_tensors(smi, 16)
+    mb = collate_mols([t, None])
+    assert mb["logw"].shape == mb["mass"].shape and (mb["logw"][1] == 0).all()
+    # molstore round trip keeps logw
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from casmi.models.molstore import MolStore, build
+
+    db = tmp_path / "db.parquet"
+    pq.write_table(pa.table({"smiles": [smi, "CCO"]}), db)
+    build(str(db), str(tmp_path / "ms"), workers=1, max_frags=16, select=bar_path)
+    got = MolStore(str(tmp_path / "ms"), select=bar_path).get(0)
+    np.testing.assert_allclose(got["logw"], lw)
+    # zero-initialised: the feature starts as a no-op, and gradients reach it
+    cfg = PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, frag_logw=True, frag_select=True)
+    model = PeakAtomModel(MCFG, cfg).eval()
+    tb = _torch(mb)
+    f = model.fragments(tb)
+    model.cfg = PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4)
+    torch.testing.assert_close(f, model.fragments(tb))  # zero init: no-op at start
+    model.cfg = cfg
+    model.fragments(tb).sum().backward()
+    assert model.flogw.weight.grad.abs().sum() > 0

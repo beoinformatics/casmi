@@ -189,7 +189,14 @@ def main() -> None:
         action="store_true",
         help="keep the most probable fragments (bond barriers), not the first in enumeration",
     )
+    ap.add_argument(
+        "--frag-logw",
+        action="store_true",
+        help="feed each kept fragment's physics log-weight to the model (needs --frag-select)",
+    )
     args = ap.parse_args()
+    if args.frag_logw and not args.frag_select:
+        ap.error("--frag-logw needs --frag-select")
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -211,6 +218,7 @@ def main() -> None:
         standalone=not args.correction,
         d2=args.d2,
         frag_select=args.frag_select,
+        frag_logw=args.frag_logw,
         d2_scale_init=args.d2_scale_init,
         d2_log_a=tuple(
             json.loads(Path(args.barriers + ".json").read_text())[k]["log_a"]
