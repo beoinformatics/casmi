@@ -568,14 +568,16 @@ class PeakAtomModel(nn.Module):
 
     def d2_table(self):
         """BarrierTable for D2 edge parameters: bond_barriers.* next to the checkpoint
-        (``self.d2_dir``, set by load_model) or the training artifacts."""
+        (``self.d2_dir``, set by load_model; package_kaggle ships a model dir's .parquet/.json)."""
         if getattr(self, "_bar", None) is None:
             from casmi.bondtable import BarrierTable
 
             d = getattr(self, "d2_dir", None)
-            self._bar = BarrierTable(
-                str(Path(d) / "bond_barriers") if d else "artifacts/cleave/bond_barriers"
-            )
+            if d is None or not (Path(d) / "bond_barriers.parquet").exists():
+                # no silent fallback to a local artifacts/ path: on Kaggle it would not exist,
+                # and anywhere else it could be a different table than the model trained with
+                raise FileNotFoundError(f"D2 needs bond_barriers.* next to its checkpoint ({d})")
+            self._bar = BarrierTable(str(Path(d) / "bond_barriers"))
         return self._bar
 
     @torch.no_grad()
