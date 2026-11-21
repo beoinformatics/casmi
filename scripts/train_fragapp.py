@@ -25,7 +25,13 @@ import pandas as pd
 import pyarrow.parquet as pq
 import torch
 
-from casmi.models.fragapp import FragAppearance, context, fragment_masks, mol_graph
+from casmi.models.fragapp import (
+    FragAppearance,
+    SlotAppearance,
+    context,
+    fragment_masks,
+    mol_graph,
+)
 
 
 def held_out(ik: str) -> bool:
@@ -65,6 +71,7 @@ def main() -> None:
     ap.add_argument("--rows", type=int, default=256, help="fragment rows per molecule and batch")
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--threads", type=int, default=6)
+    ap.add_argument("--readout", default="groups", choices=["groups", "slot"])
     ap.add_argument("--out", default="artifacts/models/fragapp_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -94,7 +101,8 @@ def main() -> None:
         f"({time.time() - t0:.0f} s)",
         flush=True,
     )
-    net = FragAppearance()
+    net = SlotAppearance() if a.readout == "slot" else FragAppearance()
+    print(f"readout {a.readout}: {sum(p.numel() for p in net.parameters())} parameters")
     rate = (d.y * d.weight).sum() / d.weight.sum()
     with torch.no_grad():
         net.head[-1].bias.fill_(float(np.log(rate / (1 - rate))))
@@ -118,6 +126,9 @@ def main() -> None:
             d.x.to_numpy()[idx],
             [len(x) / n for x in lists],
         )
+        if a.readout == "slot":
+            adj = torch.from_numpy(graphs[ik][3].astype(np.float32))
+            return net.readout(h, masks, torch.from_numpy(ctx), adj)
         return net.readout(h, masks, torch.from_numpy(ctx))
 
     def predict(mol_list, chunk=2048):
@@ -178,7 +189,7 @@ def main() -> None:
             break
     net.load_state_dict(best_state)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state": best_state, "epoch": best_ep}, a.out)
+    torch.save({"state": best_state, "epoch": best_ep, "readout": a.readout}, a.out)
     p = predict(sorted(test))
     te = d.iloc[te_idx]
     y, w = Y[te_idx], W[te_idx]

@@ -140,3 +140,41 @@ class FragAppearance(nn.Module):
             1,
         )
         return self.head(feats)[:, 0]
+
+
+class SlotAppearance(FragAppearance):
+    """Learned readout (user, 2026-11-21: no hand-made cut-atom groups): after the shared trunk,
+    every atom gets a learned inside / outside embedding of the query fragment and ``slot_layers``
+    more message-passing layers run per fragment (dense, (r, n, d)); attention pooling over the
+    inside and the outside atoms separately; plus context -> logit."""
+
+    def __init__(self, d: int = 128, layers: int = 3, slot_layers: int = 2, dropout: float = 0.1):
+        super().__init__(d, layers, dropout)
+        self.slot = nn.Embedding(2, d)
+        self.slot_mlps = nn.ModuleList(
+            nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+            for _ in range(slot_layers)
+        )
+        self.att = nn.ModuleList(nn.Linear(d, 1) for _ in range(2))
+        self.head = nn.Sequential(
+            nn.Linear(3 * d + N_CTX, 2 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 1),
+        )
+
+    def readout(self, h, masks, ctx, adj=None):
+        """``masks`` (r, 4, n): only channel 0 (inside) is used; ``adj`` (n, n) float."""
+        inside = masks[:, 0]  # (r, n)
+        z = h[None] + self.slot(inside.long())  # (r, n, d)
+        for mlp in self.slot_mlps:
+            z = z + mlp(z + torch.relu(torch.einsum("nm,rmd->rnd", adj, z)))
+        pooled = []
+        for k, m in enumerate((inside, 1 - inside)):
+            s = self.att[k](z)[..., 0].masked_fill(m == 0, -1e9)
+            a = torch.softmax(s, 1) * (m.sum(1, keepdim=True) > 0)
+            pooled.append(torch.einsum("rn,rnd->rd", a, z))
+        mol = h.mean(0, keepdim=True).expand(len(masks), -1)
+        return self.head(torch.cat([*pooled, mol, ctx], 1))[:, 0]
