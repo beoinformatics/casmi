@@ -1811,3 +1811,7 @@ User's design: a graph network over the whole molecule, the query fragment marke
 | **parent-aware network, groups readout** | **0.0706** | **0.966** |
 
 15 epochs (~1.6 min each on CPU, 6 threads), held-out CE still falling slowly (0.0798 → 0.0706). 1/5 of the data gave AUC 0.957. The learned "slot" readout (slot-aware message passing + attention pooling) was 6–8× slower and behind after 2 epochs (held-out 0.0807 vs 0.0773), stopped. Wrong-order pairs within a spectrum: 12 % (bond model) → 3.4 %. Not yet tested for isomer ranking (next: physics gate with these probabilities as fragment weights). Model: `artifacts/models/fragapp_groups`.
+
+## 2026-11-21 — Removing globally common fragments (experimental; flat)
+
+`scripts/common_gate.py`: the 54 pieces seen in ≥ 1 % of all training spectra (phenyl, benzyl, piperidine types; histogram: no piece is seen in more than 4.7 % of spectra, so the user's 50 % cut removes nothing) get zero predicted weight and their ion masses are dropped from every observed spectrum. 368 queries (30 skipped: candidates > 60 heavy atoms). Within-formula MRR, today → removed: np physics 0.448 → 0.425 (−0.023; −0.056 .. +0.010), np shipped 0.607 → 0.603 (−0.003); nplib physics 0.585 → 0.589 (+0.004), nplib shipped 0.670 → 0.670 (−0.000). Flat; kept as an experiment only.
