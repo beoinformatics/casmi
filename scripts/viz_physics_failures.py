@@ -23,6 +23,7 @@ from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from casmi.bondtable import energy_per_dof
+from casmi.io import low_precision
 from casmi.physics import DA, LOW, PPM, PhysicsScorer, cosine
 
 W, H = 520, 220  # plot size (px)
@@ -180,14 +181,10 @@ def main() -> None:
             dec = g[~g.is_answer].head(a.decoys)
 
             # the spectrum with the most peaks, known energy preferred
-            def lowres(m):  # masses recorded to one decimal (old low-resolution library data)
-                m = np.asarray(m, float)
-                return len(m) >= 3 and (np.abs(m * 10 - np.round(m * 10)) < 1e-6).mean() > 0.9
-
             order = sorted(
                 range(len(spectra)),
                 key=lambda i: (
-                    not lowres(spectra[i][0]),
+                    not low_precision(spectra[i][0]),
                     np.isfinite(spectra[i][4]) and spectra[i][4] > 0,
                     len(spectra[i][0]),
                 ),

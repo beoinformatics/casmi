@@ -3,6 +3,19 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-21 — Exclude low-precision spectra (for now)
+
+**Evidence:** a gallery failure (N-acetylmuramic acid, nplib_holdout) had cosine 0.002 because its
+spectrum's masses were recorded to one decimal (138.3 for 138.055): nothing can match at 10 ppm.
+Such spectra (m/z to 1 or 2 decimals) are 6.6 % of nplib_holdout gate spectra and 1.7 % of the
+training library (MS-DIAL 27 %, MassBank 9 %, MoNA 6 %), none in np_holdout or the enveda sources.
+
+**Decision (user):** exclude them from scoring, gates and training of new models; detect with
+`casmi.io.low_precision`. Not used yet: may be revisited with a wide tolerance if needed.
+
+**What would change it:** evidence that the hidden test contains low-precision spectra (it is
+timsTOF, so unlikely).
+
 ---
 
 ## 2026-11-20 — Calibrate validation to the leaderboard by importance weighting

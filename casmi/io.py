@@ -102,3 +102,17 @@ def preprocess_frame(df: pd.DataFrame, cfg: PreprocessConfig) -> list[tuple]:
         preprocess(m, i, p, cfg)
         for m, i, p in zip(df.ms2_mzs, df.ms2_normalized_intensities, df.precursor_mz, strict=True)
     ]
+
+
+def low_precision(mz, max_share: float = 0.9) -> bool:
+    """True if a spectrum's masses are recorded to 1 or 2 decimals (old low-resolution library
+    data; ~1.7 % of training spectra, 6.6 % of nplib_holdout, none in enveda / np_holdout). Such
+    m/z cannot be matched at 10 ppm; excluded from scoring and training (user, 2026-11-21).
+    Tolerant of float32 storage (138.3 is stored as 138.300003)."""
+    mz = np.asarray(mz, float)
+    if len(mz) < 3:
+        return False
+    for f in (10.0, 100.0):
+        if (np.abs(mz * f - np.round(mz * f)) < 2e-4 * f).mean() > max_share:
+            return True
+    return False
