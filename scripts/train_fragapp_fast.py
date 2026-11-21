@@ -225,6 +225,10 @@ def main() -> None:
         sched.step()
         p = predict(te_m)
         ce = wbce(Y[te_idx], p[te_idx], W[te_idx])
+        auc = spectrum_auc(
+            pd.DataFrame({"row": rz["row"][te_idx], "y": Y[te_idx], "weight": W[te_idx]}),
+            p[te_idx],
+        )
         mark = ""
         if ce < best - 1e-5:
             best, best_ep, stale = ce, ep + 1, 0
@@ -234,6 +238,7 @@ def main() -> None:
             stale += 1
         print(
             f"  epoch {ep + 1}: train CE {tot / tw:.4f}  held-out CE {ce:.4f}{mark}  "
+            f"AUC {auc:.3f}  "
             f"({time.time() - te0:.0f} s)",
             flush=True,
         )
