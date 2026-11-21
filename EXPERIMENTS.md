@@ -1645,3 +1645,25 @@ control 0.1–0.4 %), precursor losses CO 0.026 / H2O 0.050. Gate (398 queries, 
 All differences within ±0.02 with CIs across 0 (D + all three − D: np +0.008, nplib +0.019
 (−0.015 .. +0.052)). Variants explain more peaks but for all candidates alike; within-formula
 discrimination unchanged. The early CHO gain of losses (225 queries) did not hold.
+
+## 2026-11-21 — Fragment caps: selection by physics weight (physics scorer, peak-fragment models)
+
+- **Peak-fragment models (D, E, F, G, D2): 128 depth-1 fragments in enumeration (bond-index) order.**
+  79 % of 40–80 heavy-atom molecules exceed 128. New option `PeakAtomConfig.frag_select` /
+  `train_peakatom.py --frag-select`: intact molecule + ion-sized fragments by physics weight (product
+  of barrier-table p_b over boundary bonds at the default energy). D's weights with the new selection
+  at inference only (`peakatom_Dsel`, not retrained), within-formula vs D: alone np −0.043 (−0.081 ..
+  −0.004), nplib −0.027 (−0.048 .. −0.006); combined np −0.014 (−0.035 .. +0.006), nplib −0.019
+  (−0.037 .. −0.003). Full window c2: np 0.678 / nplib 0.467 (D 0.687 / 0.481). Off-distribution for
+  a model trained on enumeration-order sets; D2 is being trained with the selection.
+- **Physics scorer: 6,000 depth-2 fragments in enumeration order.** Runtime (8,429 gate candidates):
+  capped candidates 1.1 % of candidates, 10 % of time (0.4 s median vs 0.035 s for <= 30 heavy atoms);
+  the time is dominated by queries with many candidates, bounded by physics_top = 64 in the pipeline.
+  `PhysicsScorer(frag_select=True)` / `count_model.py --frag-select` (pool 30,000, keep the top 6,000
+  by weight): 0.5 % of candidates change, within-formula cos_vAll np −0.004 (−0.012 .. 0), nplib
+  +0.001; 4 rank changes in 19 queries with a capped candidate. No effect; kept off.
+- **Weight coverage** (300 largest test candidates, 99 with > 6,000 fragments, uncapped max 24,099):
+  share of the ideal top-6,000 weight kept — enumeration order 0.901 median (min 0.641), 30k pool +
+  weight selection 1.000. A bond-count enumeration order (bridge 1, ring opening 2; user idea) kept
+  0.901 (min 0.630) at twice the time: p_b varies by orders of magnitude, so the number of broken bonds
+  is a weak proxy. Not kept.
