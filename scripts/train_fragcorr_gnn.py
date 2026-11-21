@@ -27,6 +27,8 @@ import numpy as np
 import pandas as pd
 import torch
 
+from casmi.models.ckpt import save_epoch
+
 sys.path.insert(0, str(Path(__file__).parent))
 from build_fragment_correction import expected  # noqa: E402
 
@@ -134,6 +136,7 @@ def main() -> None:
             f"  beta {float(beta):.3f}  ({time.time() - te0:.0f} s)",
             flush=True,
         )
+        save_epoch(a.out, net, opt, ep + 1, {"dev": dev}, best=mark != "")
         if stale >= a.patience:
             print("  early stop")
             break

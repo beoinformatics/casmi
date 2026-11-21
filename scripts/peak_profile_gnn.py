@@ -21,6 +21,8 @@ import numpy as np
 import pandas as pd
 import torch
 
+from casmi.models.ckpt import save_epoch
+
 sys.path.insert(0, str(Path(__file__).parent))
 from peak_isomer_bench import KN, egroup, is_test, rank_of  # noqa: E402
 
@@ -119,6 +121,7 @@ def main() -> None:
             f"  ({time.time() - te0:.0f} s)",
             flush=True,
         )
+        save_epoch(a.out, net, opt, ep + 1, {"ce_va": ce_va}, best=mark != "")
         if stale >= a.patience:
             print(f"  early stop: no held-out improvement for {a.patience} epochs")
             break

@@ -25,6 +25,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 import torch
 
+from casmi.models.ckpt import save_epoch
+
 sys.path.insert(0, str(Path(__file__).parent))
 from train_fragapp import held_out, spectrum_auc, wbce  # noqa: E402
 
@@ -242,6 +244,7 @@ def main() -> None:
             f"({time.time() - te0:.0f} s)",
             flush=True,
         )
+        save_epoch(a.out, net, opt, ep + 1, {"ce": ce, "auc": auc}, best=mark != "")
         if stale >= a.patience:
             print("  early stop")
             break

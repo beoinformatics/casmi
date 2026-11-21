@@ -27,6 +27,8 @@ import pandas as pd
 import torch
 from rdkit import RDLogger
 
+from casmi.models.ckpt import save_epoch
+
 sys.path.insert(0, str(Path(__file__).parent))
 from peak_isomer_bench import KN, egroup, is_test, rank_of  # noqa: E402
 
@@ -107,6 +109,7 @@ def main() -> None:
             f"  epoch {ep + 1}: train CE {tot / len(tr):.4f}  held-out CE {ce_va:.4f}{mark}",
             flush=True,
         )
+        save_epoch(a.out, net, opt, ep + 1, {"ce_va": ce_va}, best=mark != "")
         if stale >= a.patience:
             print(f"  early stop: no held-out improvement for {a.patience} epochs", flush=True)
             break

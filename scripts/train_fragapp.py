@@ -25,6 +25,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import torch
 
+from casmi.models.ckpt import save_epoch
 from casmi.models.fragapp import (
     FragAppearance,
     SlotAppearance,
@@ -184,6 +185,7 @@ def main() -> None:
             f"({time.time() - te0:.0f} s)",
             flush=True,
         )
+        save_epoch(a.out, net, opt, ep + 1, {"ce": ce}, best=mark != "")
         if stale >= a.patience:
             print("  early stop")
             break
