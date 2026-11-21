@@ -1798,3 +1798,16 @@ Verdict: flat. The "any" correction leans positive for physics alone (+0.016 .. 
 | idf | 0.453 (**−0.004**) | 0.601 (**−0.011**) | 0.593 (−0.005) | 0.665 (**−0.013**) |
 
 Monotone: the harder common peaks are down-weighted, the worse. Common peaks carry the consensus evidence against candidates that miss them (user's caveat, 2026-11-21). Not pursued; the "full weight for candidates that miss a common peak" variant is not tried.
+
+## 2026-11-21 — Parent-aware fragment appearance model (strong signal)
+
+User's design: a graph network over the whole molecule, the query fragment marked per atom, readout = probability the fragment is seen in a spectrum. Data: `scripts/build_fragment_events.py` → `artifacts/fragevents` (20,000 training structures, 34,667 spectra; every piece with y = 1 clean peak, 1/c seen only in shared peaks, 0 unobserved; negatives sampled 5 per positive, ≥ 30 per spectrum, re-weighted): 8.2M rows, 19,934 molecules. Model `casmi/models/fragapp.py` (message passing once per molecule; readout "groups" = pooled atom states over the fragment, its cut atoms, the atoms across the cut, the outside, the molecule + depth, polarity, energy, size). Batched trainer with a one-time cache: `scripts/train_fragapp_fast.py` (the per-molecule `train_fragapp.py` kept). Loss: weighted BCE with soft labels. Held out: 1,999 molecules (10 % by ik14 hash), 813,447 rows.
+
+| predictor | weighted CE | within-spectrum AUC (clean positives vs unobserved) |
+|---|---|---|
+| constant rate | 0.0988 | 0.500 |
+| bond model (logistic on bond-weight share, depth, polarity) | 0.0893 | 0.880 |
+| piece-only network (fragcorr_gnn_b0; trained on all molecules, so optimistic) | 0.1258 (other target) | 0.872 |
+| **parent-aware network, groups readout** | **0.0706** | **0.966** |
+
+15 epochs (~1.6 min each on CPU, 6 threads), held-out CE still falling slowly (0.0798 → 0.0706). 1/5 of the data gave AUC 0.957. The learned "slot" readout (slot-aware message passing + attention pooling) was 6–8× slower and behind after 2 epochs (held-out 0.0807 vs 0.0773), stopped. Wrong-order pairs within a spectrum: 12 % (bond model) → 3.4 %. Not yet tested for isomer ranking (next: physics gate with these probabilities as fragment weights). Model: `artifacts/models/fragapp_groups`.
