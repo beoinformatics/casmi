@@ -99,8 +99,6 @@ def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
         smz, swt = smz[top], swt[top]
     io = it / it.max() if len(it) else it
     ps = np.sqrt(swt / swt.max()) if len(swt) else swt
-    hit_o = matched(mz, smz)
-    hit_p = matched(smz, mz)
     x0, x1 = LOW, max(prec, LOW + 10)
     sx = lambda v: PAD_L + (v - x0) / (x1 - x0) * (W - PAD_L - 6)  # noqa: E731
     mid = PAD_T + (H - PAD_T - PAD_B) / 2
@@ -114,14 +112,14 @@ def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
         parts.append(f'<text x="{sx(t):.1f}" y="{H - 6}" text-anchor="middle">{t:.0f}</text>')
     parts.append(f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">observed ↑</text>')
     parts.append(f'<text x="{PAD_L + 4}" y="{H - PAD_B - 4}">synthetic ↓</text>')
-    for m_, v, h in sorted(zip(mz, io, hit_o, strict=True), key=lambda z: z[2]):
+    for m_, v in zip(mz, io, strict=True):
         c = "obs"
         tip = f"observed m/z {m_:.4f}, intensity {v:.2f}"
         parts.append(
             f'<line x1="{sx(m_):.1f}" x2="{sx(m_):.1f}" y1="{mid:.1f}" y2="{mid - v * half:.1f}" '
             f'class="k {c}"><title>{tip}</title></line>'
         )
-    for m_, v, h in zip(smz, ps, hit_p, strict=True):
+    for m_, v in zip(smz, ps, strict=True):
         faint = ""
         tip = f"synthetic m/z {m_:.2f}, weight {v:.2f}"
         parts.append(
@@ -222,7 +220,8 @@ def main() -> None:
         "physics cosine ranks the true structure 3rd or worse. Each panel: observed spectrum "
         "pointing up (square-root intensity), the physics model's synthetic spectrum for one "
         "candidate pointing down. The observed half is the same in every panel of a case; only "
-        f"the synthetic half changes. Hover a stick for values.</p>{legend}{''.join(body)}</div></body></html>"
+        "the synthetic half changes. Hover a stick for values.</p>"
+        f"{legend}{''.join(body)}</div></body></html>"
     )
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(page)
