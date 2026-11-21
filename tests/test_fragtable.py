@@ -120,3 +120,35 @@ def test_identity_survives_cut_through_stereo_double_bond():
     ident = identities(t)
     assert len(ident) == len(t.keep) and all(ident)
     assert not any("/" in s or "\\\\" in s for s in ident)
+
+
+def _corr_table(tmp_path, entries, a=1.0):
+    """A tiny fragcorr table: entries = {key hash: (O, E)}."""
+    import json
+
+    keys = np.array(sorted(entries), np.int64)
+    np.save(tmp_path / "keys.npy", keys)
+    np.save(tmp_path / "o_any.npy", np.array([entries[k][0] for k in keys], np.float32))
+    np.save(tmp_path / "e_any.npy", np.array([entries[k][1] for k in keys], np.float32))
+    lv = {f"{k}|{p}|{d}": a for k in ("ident", "loss", "site") for p in "+-" for d in (1, 2)}
+    (tmp_path / "params.json").write_text(json.dumps({"a": {"any": lv}}))
+    return str(tmp_path)
+
+
+def test_fragment_correction_shrinks_from_global_to_specific(tmp_path):
+    from casmi.fragcorr import FragmentCorrection
+
+    t = frag_table(SMILES)
+    ident = identities(t)
+    i = ident.index("[CH3][O]")
+    depth = int(t.depth[i])
+    k_id = key_hash("+", depth, "[CH3][O]")
+    few = FragmentCorrection(_corr_table(tmp_path, {k_id: (0.0, 0.1)}))
+    c = few.factors(t, SMILES, True)
+    assert np.isclose(c[i], 1.0 / 1.1)  # little data: stays near the global weight (1)
+    others = [r for r, s in enumerate(ident) if s != "[CH3][O]"]
+    assert np.allclose(c[others], 1.0)  # no data: exactly the global weight
+    (tmp_path / "b").mkdir()
+    many = FragmentCorrection(_corr_table(tmp_path / "b", {k_id: (300.0, 100.0)}))
+    assert np.isclose(many.factors(t, SMILES, True)[i], 301.0 / 101.0)  # data: about O / E
+    assert np.allclose(many.factors(t, SMILES, False), 1.0)  # other polarity: no data

@@ -192,3 +192,22 @@ def test_profile_cache_eviction_keeps_requested_rows(tmp_path):
     out = pm.profiles(names, [1, 1, 1, 1], [1, 2, 2, 6], True, 1)  # 2 cached + 2 new > cache
     assert out.shape == (4, 7) and np.allclose(out.sum(1), 1.0)
     assert len(pm._prof) == 2
+
+
+def test_fragcorr_beta_zero_is_todays_scorer(tmp_path):
+    import json
+
+    from casmi.physics import PhysicsScorer
+
+    _, mz, it = _spectrum()
+    spec = [(mz, it, 357.12, 1.0, 40.0)]
+    np.save(tmp_path / "keys.npy", np.array([1, 2], np.int64))
+    for n in ("o_any", "e_any"):
+        np.save(tmp_path / f"{n}.npy", np.array([1.0, 1.0], np.float32))
+    (tmp_path / "params.json").write_text(json.dumps({"a": {"any": {}}}))
+    base = PhysicsScorer(str(ART / "bond_barriers"))
+    off = PhysicsScorer(str(ART / "bond_barriers"), fragcorr=str(tmp_path), fragcorr_beta=0.0)
+    on = PhysicsScorer(str(ART / "bond_barriers"), fragcorr=str(tmp_path))
+    s0 = base.score(SMI, spec)
+    assert off.score(SMI, spec) == pytest.approx(s0, abs=1e-12)
+    assert on.score(SMI, spec) == pytest.approx(s0, abs=1e-9)  # no table hits: correction 1

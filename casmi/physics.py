@@ -291,6 +291,9 @@ class PhysicsScorer:
         frag_select: bool = False,  # cap by physics weight, not enumeration order (frag_table)
         profile: str = "",  # casmi.models.peakprofile checkpoint: learned H-shift shares
         profile_mix: float = 1.0,  # share of the learned profile vs the counted / fixed one
+        fragcorr: str = "",  # casmi.fragcorr table: per-fragment correction of the bond weights
+        fragcorr_variant: str = "any",
+        fragcorr_beta: float = 1.0,  # weight x correction^beta (0 = today's scorer)
     ):
         self.bar = BarrierTable(barriers)
         self.bt = BondTable(bond_table) if bond_table else None
@@ -307,6 +310,12 @@ class PhysicsScorer:
         self.cache_size = cache_size
         self.profile = None
         self.profile_mix = profile_mix
+        self.fragcorr = None
+        self.fragcorr_beta = fragcorr_beta
+        if fragcorr:
+            from casmi.fragcorr import FragmentCorrection
+
+            self.fragcorr = FragmentCorrection(fragcorr, fragcorr_variant)
         if profile:
             from casmi.models.peakprofile import ProfileModel
 
@@ -378,6 +387,8 @@ class PhysicsScorer:
             w = w * np.exp(-tot)
         if self.proton is not None:
             w = w * self.charge(t, smiles, "positive" if sign > 0 else "negative", ce)
+        if self.fragcorr is not None and self.fragcorr_beta != 0:
+            w = w * self.fragcorr.factors(t, smiles, sign > 0) ** self.fragcorr_beta
         return w
 
     def shift_shares(self, t: FragTable, smiles: str, depth, sign, prec, mz, x) -> np.ndarray:

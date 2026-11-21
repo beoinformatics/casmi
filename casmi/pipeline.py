@@ -196,12 +196,15 @@ def validate_test(test: pd.DataFrame) -> dict:
 def _profile_kw(art: Path, phys: dict) -> dict:
     """Optional learned H-shift profiles in the physics scorer (cfg "physics_profile": artifacts
     path of a casmi.models.peakprofile checkpoint; "physics_profile_mix": its share, default 1)."""
-    if not phys.get("physics_profile"):
-        return {}
-    return {
-        "profile": str(art / phys["physics_profile"]),
-        "profile_mix": float(phys.get("physics_profile_mix", 1.0)),
-    }
+    kw = {}
+    if phys.get("physics_profile"):
+        kw["profile"] = str(art / phys["physics_profile"])
+        kw["profile_mix"] = float(phys.get("physics_profile_mix", 1.0))
+    if phys.get("physics_fragcorr"):  # per-fragment bond-weight correction (casmi.fragcorr)
+        kw["fragcorr"] = str(art / phys["physics_fragcorr"])
+        kw["fragcorr_variant"] = phys.get("physics_fragcorr_variant", "any")
+        kw["fragcorr_beta"] = float(phys.get("physics_fragcorr_beta", 1.0))
+    return kw
 
 
 def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
@@ -256,6 +259,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "variants",
             "physics_profile",
             "physics_profile_mix",
+            "physics_fragcorr",
+            "physics_fragcorr_variant",
+            "physics_fragcorr_beta",
         )
         if k in cfg
     }
