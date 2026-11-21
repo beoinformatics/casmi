@@ -1667,3 +1667,14 @@ discrimination unchanged. The early CHO gain of losses (225 queries) did not hol
   weight selection 1.000. A bond-count enumeration order (bridge 1, ring opening 2; user idea) kept
   0.901 (min 0.630) at twice the time: p_b varies by orders of magnitude, so the number of broken bonds
   is a weak proxy. Not kept.
+
+## 2026-11-21 — D2: physics cosine with learned per-fragment corrections (dropped)
+
+- Run 5 (`--reverse --d2 --frag-select --w-fwd 0.5`, 20k steps, RunPod ~$1.35); cos ≤ 1 guard never fired.
+- Held-out training metrics at 20k: cross CE 0.241 vs D 0.212, top-1 0.912 vs 0.922 (behind at every checkpoint).
+- Within-formula gate (c2, 300 queries/split), paired vs D:
+  - alone: np −0.028 (−0.081 .. +0.023), nplib −0.007 (−0.038 .. +0.023)
+  - combined: np −0.036 (−0.066 .. −0.007), nplib −0.029 (−0.054 .. −0.007)
+  - full window: np 0.694 / nplib 0.459 vs D 0.687 / 0.481.
+- Verdict: the physics cosine as the model's score costs accuracy; the free per-fragment model (D) is better. Dropped; no GNN-barrier variant. Physics stays as a separate rescore term (023).
+- Fix found on the way: `collate_mols(..., d2=True)` keeps edge fields when a batch has no parsable molecule (b198e51).
