@@ -1832,3 +1832,16 @@ Network: `artifacts/models/fragapp_groups` (parent-aware, within-spectrum AUC 0.
 | same, noise 5 % | **−0.053** | −0.031 | +0.001 | −0.010 |
 
 The per-piece likelihood favours candidates whose pieces are all improbable (not comparable across candidates); the bucket likelihood fixes that but ignores intensities; the intensity-share version is the closest to the cosine but still not better. Verdict: the network predicts which fragments of a molecule appear (AUC 0.966) but, used in the physics score in any of these forms, does not rank the true isomer higher; revisiting the missing-peak penalty with calibrated probabilities (user, 2026-11-21) did not change the earlier verdict. Same pattern as the H-shift profile network.
+
+## 2026-11-21 — How good are the synthetic spectra? Per-spectrum rank correlation (poor)
+
+`scripts/spectrum_rankcorr.py` (user's metric): Spearman correlation between synthetic and observed spectrum per spectrum, over every mass where either has something (0 on the other side), 0.01 Da bins. True structure and strongest decoy of every gate query (≤ 60 heavy atoms; 2,823 spectra). Median (p10 .. p90):
+
+| synthetic spectrum | np truth | np top decoy | nplib truth | nplib top decoy |
+|---|---|---|---|---|
+| every fragment, equal weight | 0.09 (−0.05 .. 0.24) | 0.11 | 0.01 (−0.14 .. 0.14) | 0.01 |
+| bond weights (today) | 0.12 (−0.04 .. 0.26) | 0.13 | 0.02 (−0.13 .. 0.16) | 0.02 |
+| bond weights + comb GNN | 0.13 (−0.04 .. 0.28) | 0.14 | 0.03 (−0.13 .. 0.19) | 0.03 |
+| appearance GNN + comb GNN | 0.16 (−0.01 .. 0.31) | 0.16 | 0.04 (−0.12 .. 0.21) | 0.03 |
+
+The synthetic spectra barely rank masses like the observed ones, and the decoy's synthetic spectrum matches the observed spectrum as well as the truth's. Each model step adds a few hundredths. Reference points for the cosine view: replicate spectra of one molecule 0.88, measured isomers 0.11, today's synthetic vs observed ~0.2 / 0.11.
