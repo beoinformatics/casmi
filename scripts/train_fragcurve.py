@@ -44,6 +44,7 @@ def main() -> None:
         action="store_true",
         help="keep stepped-energy spectra (default: single-energy spectra only, user 2026-11-21)",
     )
+    ap.add_argument("--init", default="", help="start from this checkpoint's weights")
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -94,6 +95,9 @@ def main() -> None:
         flush=True,
     )
     net = CurveAppearance()
+    if a.init:
+        net.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False)["state"])
+        print(f"warm start from {a.init}", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
 
