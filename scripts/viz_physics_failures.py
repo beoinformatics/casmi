@@ -90,13 +90,11 @@ def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
     mz, it = mz[keep], it[keep]
     k2 = (smz >= LOW) & (smz < prec - 0.5)
     smz, swt = smz[k2], swt[k2]
-    if len(smz):  # merge predicted sticks into 0.01 Da bins, keep the strongest 200
+    if len(smz):  # merge predicted sticks into 0.01 Da bins (all of them are drawn)
         b = np.round(smz, 2)
         u, inv = np.unique(b, return_inverse=True)
         swt = np.bincount(inv, weights=swt)
         smz = u
-        top = np.argsort(swt)[-200:]
-        smz, swt = smz[top], swt[top]
     io = it / it.max() if len(it) else it
     ps = np.sqrt(swt / swt.max()) if len(swt) else swt
     x0, x1 = LOW, max(prec, LOW + 10)
@@ -188,8 +186,9 @@ def main() -> None:
                 panels.append(
                     f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[tr.ik14])}'
                     "</div><div><h3>True structure · all fragments, equal weight (no physics)</h3>"
-                    f'<div class="meta">cosine this spectrum {fc:.3f}<br>reference: what the '
-                    "synthetic spectrum would be if every enumerated fragment showed</div></div>"
+                    f'<div class="meta">cosine this spectrum {fc:.3f} · {len(tt.mass)} fragments, '
+                    "each with equal weight<br>reference: the synthetic spectrum if every "
+                    f"enumerated fragment showed<br>{html.escape(smi[tr.ik14])}</div></div>"
                     f"</div>{mirror_svg(mz, it, fz, fw, prec, 'truth')}</div>"
                 )
             for role, row in [("truth", tr), *[("decoy", r) for _, r in dec.iterrows()]]:
@@ -214,7 +213,9 @@ def main() -> None:
             ce_txt = f"{ce:.0f} eV" if np.isfinite(ce) and ce > 0 else "unknown CE"
             pol = "positive" if sign > 0 else "negative"
             body.append(
-                f'<div class="case"><b>{html.escape(qid)}</b> · truth ranked {int(tr["rank"])} '
+                f'<div class="case"><b>Query {html.escape(qid)}</b> (named after the first '
+                "block of the true structure's InChIKey) · truth ranked "
+                f"{int(tr['rank'])} "
                 f"of {int(tr.n_cand)} by physics · spectrum shown: {pol}, {ce_txt}, precursor "
                 f"{prec:.4f}, {len(mz)} peaks"
                 f'<div class="grid">{"".join(panels)}</div></div>'
