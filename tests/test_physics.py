@@ -94,3 +94,52 @@ def test_physics_variants_match(prec_shift):
         variants=str(ART / "variants.json"),
     )
     assert ps.score(SMI, [(mz, it, prec, 1.0, ce)]) == pytest.approx(ref, rel=1e-9)
+
+
+def test_frag_select_keeps_most_probable_and_matches_harness():
+    """A small cap forces selection: the kept fragments are the most probable of the pool, and
+    the harness (count_model --frag-select) and the pipeline keep the same set and score."""
+    import count_model as cm
+    from rdkit import Chem
+
+    from casmi.bondtable import BarrierTable
+    from casmi.fragment import FragmentConfig, enumerate_fragments, select_by_weight
+    from casmi.physics import X_DEFAULT, PhysicsScorer
+
+    bar = BarrierTable(str(ART / "bond_barriers"))
+    m = Chem.MolFromSmiles(SMI)
+    full = enumerate_fragments(m, FragmentConfig(max_depth=2, max_fragments=30000))
+    p = bar.bond_p(m, X_DEFAULT)
+    sel = select_by_weight(m, full, p, 50)
+    assert len(sel.masses) == 51 and sel.depth[0] == 0
+
+    def logw(fr):
+        u = np.array([b.GetBeginAtomIdx() for b in m.GetBonds()])
+        v = np.array([b.GetEndAtomIdx() for b in m.GetBonds()])
+        ins = np.zeros((len(fr.atoms), m.GetNumAtoms()), bool)
+        for i, a in enumerate(fr.atoms):
+            ins[i, list(a)] = True
+        return (ins[:, u] ^ ins[:, v]) @ np.log(np.clip(p, 1e-4, 1 - 1e-4))
+
+    kept, allw = logw(sel)[1:], logw(full)[full.depth > 0]
+    assert kept.min() >= np.sort(allw)[::-1][49] - 1e-9  # the 50 most probable
+    for i, j in enumerate(sel.partner):  # partners still point at the complementary half
+        if j >= 0:
+            assert sel.atoms[i] | sel.atoms[j] == sel.atoms[0]
+
+    cm._init(str(ART / "bond_table_x.parquet"), str(ART / "bond_barriers"), select=True)
+    try:
+        t = cm.frag_table(SMI, 2, 50)
+        _, mz, it = _spectrum()
+        prec, ce = 357.12, 40.0
+        tx = cm.at_energy(t, ce, prec)
+        smz, swt = cm.sticks(tx, 1.0, cm.H_PEAKED, True, "bond")
+        lo = (mz >= 50) & (mz < prec - 0.5)
+        ref = cm.cos_score(mz[lo], it[lo], smz, swt, prec)
+    finally:
+        cm._SELECT = False
+    ps = PhysicsScorer(
+        str(ART / "bond_barriers"), str(ART / "bond_table_x.parquet"), max_frag=50, frag_select=True
+    )
+    assert len(ps.table(SMI).mass) == 50
+    assert ps.score(SMI, [(mz, it, prec, 1.0, ce)]) == pytest.approx(ref, rel=1e-9)

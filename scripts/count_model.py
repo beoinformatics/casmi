@@ -43,7 +43,8 @@ from casmi import splits  # noqa: E402
 from casmi.bondtable import BarrierTable, BondTable, bond_rates, energy_per_dof  # noqa: E402
 from casmi.candidates.library import SpectralLibrary  # noqa: E402
 from casmi.formula import M_H, M_PROTON  # noqa: E402
-from casmi.fragment import FragmentConfig, enumerate_fragments  # noqa: E402
+from casmi.fragment import FragmentConfig, enumerate_fragments, select_by_weight  # noqa: E402
+from casmi.physics import X_DEFAULT as PHYS_X_DEFAULT  # noqa: E402
 
 RDLogger.DisableLog("rdApp.*")
 D13C = 1.0033548
@@ -88,6 +89,7 @@ H_PSEUDO = 50.0  # backoff pseudo-matches towards the polarity-level H-shift dis
 _HP: dict = {}
 _LL = False  # --ll: also compute the likelihood scores
 _GNN = None  # casmi.models.bondgnn.BondGNNScorer (--bond-gnn): p_b from the molecule's GNN
+_SELECT = False  # --frag-select: cap fragments by physics weight (casmi.fragment.select_by_weight)
 # with --bond-gnn: boundary-bond weights from the GNN's q_b(x) (ring bonds q_b, so a ring
 # opening weighs q_i q_j); x from the spectrum's CE, X_DEFAULT if unknown
 GNN_VARIANTS = {
@@ -110,9 +112,13 @@ def frag_table(smiles: str, depth: int, max_frag: int):
     m = Chem.MolFromSmiles(smiles)
     if m is None:
         return None
-    fr = enumerate_fragments(m, FragmentConfig(max_depth=depth, max_fragments=max_frag))
+    sel = _SELECT and _BAR is not None and m.GetNumBonds() > 0
+    cap = 30000 if sel else max_frag  # selection pool, as casmi.physics.frag_table
+    fr = enumerate_fragments(m, FragmentConfig(max_depth=depth, max_fragments=cap))
     if fr is None:
         return None
+    if sel:
+        fr = select_by_weight(m, fr, _BAR.bond_p(m, PHYS_X_DEFAULT), max_frag)
     sym = np.array([a.GetSymbol() for a in m.GetAtoms()])
     nh = np.array([a.GetTotalNumHs() for a in m.GetAtoms()])
     keep = fr.depth > 0
@@ -260,8 +266,9 @@ def ll_scores(mz, it, smz, swt, prec) -> dict:
     return out
 
 
-def _init(bond_table, barriers="", only=None, proton="", gnn="", variants=""):
-    global _BT, _BAR, VARIANTS, _PROTON, _GNN, _VAR
+def _init(bond_table, barriers="", only=None, proton="", gnn="", variants="", select=False):
+    global _BT, _BAR, VARIANTS, _PROTON, _GNN, _VAR, _SELECT
+    _SELECT = select
     if bond_table:
         _BT = BondTable(bond_table)
         VARIANTS = {**VARIANTS, **BOND_VARIANTS}
@@ -787,6 +794,9 @@ def main() -> None:
     ap.add_argument("--query-cache", default="artifacts/cmp/count_queries.pkl")
     ap.add_argument("--bond-gnn", default="", help="bond-stability GNN dir (casmi/models/bondgnn)")
     ap.add_argument("--variants", default="", help="ion-variant table (build_variant_table.py)")
+    ap.add_argument(
+        "--frag-select", action="store_true", help="cap fragments by physics weight (--barriers)"
+    )
     args = ap.parse_args()
 
     cols = ["qid", "split", "ik14", "formula", "sim", "sim_tt", "sim_pf", "is_answer"]
@@ -819,6 +829,7 @@ def main() -> None:
                 args.proton,
                 args.bond_gnn,
                 args.variants,
+                args.frag_select,
             ),
         ) as pool:
             for i, res in enumerate(pool.imap_unordered(score_query, jobs), 1):

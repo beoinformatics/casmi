@@ -153,6 +153,34 @@ def enumerate_fragments(mol: Chem.Mol, cfg: FragmentConfig) -> Fragments | None:
     return Fragments(masses, depth, partner, tuple(frags), n)
 
 
+def select_by_weight(
+    mol: Chem.Mol, fr: Fragments, bond_p: np.ndarray, max_fragments: int
+) -> Fragments:
+    """Keep the intact molecule and the ``max_fragments`` most probable cleavage fragments,
+    weight = product of ``bond_p`` (per RDKit bond; ring bonds already sqrt) over the fragment's
+    boundary bonds. Used on a larger enumeration pool so that the cap drops the least probable
+    fragments instead of the last ones in enumeration (bond-index) order (user, 2026-11-21)."""
+    k = len(fr.masses)
+    if k - 1 <= max_fragments or mol.GetNumBonds() == 0:
+        return fr
+    u = np.array([b.GetBeginAtomIdx() for b in mol.GetBonds()])
+    v = np.array([b.GetEndAtomIdx() for b in mol.GetBonds()])
+    lp = np.log(np.clip(bond_p, 1e-4, 1 - 1e-4))
+    inside = np.zeros((k, mol.GetNumAtoms()), bool)
+    for i, a in enumerate(fr.atoms):
+        inside[i, list(a)] = True
+    logw = (inside[:, u] ^ inside[:, v]).astype(np.float64) @ lp
+    cand = np.flatnonzero(fr.depth > 0)
+    top = cand[np.argsort(-logw[cand], kind="stable")[:max_fragments]]
+    idx = np.concatenate([np.flatnonzero(fr.depth == 0), np.sort(top)])
+    remap = np.full(k, -1, np.int64)
+    remap[idx] = np.arange(len(idx))
+    partner = np.where(fr.partner[idx] >= 0, remap[np.maximum(fr.partner[idx], 0)], -1)
+    return Fragments(
+        fr.masses[idx], fr.depth[idx], partner, tuple(fr.atoms[i] for i in idx), fr.n_heavy
+    )
+
+
 class FragmentScorer:
     def __init__(
         self, cfg: FragmentConfig = FragmentConfig(), cache_size: int = 50_000, proton=None

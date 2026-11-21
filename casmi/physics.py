@@ -30,7 +30,7 @@ from rdkit import Chem, RDLogger
 
 from casmi.bondtable import BarrierTable, BondTable, bond_rates, energy_per_dof
 from casmi.formula import M_H, M_PROTON
-from casmi.fragment import FragmentConfig, Fragments, enumerate_fragments
+from casmi.fragment import FragmentConfig, Fragments, enumerate_fragments, select_by_weight
 
 RDLogger.DisableLog("rdApp.*")
 D13C = 1.0033548
@@ -69,13 +69,21 @@ class FragTable:
     hkeys: list  # (K,) "kind|element|order" of the fragment's first boundary bond ("" none)
 
 
-def frag_table(smiles: str, depth: int = 2, max_frag: int = 6000) -> FragTable | None:
+def frag_table(
+    smiles: str, depth: int = 2, max_frag: int = 6000, select=None, pool: int = 30000
+) -> FragTable | None:
+    """``select``: a BarrierTable; enumerate up to ``pool`` fragments and keep the ``max_frag``
+    most probable at the default energy (casmi.fragment.select_by_weight). None: the first
+    ``max_frag`` in enumeration order (022 / 023)."""
     m = Chem.MolFromSmiles(smiles)
     if m is None or m.GetNumBonds() == 0:
         return None
-    fr = enumerate_fragments(m, FragmentConfig(max_depth=depth, max_fragments=max_frag))
+    cap = pool if select is not None else max_frag
+    fr = enumerate_fragments(m, FragmentConfig(max_depth=depth, max_fragments=cap))
     if fr is None:
         return None
+    if select is not None:
+        fr = select_by_weight(m, fr, select.bond_p(m, X_DEFAULT), max_frag)
     sym = np.array([a.GetSymbol() for a in m.GetAtoms()])
     nh = np.array([a.GetTotalNumHs() for a in m.GetAtoms()])
     keep = np.flatnonzero(fr.depth > 0)
@@ -253,6 +261,7 @@ class PhysicsScorer:
         gamma: float | None = None,
         variants: str = "",
         cache_size: int = 48,  # fragment tables are several MB each (K x n_bonds matrices)
+        frag_select: bool = False,  # cap by physics weight, not enumeration order (frag_table)
     ):
         self.bar = BarrierTable(barriers)
         self.bt = BondTable(bond_table) if bond_table else None
@@ -262,6 +271,7 @@ class PhysicsScorer:
 
             self.proton = ProtonScorer(proton, fp_cache=5000)
         self.depth, self.max_frag, self.gamma = depth, max_frag, gamma
+        self.frag_select = frag_select
         self.variants = Variants(variants) if variants else None
         self._tabs: OrderedDict = OrderedDict()
         self._charge: OrderedDict = OrderedDict()
@@ -272,7 +282,7 @@ class PhysicsScorer:
         if key in self._tabs:
             self._tabs.move_to_end(key)
             return self._tabs[key]
-        t = frag_table(smiles, key[1], self.max_frag)
+        t = frag_table(smiles, key[1], self.max_frag, self.bar if self.frag_select else None)
         self._tabs[key] = t
         if len(self._tabs) > self.cache_size:
             self._tabs.popitem(last=False)
