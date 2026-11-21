@@ -201,10 +201,11 @@ def edge_params(smiles: str, edges: np.ndarray, bar) -> dict | None:
     }
 
 
-def collate_mols(mols: list) -> dict:
+def collate_mols(mols: list, d2: bool | None = None) -> dict:
     """List of mol_tensors (None allowed) -> padded numpy batch: x (M, N, A), edges as
     (M, E, 3) with -1 padding, mem (M, F, N), mass (M, F), depth (M, F), fmask (M, F),
-    amask (M, N), valid (M,)."""
+    amask (M, N), valid (M,). ``d2`` forces the D2 edge fields (needed when every molecule of
+    a batch is None); by default they are present when any molecule carries them."""
     ok = [m for m in mols if m is not None]
     n = max([m["x"].shape[0] for m in ok], default=1)
     f = max([m["mem"].shape[0] for m in ok], default=1)
@@ -220,7 +221,8 @@ def collate_mols(mols: list) -> dict:
         "amask": np.zeros((mm, n), bool),
         "valid": np.zeros(mm, bool),
     }
-    d2 = any(m is not None and "bE" in m for m in mols)
+    if d2 is None:
+        d2 = any(m is not None and "bE" in m for m in mols)
     if d2:
         ee = max(e, 1)
         out.update(
@@ -644,7 +646,7 @@ class PeakAtomModel(nn.Module):
                     None if m is None else {**m, **(edge_params(smiles[i], m["edges"], bar) or {})}
                     for m, i in zip(mols, idx, strict=True)
                 ]
-            mb = collate_mols(mols)
+            mb = collate_mols(mols, d2=self.cfg.d2)
             mb = {k: torch.from_numpy(v).to(dev) for k, v in mb.items()}
             n = len(idx)
             rep = lambda t, n=n: t.expand(n, *t.shape[1:])  # noqa: E731

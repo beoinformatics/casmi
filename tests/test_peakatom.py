@@ -247,3 +247,8 @@ def test_frag_select_keeps_most_probable_fragments():
     t = mol_tensors(smi, 32, bar_path)
     assert t["mem"].shape[0] == 32 and t["mem"][0].all()  # intact molecule first
     assert not np.array_equal(t["mass"], mol_tensors(smi, 32)["mass"])  # differs from enum order
+
+
+def test_collate_all_none_keeps_d2_fields():
+    mb = collate_mols([None, None], d2=True)
+    assert {"bE", "bs", "bring", "nall"} <= set(mb) and not mb["valid"].any()
