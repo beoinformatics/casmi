@@ -84,3 +84,15 @@ def test_low_precision_detects_rounded_masses():
     assert low_precision(np.float32([138.3, 96.1, 84.3, 69.1]))
     assert low_precision(np.float32([138.05, 96.04, 84.04]))
     assert not low_precision([138.0550, 96.0443, 84.0444, 69.0335])
+
+
+def test_low_signal_flags_flat_crowded_spectra():
+    import numpy as np
+
+    from casmi.io import low_signal
+
+    rng = np.random.default_rng(0)
+    assert low_signal(rng.uniform(0.1, 0.2, 400))  # hair-cut: many similar small peaks
+    clean = np.concatenate([[1.0, 0.6, 0.3], rng.uniform(0.0, 0.02, 80)])
+    assert not low_signal(clean)
+    assert not low_signal(rng.uniform(0.1, 0.2, 20))  # too few peaks to judge

@@ -70,11 +70,16 @@ def main() -> None:
     order = np.argsort(mol, kind="stable")
     bounds = np.searchsorted(mol[order], np.arange(len(iks) + 1))
     rows_of = [order[bounds[i] : bounds[i + 1]] for i in range(len(iks))]
+    q = pd.read_parquet("artifacts/spectrum_quality.parquet")
+    keep = q.usable.to_numpy()[spec]  # no low-precision or noise-dominated spectra
     if not a.all_energies:  # stepped-energy merges out: one unambiguous energy per spectrum
-        steps = pd.read_parquet("artifacts/ce_steps.parquet").ce_steps.to_numpy()
-        single = steps[spec] <= 1
-        rows_of = [ix[single[ix]] for ix in rows_of]
-        print(f"single-energy spectra only: {single.mean():.2f} of rows kept", flush=True)
+        keep &= q.ce_steps.to_numpy()[spec] <= 1
+    rows_of = [ix[keep[ix]] for ix in rows_of]
+    print(
+        f"quality filter (usable{'' if a.all_energies else ', single energy'}): "
+        f"{keep.mean():.2f} of rows kept",
+        flush=True,
+    )
     test = np.array([held_out(str(ik)) for ik in iks])
     use = np.random.default_rng(1).random(len(iks)) < a.share
     tr_m, te_m = np.flatnonzero(~test & use), np.flatnonzero(test & use)

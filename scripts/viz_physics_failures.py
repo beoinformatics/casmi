@@ -23,7 +23,7 @@ from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
 from casmi.bondtable import energy_per_dof
-from casmi.io import low_precision
+from casmi.io import low_precision, low_signal
 from casmi.physics import DA, LOW, PPM, PhysicsScorer, cosine
 
 W, H = 520, 220  # plot size (px)
@@ -111,7 +111,7 @@ def decoy_measured(lib, lib_ce, ik14: str, sign: float, prec: float, ce: float):
         if meta.ionization_mode.iat[r] != pol or abs(meta.precursor_mz.iat[r] - prec) > 0.02:
             continue
         m_, i_ = lib.spectrum(int(r))
-        if low_precision(m_) or len(m_) < 3:
+        if low_precision(m_) or len(m_) < 3 or low_signal(np.asarray(i_, float) ** 2):
             continue
         e = lib_ce[r] if r < len(lib_ce) else -1.0
         k = (0 if e > 0 else 1, abs(e - ce) if (e > 0 and np.isfinite(ce) and ce > 0) else 0)

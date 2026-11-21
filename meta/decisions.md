@@ -26,6 +26,11 @@ training library (MS-DIAL 27 %, MassBank 9 %, MoNA 6 %), none in np_holdout or t
 
 **Decision (user):** exclude them from scoring, gates and training of new models; detect with
 `casmi.io.low_precision`. Not used yet: may be revisited with a wide tolerance if needed.
+Same for noise-dominated spectra (many peaks of similar height, `casmi.io.low_signal`; user,
+2026-11-21): 0.3 % of enveda-180, 4.6 % of enveda-np-examples, up to 9 % of other sources.
+Per-spectrum flags: `artifacts/spectrum_quality.parquet` (`scripts/build_spectrum_quality.py`).
+Applies to training data and library references; validation and test queries stay as they are
+(the hidden test may contain such spectra).
 
 **What would change it:** evidence that the hidden test contains low-precision spectra (it is
 timsTOF, so unlikely).

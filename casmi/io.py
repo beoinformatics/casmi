@@ -116,3 +116,12 @@ def low_precision(mz, max_share: float = 0.9) -> bool:
         if (np.abs(mz * f - np.round(mz * f)) < 2e-4 * f).mean() > max_share:
             return True
     return False
+
+
+def low_signal(intensity, min_peaks: int = 50, max_median_share: float = 0.05) -> bool:
+    """True for noise-dominated spectra: many peaks of similar height (single-ion counts give the
+    'hair-cut' look; user, 2026-11-21). ``intensity`` linear (square library values first)."""
+    i = np.asarray(intensity, float)
+    if len(i) < min_peaks or i.max() <= 0:
+        return False
+    return float(np.median(i / i.max())) > max_median_share
