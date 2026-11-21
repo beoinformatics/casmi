@@ -1728,3 +1728,27 @@ Plan: `meta/plan_phantom_ions.md`. Gate: 398 within-formula queries (125 np_hold
   Bold: 95 % paired interval excludes 0. Base differs from stored cos_vAll in 7 queries (count_model skips spectra without in-range peaks; the shipped scorer counts them as 0).
 - Verdict: flat. Upper bound for any shift prior < +0.01 on nplib combined; per-molecule headroom on np only. Steps 1 (depth-aware table) and 4 (per-query adaptation) dropped. Global rules move truth and decoys together; next: fragment-identity table (steps 2–3).
 - **Side finding — the 024 gate number came from a different combination than 024 ships.** The ensemble gate (0.610 / 0.683) summed z(D) + z(Dphys) + z(physics) without re-standardising the model sum; D and Dphys correlate 0.97, so physics had about half weight. 024's `combine_scores` re-standardises, then adds physics at weight 1: gate-equivalent 0.563 / 0.672 (023: 0.573 / 0.668). Most of the gain is the physics weight: D + 0.5 physics 0.599 / 0.676 (vs 023 np +0.026, −0.003 .. +0.055); D + Dphys + 0.5 physics 0.610 / 0.680 (np +0.036, +0.006 .. +0.071). The weight was read off the holdout gate, not tuned on np_tune.
+
+## 2026-11-21 — Physics cosine: harder phantom / unexplained-peak penalties (worse)
+
+`scripts/phantom_gate.py`, 398 within-formula gate queries. Per spectrum cosine = √M · √Q · ρ;
+pen_g = √M · Q^g · ρ (phantom ions: predicted weight on no observed peak), miss_d = M^d · √Q · ρ
+(observed intensity the candidate cannot explain; user, 2026-11-21: enumeration is comprehensive,
+so unexplained peaks should cost), both_g_d. Change vs today's cosine (g = d = 0.5):
+
+| variant | np phys | np D+phys | np D+Dphys+phys | nplib phys | nplib D+phys | nplib D+Dphys+phys |
+|---|---|---|---|---|---|---|
+| pen_0.75 | −0.010 | **−0.040** | −0.017 | +0.001 | −0.000 | −0.001 |
+| pen_1.0 | −0.024 | **−0.041** | −0.016 | −0.006 | −0.007 | −0.006 |
+| pen_1.5 | **−0.028** | **−0.041** | −0.028 | −0.014 | **−0.022** | −0.023 |
+| miss_1.0 | −0.002 | −0.012 | −0.005 | −0.009 | −0.006 | −0.005 |
+| miss_1.5 | −0.006 | **−0.016** | −0.005 | **−0.015** | −0.012 | −0.012 |
+| miss_2.0 | −0.008 | **−0.020** | −0.003 | **−0.020** | **−0.024** | **−0.019** |
+| both_1.0_1.0 | −0.018 | **−0.039** | −0.020 | −0.006 | −0.012 | −0.007 |
+| both_1.0_2.0 | −0.023 | **−0.032** | −0.012 | −0.018 | **−0.024** | −0.018 |
+
+Bold: 95 % paired interval excludes 0. Every harder penalty loses; none gains anywhere. For the true
+structure the physics model leaves 11 % (np) / 30 % (nplib) of observed intensity unexplained (mostly
+non-sub-formula peaks: noise, contaminants), and the strongest decoy explains more than the truth in
+46 % / 32 % of queries, so harsher penalties promote decoys as often as the truth. Verdict: today's
+square-root cosine stays.

@@ -43,7 +43,8 @@ def main() -> None:
     ap.add_argument("--clusters", default="artifacts/peakiso/clusters")
     ap.add_argument("--test-share", type=float, default=0.2)
     ap.add_argument("--min-train", type=int, default=3)
-    ap.add_argument("--epochs", type=int, default=8)
+    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--patience", type=int, default=4, help="epochs without held-out gain")
     ap.add_argument("--out", default="artifacts/peakiso/profile_model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -74,6 +75,12 @@ def main() -> None:
     opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
     X = inputs(inv[tr], d.pol.to_numpy()[tr], d.eg.to_numpy()[tr])
     Q = torch.from_numpy(q[tr])
+    # held-out loss per epoch on the calibration structures (never trained on); keep the best
+    va = np.flatnonzero(d.cal.to_numpy())
+    Xva = inputs(inv[va], d.pol.to_numpy()[va], d.eg.to_numpy()[va])
+    Qva = torch.from_numpy(q[va])
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
+    best_ce, best_state, best_ep, stale = np.inf, None, 0, 0
     for ep in range(a.epochs):
         net.train()
         perm = torch.randperm(len(tr))
@@ -85,7 +92,26 @@ def main() -> None:
             loss.backward()
             opt.step()
             tot += float(loss.detach()) * len(i)
-        print(f"  epoch {ep + 1}: train CE {tot / len(tr):.4f}", flush=True)
+        sched.step()
+        net.eval()
+        with torch.no_grad():
+            ce_va = float(-(Qva * torch.log_softmax(net(Xva), -1)).sum(1).mean())
+        mark = ""
+        if ce_va < best_ce - 1e-4:
+            best_ce, best_ep, stale = ce_va, ep + 1, 0
+            best_state = {k: v.clone() for k, v in net.state_dict().items()}
+            mark = " *"
+        else:
+            stale += 1
+        print(
+            f"  epoch {ep + 1}: train CE {tot / len(tr):.4f}  held-out CE {ce_va:.4f}{mark}",
+            flush=True,
+        )
+        if stale >= a.patience:
+            print(f"  early stop: no held-out improvement for {a.patience} epochs", flush=True)
+            break
+    net.load_state_dict(best_state)
+    print(f"best epoch {best_ep}: held-out CE {best_ce:.4f}")
     net.eval()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     torch.save({"state": net.state_dict(), "nbits": NBITS, "hidden": 256}, a.out)
