@@ -214,10 +214,16 @@ def merge(out: Path) -> None:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir()
     t0 = time.time()
-    con.execute(
-        f"""COPY (SELECT *, key % {BUCKETS} AS b FROM read_parquet('{out}/parts/part_*.parquet'))
-            TO '{split}' (FORMAT parquet, PARTITION_BY (b))"""
-    )
+    # split part by part in Python: one part file in memory at a time
+    import pyarrow.parquet as pq
+
+    for i, f in enumerate(sorted((out / "parts").glob("part_*.parquet"))):
+        t = pq.read_table(f)
+        b = t.column("key").to_numpy() % BUCKETS
+        for j in np.unique(b):
+            d = split / f"b={j}"
+            d.mkdir(parents=True, exist_ok=True)
+            pq.write_table(t.filter(b == j), d / f"{i:05d}.parquet")
     print(f"  split into {BUCKETS} buckets, {time.time() - t0:.0f} s", flush=True)
     sums = ", ".join(f"sum({c}) AS {c}" for c in SUMS)
     for b in range(BUCKETS):
