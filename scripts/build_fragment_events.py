@@ -22,7 +22,9 @@ Output: artifacts/fragevents/
                           heavy-atom indices, ","-joined), ident, w_share (bond-model share of the
                           in-range weight), y, weight, share (observed intensity share
                           of the spectrum at the piece's ions: clean peaks fully, shared
-                          peaks split equally among their contenders)
+                          peaks split equally among their contenders), comb_m3..comb_p3
+                          (pieces with a clean peak: intensity shares at their H shifts -3..3,
+                          casmi.fragtable.clean_clusters; NaN otherwise)
 
   python scripts/build_fragment_events.py --structures 30000 --workers 3
 """
@@ -41,7 +43,7 @@ from build_fragment_table import init, select_jobs  # noqa: E402 (scripts/ on pa
 
 from casmi.bondtable import energy_per_dof
 from casmi.candidates.library import SpectralLibrary
-from casmi.fragtable import identities, observe
+from casmi.fragtable import clean_clusters, identities, observe
 from casmi.io import low_precision
 
 
@@ -64,6 +66,12 @@ def one_structure(job):
         x = energy_per_dof(ce, prec, t.n_all)
         w = bft._SC.weights(t, smiles, x, sign, ce)
         ob = observe(t.mass, lid, w, mz, np.asarray(it, float) ** 2, sign, prec)
+        # comb targets: for pieces with a clean peak, the intensities at their 7 H shifts
+        combs = {
+            c.lid: c.v / c.v.sum()
+            for c in clean_clusters(t.mass, lid, mz, np.asarray(it, float) ** 2, sign, prec)
+            if c.v.sum() > 0
+        }
         if ob is None:
             continue
         y = np.where(ob.status == 1, 1.0, 0.0)
@@ -94,14 +102,17 @@ def one_structure(job):
         wneg = len(negs) / max(n_keep, 1)
         for k, wt in [(k, 1.0) for k in keep_pos] + [(k, wneg) for k in keep_neg]:
             j = int(ob.ids[k])
+            comb = combs.get(j, np.full(7, np.nan))
             rows.append(
                 (ik14, row, pol, x, int(depth[j]), atoms[j], names[j], ob.w_share[k], y[k], wt)
                 + (float(share[k]),)
+                + tuple(float(v) for v in comb)
             )
     if not rows:
         return ik14, None
     cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
-    return ik14, pd.DataFrame(rows, columns=[*cols, "share"])
+    kcols = [f"comb_{k}" for k in ("m3", "m2", "m1", "0", "p1", "p2", "p3")]
+    return ik14, pd.DataFrame(rows, columns=[*cols, "share", *kcols])
 
 
 def main() -> None:
