@@ -20,7 +20,9 @@ Output: artifacts/fragevents/
   molecules.parquet       ik14, smiles
   events/part_*.parquet   ik14, row, pol, x (energy per mode, NaN unknown), depth, atoms (fragment
                           heavy-atom indices, ","-joined), ident, w_share (bond-model share of the
-                          in-range weight), y, weight
+                          in-range weight), y, weight, share (observed intensity share
+                          of the spectrum at the piece's ions: clean peaks fully, shared
+                          peaks split equally among their contenders)
 
   python scripts/build_fragment_events.py --structures 30000 --workers 3
 """
@@ -40,6 +42,7 @@ from build_fragment_table import init, select_jobs  # noqa: E402 (scripts/ on pa
 from casmi.bondtable import energy_per_dof
 from casmi.candidates.library import SpectralLibrary
 from casmi.fragtable import identities, observe
+from casmi.io import low_precision
 
 
 def one_structure(job):
@@ -55,6 +58,8 @@ def one_structure(job):
     rng = np.random.default_rng(seed)
     rows = []
     for row, mz, it, positive, prec, ce in spectra:
+        if low_precision(mz):  # excluded (decision 2026-11-21)
+            continue
         sign, pol = (1.0, "+") if positive else (-1.0, "-")
         x = energy_per_dof(ce, prec, t.n_all)
         w = bft._SC.weights(t, smiles, x, sign, ce)
@@ -74,6 +79,14 @@ def one_structure(job):
             k = pos_of[loc]
             if ob.status[k] == 2:
                 y[k] = 1.0 / c
+        # observed intensity share: clean peaks fully, shared peaks split among contenders
+        share = ob.int_clean.copy()
+        peak_share = {}
+        for pk, sh, _, _, _ in ob.shared:
+            peak_share[pk] = sh
+        for pk, locs in contenders.items():  # each distinct contender gets an equal part
+            for loc in locs:
+                share[pos_of[loc]] += peak_share[pk] / len(locs)
         keep_pos = np.flatnonzero(y > 0)
         negs = np.flatnonzero(ob.status == 0)
         n_keep = min(len(negs), max(min_neg, neg * len(keep_pos)))
@@ -83,11 +96,12 @@ def one_structure(job):
             j = int(ob.ids[k])
             rows.append(
                 (ik14, row, pol, x, int(depth[j]), atoms[j], names[j], ob.w_share[k], y[k], wt)
+                + (float(share[k]),)
             )
     if not rows:
         return ik14, None
     cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
-    return ik14, pd.DataFrame(rows, columns=cols)
+    return ik14, pd.DataFrame(rows, columns=[*cols, "share"])
 
 
 def main() -> None:
