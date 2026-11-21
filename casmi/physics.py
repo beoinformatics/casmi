@@ -291,6 +291,7 @@ class PhysicsScorer:
         frag_select: bool = False,  # cap by physics weight, not enumeration order (frag_table)
         profile: str = "",  # casmi.models.peakprofile checkpoint: learned H-shift shares
         profile_mix: float = 1.0,  # share of the learned profile vs the counted / fixed one
+        profile_all: bool = False,  # learned shares for every fragment, not only near peaks
         fragcorr: str = "",  # casmi.fragcorr table: per-fragment correction of the bond weights
         fragcorr_variant: str = "any",
         fragcorr_beta: float = 1.0,  # weight x correction^beta (0 = today's scorer)
@@ -310,6 +311,7 @@ class PhysicsScorer:
         self.cache_size = cache_size
         self.profile = None
         self.profile_mix = profile_mix
+        self.profile_all = profile_all
         self.fragcorr = None
         self.fragcorr_beta = fragcorr_beta
         if fragcorr:
@@ -405,15 +407,18 @@ class PhysicsScorer:
             return hp
         from casmi.models.peakprofile import energy_group
 
-        obs = np.sort(mz[(mz >= LOW) & (mz < prec - 0.5)])
-        if not len(obs):
-            return hp
-        ions = (t.mass + sign * M_PROTON)[:, None] + KS[None, :] * M_H
-        tol = np.maximum(ions * PPM * 1e-6, DA)
-        near = (
-            np.searchsorted(obs, ions - tol) < np.searchsorted(obs, ions + tol, side="right")
-        ).any(1)
-        rows = np.flatnonzero(near)
+        if self.profile_all:
+            rows = np.arange(len(t.mass))
+        else:
+            obs = np.sort(mz[(mz >= LOW) & (mz < prec - 0.5)])
+            if not len(obs):
+                return hp
+            ions = (t.mass + sign * M_PROTON)[:, None] + KS[None, :] * M_H
+            tol = np.maximum(ions * PPM * 1e-6, DA)
+            near = (
+                np.searchsorted(obs, ions - tol) < np.searchsorted(obs, ions + tol, side="right")
+            ).any(1)
+            rows = np.flatnonzero(near)
         if not len(rows):
             return hp
         key = (smiles, depth or self.depth)

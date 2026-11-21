@@ -139,12 +139,15 @@ def main() -> None:
     ap.add_argument("--decoys", type=int, default=3)
     ap.add_argument("--min-rank", type=int, default=3)
     ap.add_argument("--max-heavy", type=int, default=40)
+    ap.add_argument("--profile", default="", help="comb model for every fragment (PieceGNN)")
     ap.add_argument("--out", default="build/viz/physics_failures.html")
     a = ap.parse_args()
     sc = PhysicsScorer(
         f"{a.phys}/bond_barriers",
         bond_table=f"{a.phys}/bond_table_x.parquet",
         variants=f"{a.phys}/variants.json",
+        profile=a.profile,
+        profile_all=bool(a.profile),
     )
     with open(a.queries, "rb") as f:
         Q = pickle.load(f)
@@ -196,7 +199,8 @@ def main() -> None:
                     continue
                 x = energy_per_dof(ce, prec, t.n_all)
                 wt = sc.weights(t, smi[ik], x, sign, ce)
-                smz, swt = sc.variants.sticks(t, sign, wt, prec)
+                hp = sc.shift_shares(t, smi[ik], None, sign, prec, mz, x) if a.profile else None
+                smz, swt = sc.variants.sticks(t, sign, wt, prec, hp)
                 c = cosine(mz, it, smz, swt, prec)
                 rk = int(row["rank"]) if role == "truth" else int(row["rank"])
                 label = "True structure" if role == "truth" else "Decoy"
@@ -229,7 +233,8 @@ def main() -> None:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
-        "<h1>Physics score failures</h1><p class='sub'>Within-formula gate queries where today's "
+        f"<h1>Physics score failures{' · comb GNN' if a.profile else ''}</h1>"
+        "<p class='sub'>Within-formula gate queries where today's "
         "physics cosine ranks the true structure 3rd or worse. Each panel: observed spectrum "
         "pointing up (square-root intensity), the physics model's synthetic spectrum for one "
         "candidate pointing down. The observed half is the same in every panel of a case; only "

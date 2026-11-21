@@ -78,9 +78,13 @@ class ProfileModel:
 
     def __init__(self, path: str, cache_size: int = 200_000):
         ck = torch.load(path, map_location="cpu", weights_only=False)
-        if ck.get("nbits", NBITS) != NBITS:
-            raise ValueError(f"profile model {path}: nbits {ck.get('nbits')} != {NBITS}")
-        self.net = Net(NBITS + N_CONTEXT, ck.get("hidden", 256))
+        self.gnn = ck.get("arch") == "gnn"  # PieceGNN (scripts/peak_profile_gnn.py) or MLP
+        if self.gnn:
+            self.net = PieceGNN(ck.get("d", 128), ck.get("layers", 4))
+        else:
+            if ck.get("nbits", NBITS) != NBITS:
+                raise ValueError(f"profile model {path}: nbits {ck.get('nbits')} != {NBITS}")
+            self.net = Net(NBITS + N_CONTEXT, ck.get("hidden", 256))
         self.net.load_state_dict(ck["state"])
         self.net.eval()
         self._fp: OrderedDict = OrderedDict()
@@ -99,7 +103,6 @@ class ProfileModel:
         keys = [(s, pol, eg, int(d)) for s, d in zip(idents, depth, strict=True)]
         todo = [i for i, k in enumerate(keys) if k not in self._prof]
         if todo:
-            fp = np.stack([self._fingerprint(idents[i]) for i in todo])
             ctx = context(
                 [depth[i] for i in todo],
                 [pol] * len(todo),
@@ -107,7 +110,13 @@ class ProfileModel:
                 [heavy[i] for i in todo],
             )
             with torch.no_grad():
-                p = torch.softmax(self.net(torch.from_numpy(np.concatenate([fp, ctx], 1))), -1)
+                if self.gnn:
+                    g = collate_graphs([piece_graph(idents[i]) for i in todo])
+                    lg = self.net(g, torch.from_numpy(ctx), torch.arange(len(todo)))
+                else:
+                    fp = np.stack([self._fingerprint(idents[i]) for i in todo])
+                    lg = self.net(torch.from_numpy(np.concatenate([fp, ctx], 1)))
+                p = torch.softmax(lg, -1)
             for i, row in zip(todo, p.numpy().astype(float), strict=True):
                 self._prof[keys[i]] = row
         out = np.stack([self._prof[k] for k in keys])  # before eviction: all keys present
