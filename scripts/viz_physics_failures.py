@@ -85,7 +85,42 @@ def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.searchsorted(b, a - tol) < np.searchsorted(b, a + tol, side="right")
 
 
-def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
+def measured_cosine(m1, i1, m2, i2) -> float:
+    """Cosine of two measured spectra (library intensities are already square-rooted)."""
+    if not len(m1) or not len(m2):
+        return float("nan")
+    m2s = np.sort(m2)
+    i2s = np.asarray(i2, float)[np.argsort(m2)]
+    num = 0.0
+    for m_, v in zip(m1, i1, strict=True):
+        tol = max(m_ * PPM * 1e-6, DA)
+        lo, hi = np.searchsorted(m2s, m_ - tol), np.searchsorted(m2s, m_ + tol, side="right")
+        if hi > lo:
+            num += v * i2s[lo:hi].max()
+    return float(num / (np.linalg.norm(i1) * np.linalg.norm(i2) + 1e-12))
+
+
+def decoy_measured(lib, lib_ce, ik14: str, sign: float, prec: float, ce: float):
+    """The decoy's own measured spectrum: same polarity and precursor, high resolution,
+    energy closest to ``ce`` (known energies preferred). (mz, it, ce, source) or None."""
+    meta = lib.meta
+    rows = np.flatnonzero(meta.ik14.to_numpy() == ik14)
+    pol = "positive" if sign > 0 else "negative"
+    best, key = None, None
+    for r in rows:
+        if meta.ionization_mode.iat[r] != pol or abs(meta.precursor_mz.iat[r] - prec) > 0.02:
+            continue
+        m_, i_ = lib.spectrum(int(r))
+        if low_precision(m_) or len(m_) < 3:
+            continue
+        e = lib_ce[r] if r < len(lib_ce) else -1.0
+        k = (0 if e > 0 else 1, abs(e - ce) if (e > 0 and np.isfinite(ce) and ce > 0) else 0)
+        if key is None or k < key:
+            best, key = (np.asarray(m_, float), np.asarray(i_, float), e, meta.ingest_lib.iat[r]), k
+    return best
+
+
+def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "") -> str:
     """Observed (up, sqrt intensity) vs predicted (down, sqrt weight, merged to 0.01 Da)."""
     keep = (mz >= LOW) & (mz < prec - 0.5)
     mz, it = mz[keep], it[keep]
@@ -109,9 +144,8 @@ def mirror_svg(mz, it, smz, swt, prec, role: str) -> str:
     ]
     for t in np.linspace(x0, x1, 6):
         parts.append(f'<text x="{sx(t):.1f}" y="{H - 6}" text-anchor="middle">{t:.0f}</text>')
-    parts.append(
-        f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">measured: query spectrum (true structure) ↑</text>'
-    )
+    top_label = top_label or "measured: query spectrum (true structure)"
+    parts.append(f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">{html.escape(top_label)} ↑</text>')
     who = "true structure" if role == "truth" else "this decoy"
     parts.append(f'<text x="{PAD_L + 4}" y="{H - PAD_B - 4}">synthetic: {who} ↓</text>')
     for m_, v in zip(mz, io, strict=True):
@@ -170,6 +204,10 @@ def main() -> None:
     )
     with open(a.queries, "rb") as f:
         Q = pickle.load(f)
+    from casmi.candidates.library import SpectralLibrary
+
+    lib = SpectralLibrary("artifacts/library")
+    lib_ce = pd.read_parquet("artifacts/ce_inst_cache.parquet", columns=["ce"]).ce.to_numpy()
     w = pd.read_parquet(a.scores, columns=["qid", "split", "ik14", "is_answer", "cos_vAll"])
     w["rank"] = w.groupby("qid").cos_vAll.rank(ascending=False, method="min")
     truth = w[w.is_answer].groupby("qid").first()
@@ -196,7 +234,7 @@ def main() -> None:
             tr["n_cand"] = len(g)
             if tr["rank"] < a.min_rank:
                 continue
-            dec = g[~g.is_answer].head(a.decoys)
+            dec_all = g[~g.is_answer]
 
             # the spectrum with the most peaks, known energy preferred
             order = sorted(
@@ -209,6 +247,16 @@ def main() -> None:
             )
             mz, it, prec, sign, ce = spectra[order[-1]]
             mz, it = np.asarray(mz, float), np.asarray(it, float)
+            measured_dec = {}
+            for ik_d in dec_all.ik14:
+                fnd = decoy_measured(lib, lib_ce, ik_d, sign, prec, ce)
+                if fnd is not None:
+                    measured_dec[ik_d] = fnd
+                if len(measured_dec) >= a.decoys:
+                    break
+            if not measured_dec:  # no decoy with its own measured spectrum: not an example
+                continue
+            dec = dec_all[dec_all.ik14.isin(list(measured_dec))]
             panels = []
             # reference: every fragment of the true structure shows, equal weight, flat H shifts
             tt = sc.table(smi[tr.ik14])
@@ -230,36 +278,49 @@ def main() -> None:
                 t = sc.table(smi[ik])
                 if t is None:
                     continue
-                x = energy_per_dof(ce, prec, t.n_all)
-                wt = sc.weights(t, smi[ik], x, sign, ce)
+                # measured spectrum of THIS molecule: the query for the truth, the library for a
+                # decoy (never the truth's spectrum under a decoy's name)
+                if role == "truth":
+                    mz_m, it_m, ce_m, prec_m = mz, it, ce, prec
+                    top = "measured: query spectrum = true structure"
+                    meas_note = ""
+                else:
+                    mz_m, it_m, ce_m, src = measured_dec[ik]
+                    prec_m = prec
+                    e_txt = f"{ce_m:.0f} eV" if ce_m > 0 else "unknown CE"
+                    top = f"measured: this decoy ({e_txt}, {src})"
+                    meas_note = (
+                        f"its measured spectrum vs the true structure's: cosine "
+                        f"{measured_cosine(mz_m, it_m, mz, it):.2f}"
+                    )
+                x = energy_per_dof(ce_m, prec_m, t.n_all)
+                wt = sc.weights(t, smi[ik], x, sign, ce_m)
                 if a.appearance:  # predicted probability that the fragment is seen
                     feats, frac = fg.fragment_features(smi[ik], t)
                     wt = fg.appearance(feats, frac, t.depth, sign > 0, x)
-                hp = sc.shift_shares(t, smi[ik], None, sign, prec, mz, x) if a.profile else None
-                smz, swt = sc.variants.sticks(t, sign, wt, prec, hp)
-                c = cosine(mz, it, smz, swt, prec)
-                rk = int(row["rank"]) if role == "truth" else int(row["rank"])
+                hp = sc.shift_shares(t, smi[ik], None, sign, prec_m, mz_m, x) if a.profile else None
+                smz, swt = sc.variants.sticks(t, sign, wt, prec_m, hp)
+                c_query = cosine(mz, it, smz, swt, prec)  # synthetic vs the QUERY spectrum
+                rk = int(row["rank"])
                 n_dec = sum(1 for p_ in panels if "Synthetic spectrum: decoy" in p_)
-                label = (
-                    "Synthetic spectrum: true structure"
-                    if role == "truth"
-                    else f"Synthetic spectrum: decoy {n_dec + 1}"
-                )
+                label = "True structure" if role == "truth" else f"Decoy {n_dec + 1}"
+                kind = "true structure" if role == "truth" else f"decoy {n_dec + 1}"
                 panels.append(
                     f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[ik])}</div>'
                     f"<div><h3>{label} (physics rank {rk} of {int(tr.n_cand)})</h3>"
-                    f'<div class="meta">cosine this spectrum {c:.3f} · query mean '
-                    f"{row.cos_vAll:.3f}<br>{html.escape(smi[ik])}</div></div></div>"
-                    f"{mirror_svg(mz, it, smz, swt, prec, role)}</div>"
+                    f'<div class="meta">up: measured spectrum of this molecule · down: its '
+                    f"synthetic spectrum<br>synthetic vs query spectrum: cosine {c_query:.3f}"
+                    f"{' · ' + meas_note if meas_note else ''}<br>{html.escape(smi[ik])}</div>"
+                    f"</div></div><span hidden>Synthetic spectrum: {kind}</span>"
+                    f"{mirror_svg(mz_m, it_m, smz, swt, prec_m, role, top)}</div>"
                 )
             ce_txt = f"{ce:.0f} eV" if np.isfinite(ce) and ce > 0 else "unknown CE"
             pol = "positive" if sign > 0 else "negative"
             body.append(
                 f'<div class="case"><b>Query {html.escape(qid)}</b> (named after the first '
-                "block of the true structure's InChIKey). The measured spectrum (upper halves) is "
-                "the query's, i.e. the true structure's, and identical in every panel below; "
-                "only the synthetic lower halves change. The decoys' own measured spectra are "
-                "not shown. "
+                "block of the true structure's InChIKey). Each panel: up = that molecule's own "
+                "measured spectrum (the query for the true structure; the training library for a "
+                "decoy, closest energy), down = its synthetic spectrum. "
                 "Truth ranked "
                 f"{int(tr['rank'])} "
                 f"of {int(tr.n_cand)} by physics · spectrum shown: {pol}, {ce_txt}, precursor "
@@ -283,10 +344,11 @@ def main() -> None:
         f"<h1>Physics score failures{' · appearance GNN weights' if a.appearance else ''}"
         f"{' · comb GNN' if a.profile else ''}</h1>"
         "<p class='sub'>High-resolution spectra only. Within-formula gate queries where today's "
-        "physics cosine ranks the true structure 3rd or worse. Each panel: observed spectrum "
-        "pointing up (square-root intensity), the physics model's synthetic spectrum for one "
-        "candidate pointing down. The observed half is the same in every panel of a case; only "
-        "the synthetic half changes. Hover a stick for values.</p>"
+        "physics cosine ranks the true structure 3rd or worse. Each panel shows one molecule: "
+        "up its own measured spectrum (square-root intensity; for the true structure the query "
+        "spectrum, for a decoy its training-library spectrum closest in energy), down its "
+        "synthetic spectrum. Only decoys with a measured spectrum are shown, cases without any "
+        "are skipped. Hover a stick for values.</p>"
         f"{legend}{''.join(body)}</div></body></html>"
     )
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
