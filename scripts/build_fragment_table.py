@@ -10,7 +10,8 @@ polarity, so compounds with hundreds of spectra do not dominate. Na/K adduct spe
 out (their cation ions sit at other masses). Validation structures are excluded.
 
 Output (artifacts/fragtable/):
-  fragments.parquet   one row per key: kind (ident / loss / site, casmi.fragtable), polarity,
+  fragments/part_BB.parquet   one row per key, split by key into BUCKETS files: kind (ident /
+                      loss / site, casmi.fragtable), polarity,
                       depth, key string. loss and site rows sum the per-spectrum statuses of the
                       molecule's identities that share the key (n_mol counts structures once):
       n_mol, n_spec           structures / spectra with the piece in range
@@ -193,20 +194,50 @@ def flush(frames, shared, done, parts: Path, n: int) -> None:
     (parts / f"done_{n:05d}.txt").write_text("\n".join(done))
 
 
+BUCKETS = 64
+
+
 def merge(out: Path) -> None:
+    """Parts -> fragments/part_BB.parquet, one row per key. Two passes so no step has to hold
+    all keys (a single GROUP BY over ~215M rows spilled 34 GB and failed, 2026-11-21): split the
+    rows into BUCKETS by key, then group each bucket on its own."""
+    import shutil
+
     con = duckdb.connect()
-    con.execute("SET memory_limit='2GB'")
+    con.execute("SET memory_limit='3GB'")
+    con.execute("SET threads=2")
+    con.execute("SET preserve_insertion_order=false")
     con.execute(f"SET temp_directory='{out / 'tmp'}'")
-    sums = ", ".join(f"sum({c}) AS {c}" for c in SUMS)
+    con.execute("SET max_temp_directory_size='8GiB'")
+    split, dest = out / "buckets", out / "fragments"
+    shutil.rmtree(split, ignore_errors=True)
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir()
+    t0 = time.time()
     con.execute(
-        f"""COPY (
-          SELECT key, any_value(kind) AS kind, any_value(pol) AS pol, any_value(depth) AS depth,
-                 any_value(n_heavy) AS n_heavy, any_value(ident) AS ident, {sums}
-          FROM read_parquet('{out}/parts/part_*.parquet') GROUP BY key
-        ) TO '{out}/fragments.parquet' (FORMAT parquet)"""
+        f"""COPY (SELECT *, key % {BUCKETS} AS b FROM read_parquet('{out}/parts/part_*.parquet'))
+            TO '{split}' (FORMAT parquet, PARTITION_BY (b))"""
     )
+    print(f"  split into {BUCKETS} buckets, {time.time() - t0:.0f} s", flush=True)
+    sums = ", ".join(f"sum({c}) AS {c}" for c in SUMS)
+    for b in range(BUCKETS):
+        src = split / f"b={b}"
+        if not src.exists():
+            continue
+        con.execute(
+            f"""COPY (
+              SELECT key, any_value(kind) AS kind, any_value(pol) AS pol,
+                     any_value(depth) AS depth, any_value(n_heavy) AS n_heavy,
+                     any_value(ident) AS ident, {sums}
+              FROM read_parquet('{src}/*.parquet') GROUP BY key
+            ) TO '{dest}/part_{b:02d}.parquet' (FORMAT parquet)"""
+        )
+        if b % 16 == 15:
+            print(f"  merged {b + 1}/{BUCKETS} buckets, {time.time() - t0:.0f} s", flush=True)
+    shutil.rmtree(split)
+    f = f"'{dest}/part_*.parquet'"
     n, mols = con.execute(
-        f"SELECT count(*), max(n_mol) FROM '{out}/fragments.parquet' WHERE kind = 'ident'"
+        f"SELECT count(*), max(n_mol) FROM read_parquet({f}) WHERE kind = 'ident'"
     ).fetchone()
     print(f"{n} identities; most common in {mols:.0f} structures")
     print(
@@ -217,7 +248,7 @@ def merge(out: Path) -> None:
                  round(sum(n_shared) / sum(n_spec), 4) AS shared_only,
                  round(sum(n_unobs) / sum(n_spec), 4) AS unobserved,
                  round(sum(n_ctl) / sum(n_spec), 4) AS chance
-               FROM '{out}/fragments.parquet' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"""
+               FROM read_parquet({f}) GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"""
         )
         .df()
         .to_string(index=False)
