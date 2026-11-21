@@ -178,3 +178,67 @@ class SlotAppearance(FragAppearance):
             pooled.append(torch.einsum("rn,rnd->rd", a, z))
         mol = h.mean(0, keepdim=True).expand(len(masks), -1)
         return self.head(torch.cat([*pooled, mol, ctx], 1))[:, 0]
+
+
+# --- batched (dense, padded) readouts: many molecules per step ---------------------------------
+
+
+def pad_states(h: torch.Tensor, n_atoms: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Concatenated atom states (sum n, d) -> (M, n_max, d) and a validity mask (M, n_max)."""
+    n_max = max(n_atoms)
+    out = h.new_zeros(len(n_atoms), n_max, h.shape[1])
+    valid = h.new_zeros(len(n_atoms), n_max)
+    off = 0
+    for i, n in enumerate(n_atoms):
+        out[i, :n] = h[off : off + n]
+        valid[i, :n] = 1
+        off += n
+    return out, valid
+
+
+def dense_masks(frag: torch.Tensor, valid: torch.Tensor, adj: torch.Tensor):
+    """frag (M, R, n), valid (M, n), adj (M, n, n) -> fragment, cut, across, outside (M, R, n)."""
+    out = (1 - frag) * valid[:, None]
+    cut = frag * (torch.bmm(out, adj) > 0)
+    across = out * (torch.bmm(frag, adj) > 0)
+    return frag, cut, across, out
+
+
+def readout_groups_dense(net: FragAppearance, hp, valid, adj, frag, ctx):
+    """FragAppearance readout for (M, R) fragments at once -> (M, R) logits."""
+    f, cut, across, out = dense_masks(frag, valid, adj)
+    pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
+    cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    mean_f = pooled[0] / cnt[0]
+    feats = torch.cat(
+        [
+            mean_f,
+            pooled[0] / 10.0,
+            pooled[1] / cnt[1],
+            pooled[2] / cnt[2],
+            pooled[3] / cnt[3],
+            mol,
+            mean_f - mol,
+            ctx,
+        ],
+        2,
+    )
+    return net.head(feats)[..., 0]
+
+
+def readout_slot_dense(net: SlotAppearance, hp, valid, adj, frag, ctx):
+    """SlotAppearance readout for (M, R) fragments at once -> (M, R) logits."""
+    v = valid[:, None, :, None]  # (M, 1, n, 1)
+    z = (hp[:, None] + net.slot(frag.long())) * v  # (M, R, n, d)
+    for mlp in net.slot_mlps:
+        z = (z + mlp(z + torch.relu(torch.einsum("mnk,mrkd->mrnd", adj, z)))) * v
+    pooled = []
+    for k, m in enumerate((frag * valid[:, None], (1 - frag) * valid[:, None])):
+        s = net.att[k](z)[..., 0].masked_fill(m == 0, -1e9)
+        a = torch.softmax(s, 2) * (m.sum(2, keepdim=True) > 0)
+        pooled.append(torch.einsum("mrn,mrnd->mrd", a, z))
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    return net.head(torch.cat([*pooled, mol, ctx], 2))[..., 0]
