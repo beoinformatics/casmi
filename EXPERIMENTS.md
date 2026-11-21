@@ -1769,3 +1769,18 @@ square-root cosine stays.
 - Verdict: flat. The profile identifies pieces among same-formula alternatives (+0.125 MRR) but the H-shift split does not move molecule ranking: matched-peak agreement (ρ) is not where truth and decoys differ (residual diagnosis). Not shipped; the option stays off by default. A graph encoder for unseen pieces is not pursued on this evidence.
 - **Fragment collection** (`scripts/build_fragment_table.py`, all 224,441 training structures, 387k spectra; merged in key buckets → `artifacts/fragtable/fragments`, 5.1 GB): 84.6M piece identities, 14.6M loss keys, 466k cut-site keys. Training-side share of predicted weight on keys seen in ≥ 20 structures: identity 32–57 %, loss 38–63 %, cut site 95–98 %. Clean 3.3 % / 0.4 % (one / two cuts, positive), shared only 8–11 %, unobserved 85–95 %, chance 0.4–1.5 %. Not yet used for scoring (plan step 3c).
 - **Graph encoder (PieceGNN, 2026-11-21):** `casmi/models/peakprofile.PieceGNN` (atoms: element, aromatic, H, degree, open valence = cut atoms, ring; bonds: type, ring; 4 message-passing layers, d 128; sum / mean / cut-atom pooling + context → 7 logits; 405k parameters), `scripts/peak_profile_gnn.py`, same split, best epoch 17 → `artifacts/models/peakprofile_gnn1`. Test cross-entropy GNN 0.915 vs v3 1.025 (seen pieces 0.804 vs 0.841, below the per-piece lookup 0.821; unseen 1.116 vs 1.357). Train / held-out stay close (0.84 / 0.91) where v3 diverged. Open-set sub-challenge (model only, 18,594 test peaks, median 32 candidates): GNN 0.325 vs v3 0.321 (+0.004, −0.001 .. +0.008); unseen pieces 0.380 vs 0.340, seen 0.298 vs 0.312. Better profiles, hardly better at telling same-formula pieces apart; not gated in the physics scorer (v3's gate was flat).
+
+## 2026-11-21 — Per-fragment bond-weight correction from the fragment table (flat)
+
+`scripts/build_fragment_correction.py` → `artifacts/models/fragcorr_v1` (13.4M keys with ≥ 3 spectra; O observed vs E expected under the bond model, E from a per polarity × depth curve of appearance rate vs weight share; prior strength a by method of moments, 0.5–2.8); `casmi/fragcorr.py`: correction shrunk cut site → loss → identity, (O + a·c_parent)/(E + a), 1 without data; `PhysicsScorer(fragcorr=..., fragcorr_beta=β)`. Gate `scripts/fragcorr_gate.py`, 398 queries; "any" = clean + shared − chance, "clean" = clean only:
+
+| variant | np phys | np D+phys | np D+Dphys+phys | nplib phys | nplib D+phys | nplib D+Dphys+phys |
+|---|---|---|---|---|---|---|
+| any, β 0.5 | +0.023 | +0.019 | +0.025 | +0.016 | +0.002 | +0.003 |
+| any, β 1 | +0.016 | +0.015 | +0.019 | +0.020 | +0.001 | −0.001 |
+| clean, β 0.5 | −0.007 | −0.026 | −0.016 | −0.007 | −0.004 | −0.012 |
+| clean, β 1 | −0.044 | −0.036 | −0.030 | **−0.034** | −0.014 | −0.016 |
+
+Shipped 024 form (D + Dphys + 0.5 physics; base np 0.610 / nplib 0.680): any β 0.5 np +0.009 (−0.018 .. +0.038), nplib −0.007; clean β 0.5 nplib **−0.016**. Coverage of predicted weight (gate candidates; truth / decoys): identity 0.41 / 0.34 (np), 0.32 / 0.30 (nplib); loss 0.65 / 0.63, 0.49 / 0.59; cut site 0.97 / 0.98, 0.99 / 0.97. (The coverage columns also appear as "scores" in the report with large MRR: an artefact of ties — half the candidates have site coverage 1.0 and the report counts ties for the truth.)
+
+Verdict: flat. The "any" correction leans positive for physics alone (+0.016 .. +0.023, intervals across 0) and vanishes in the shipped combination; clean-only counts hurt. Not shipped. Learned version (fragment appearance GNN) in training.
