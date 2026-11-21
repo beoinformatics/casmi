@@ -1784,3 +1784,17 @@ square-root cosine stays.
 Shipped 024 form (D + Dphys + 0.5 physics; base np 0.610 / nplib 0.680): any β 0.5 np +0.009 (−0.018 .. +0.038), nplib −0.007; clean β 0.5 nplib **−0.016**. Coverage of predicted weight (gate candidates; truth / decoys): identity 0.41 / 0.34 (np), 0.32 / 0.30 (nplib); loss 0.65 / 0.63, 0.49 / 0.59; cut site 0.97 / 0.98, 0.99 / 0.97. (The coverage columns also appear as "scores" in the report with large MRR: an artefact of ties — half the candidates have site coverage 1.0 and the report counts ties for the truth.)
 
 Verdict: flat. The "any" correction leans positive for physics alone (+0.016 .. +0.023, intervals across 0) and vanishes in the shipped combination; clean-only counts hurt. Not shipped. Learned version (fragment appearance GNN) in training.
+
+## 2026-11-21 — Down-weighting peaks that every candidate explains (worse)
+
+`scripts/idf_gate.py`: per query and spectrum, share of the candidates with an ion at each observed peak; common_g weights observed intensities by (1 − share + 1/N)^g, idf by log((N+1)/(df+1)) + 1. Stopped at 375 of 398 queries (the last are the largest molecules, 4 GB per worker; user, 2026-11-21: the hidden test has no such molecules). Within-formula MRR (change; 95 % interval), physics alone / shipped 024 form:
+
+| variant | np phys (108 q) | np shipped | nplib phys (267 q) | nplib shipped |
+|---|---|---|---|---|
+| today | 0.457 | 0.612 | 0.598 | 0.678 |
+| common 0.5 | 0.442 (−0.015) | 0.600 (−0.012) | 0.582 (−0.016) | 0.669 (−0.009) |
+| common 1 | 0.407 (**−0.050**) | 0.582 (−0.029) | 0.573 (−0.025) | 0.660 (−0.018) |
+| common 2 | 0.382 (**−0.074**) | 0.553 (**−0.059**) | 0.527 (**−0.071**) | 0.636 (**−0.042**) |
+| idf | 0.453 (**−0.004**) | 0.601 (**−0.011**) | 0.593 (−0.005) | 0.665 (**−0.013**) |
+
+Monotone: the harder common peaks are down-weighted, the worse. Common peaks carry the consensus evidence against candidates that miss them (user's caveat, 2026-11-21). Not pursued; the "full weight for candidates that miss a common peak" variant is not tried.
