@@ -192,7 +192,7 @@ class PieceGNN(nn.Module):
     """Message passing over the piece's atoms and bonds; readout = sum, mean and cut-atom pool
     (atoms with open valence) + context -> 7 logits (softmax over H shifts -3..3)."""
 
-    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1, out_dim: int = 7):
         super().__init__()
         self.atom_emb = nn.ModuleList(nn.Embedding(c, d) for c in ATOM_CARD)
         self.bond_emb = nn.ModuleList(
@@ -208,7 +208,7 @@ class PieceGNN(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(2 * d, d),
             nn.GELU(),
-            nn.Linear(d, 7),
+            nn.Linear(d, out_dim),
         )
 
     def forward(self, g: dict, ctx: torch.Tensor, gsel: torch.Tensor) -> torch.Tensor:
@@ -228,3 +228,39 @@ class PieceGNN(nn.Module):
         cc = torch.zeros(n).index_add_(0, gi, cut[:, 0]).clamp(min=1)[:, None]
         pooled = torch.cat([s / 10.0, s / cnt, c / cc], 1)
         return self.head(torch.cat([pooled[gsel], ctx], 1))
+
+
+class GraphStore:
+    """Many piece graphs as flat arrays (atoms int8, edges int32, offsets): small in memory."""
+
+    def __init__(self, idents):
+        atoms, edges, bonds, na, ne = [], [], [], [], []
+        for s in idents:
+            a, e, b = piece_graph(s)
+            atoms.append(a.astype(np.int8))
+            edges.append(e.astype(np.int32))
+            bonds.append(b.astype(np.int8))
+            na.append(len(a))
+            ne.append(len(e))
+        self.atoms = np.concatenate(atoms)
+        self.edges = np.concatenate(edges) if edges else np.zeros((0, 2), np.int32)
+        self.bonds = np.concatenate(bonds) if bonds else np.zeros((0, 2), np.int8)
+        self.a_off = np.concatenate([[0], np.cumsum(na)])
+        self.e_off = np.concatenate([[0], np.cumsum(ne)])
+
+    def __len__(self) -> int:
+        return len(self.a_off) - 1
+
+    def batch(self, idx) -> dict:
+        """collate_graphs for graphs ``idx`` (edges re-indexed to the batch)."""
+        graphs = []
+        for i in idx:
+            a0, a1, e0, e1 = self.a_off[i], self.a_off[i + 1], self.e_off[i], self.e_off[i + 1]
+            graphs.append(
+                (
+                    self.atoms[a0:a1].astype(np.int64),
+                    self.edges[e0:e1].astype(np.int64),
+                    self.bonds[e0:e1].astype(np.int64),
+                )
+            )
+        return collate_graphs(graphs)
