@@ -1678,3 +1678,21 @@ discrimination unchanged. The early CHO gain of losses (225 queries) did not hol
   - full window: np 0.694 / nplib 0.459 vs D 0.687 / 0.481.
 - Verdict: the physics cosine as the model's score costs accuracy; the free per-fragment model (D) is better. Dropped; no GNN-barrier variant. Physics stays as a separate rescore term (023).
 - Fix found on the way: `collate_mols(..., d2=True)` keeps edge fields when a batch has no parsable molecule (b198e51).
+
+## 2026-11-21 — Dphys: D + physics-ranked fragments + physics log-weight input (not better)
+
+- `--reverse --frag-select --frag-logw`, otherwise D (init mergedz_judge, 20k steps, seed); RunPod 2 h, ~$1.45. Checkpoint `artifacts/models/peakatom_Dphys` (run dir was peakatom_Dfs).
+- Held-out training metrics: faster early (step 2k CE 0.299 vs D 0.337), level from ~4k; at 20k CE 0.218 vs 0.212, top-1 0.925 vs 0.922. Training CE lower throughout (0.201 vs 0.203 at the end).
+- Within-formula gate (398 queries; physics = stored cos_vAll from count_var, joined per candidate, reproduces D + physics 0.573 / 0.668):
+
+| | np | nplib | np CHO | nplib CHO |
+|---|---|---|---|---|
+| D alone (sim_pf) | 0.565 | 0.620 | 0.339 | 0.503 |
+| D combined (sim) | 0.565 | 0.650 | 0.354 | 0.543 |
+| D + physics (023) | 0.573 | 0.668 | | |
+| Dphys alone | 0.529 | 0.631 | 0.331 | 0.540 |
+| Dphys combined | 0.545 | 0.652 | 0.334 | 0.557 |
+| Dphys + physics | 0.548 | 0.673 | | |
+
+  Paired: Dphys + physics vs D + physics np −0.025 (−0.048 .. −0.005), nplib +0.005 (−0.010 .. +0.020); Dphys combined vs D combined np −0.020 (−0.049 .. +0.008), nplib +0.002. Full window np 0.679 / nplib 0.496 vs D 0.687 / 0.481.
+- Verdict: does not hold on np_holdout; not shipped, 023 stays. The physics weight as an input speeds learning but does not change where D ends up; physics helps as the separate rescore. Selection and log-weight input were tested together (one run), so the np loss cannot be assigned to either.
