@@ -1815,3 +1815,20 @@ User's design: a graph network over the whole molecule, the query fragment marke
 ## 2026-11-21 — Removing globally common fragments (experimental; flat)
 
 `scripts/common_gate.py`: the 54 pieces seen in ≥ 1 % of all training spectra (phenyl, benzyl, piperidine types; histogram: no piece is seen in more than 4.7 % of spectra, so the user's 50 % cut removes nothing) get zero predicted weight and their ion masses are dropped from every observed spectrum. 368 queries (30 skipped: candidates > 60 heavy atoms). Within-formula MRR, today → removed: np physics 0.448 → 0.425 (−0.023; −0.056 .. +0.010), np shipped 0.607 → 0.603 (−0.003); nplib physics 0.585 → 0.589 (+0.004), nplib shipped 0.670 → 0.670 (−0.000). Flat; kept as an experiment only.
+
+## 2026-11-21 — Appearance network in the physics score: four ways, none helps
+
+Network: `artifacts/models/fragapp_groups` (parent-aware, within-spectrum AUC 0.966 vs bond model 0.880). Within-formula MRR, change vs today's cosine (95 % interval); queries with candidates > 60 heavy atoms skipped (368 left: np 120, nplib 248).
+
+| use of the network (gate script) | np phys | np shipped | nplib phys | nplib shipped |
+|---|---|---|---|---|
+| today's cosine | 0.448 | 0.607 | 0.585 | 0.670 |
+| probability as fragment weight (`fragapp_gate`, app) | **−0.062** | **−0.042** | −0.027 | −0.003 |
+| sqrt(bond weight × probability) (app_mix) | **−0.035** | **−0.033** | +0.010 | +0.001 |
+| likelihood over the candidate's own pieces (`fraglik_gate`, ll; 115 queries, stopped) | **−0.286** | **−0.097** | **−0.298** | **−0.131** |
+| likelihood per mass bucket, presence only, eps 0.01 (`bucketlik_gate`) | **−0.075** | **−0.048** | **−0.079** | −0.023 |
+| cosine + 0.25 × bucket likelihood | −0.010 | **−0.017** | +0.007 | −0.003 |
+| known-CE spectra only (np 120, nplib 69 queries; base nplib 0.471 / 0.578): intensity-share cross-entropy, noise 1 % | −0.044 | −0.025 | −0.027 | −0.005 |
+| same, noise 5 % | **−0.053** | −0.031 | +0.001 | −0.010 |
+
+The per-piece likelihood favours candidates whose pieces are all improbable (not comparable across candidates); the bucket likelihood fixes that but ignores intensities; the intensity-share version is the closest to the cosine but still not better. Verdict: the network predicts which fragments of a molecule appear (AUC 0.966) but, used in the physics score in any of these forms, does not rank the true isomer higher; revisiting the missing-peak penalty with calibrated probabilities (user, 2026-11-21) did not change the earlier verdict. Same pattern as the H-shift profile network.
