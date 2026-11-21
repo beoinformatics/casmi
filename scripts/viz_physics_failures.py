@@ -138,6 +138,9 @@ def main() -> None:
     ap.add_argument("--min-rank", type=int, default=3)
     ap.add_argument("--max-heavy", type=int, default=40)
     ap.add_argument("--profile", default="", help="comb model for every fragment (PieceGNN)")
+    ap.add_argument(
+        "--appearance", default="", help="fragment weights from the appearance network (fragapp)"
+    )
     ap.add_argument("--out", default="build/viz/physics_failures.html")
     a = ap.parse_args()
     sc = PhysicsScorer(
@@ -147,6 +150,15 @@ def main() -> None:
         profile=a.profile,
         profile_all=bool(a.profile),
     )
+    if a.appearance:
+        import fragapp_gate as fg
+        import torch
+
+        from casmi.models.fragapp import FragAppearance
+
+        fg._NET = FragAppearance()
+        fg._NET.load_state_dict(torch.load(a.appearance, weights_only=False)["state"])
+        fg._NET.eval()
     with open(a.queries, "rb") as f:
         Q = pickle.load(f)
     w = pd.read_parquet(a.scores, columns=["qid", "split", "ik14", "is_answer", "cos_vAll"])
@@ -198,6 +210,9 @@ def main() -> None:
                     continue
                 x = energy_per_dof(ce, prec, t.n_all)
                 wt = sc.weights(t, smi[ik], x, sign, ce)
+                if a.appearance:  # predicted probability that the fragment is seen
+                    feats, frac = fg.fragment_features(smi[ik], t)
+                    wt = fg.appearance(feats, frac, t.depth, sign > 0, x)
                 hp = sc.shift_shares(t, smi[ik], None, sign, prec, mz, x) if a.profile else None
                 smz, swt = sc.variants.sticks(t, sign, wt, prec, hp)
                 c = cosine(mz, it, smz, swt, prec)
@@ -234,7 +249,8 @@ def main() -> None:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
-        f"<h1>Physics score failures{' · comb GNN' if a.profile else ''}</h1>"
+        f"<h1>Physics score failures{' · appearance GNN weights' if a.appearance else ''}"
+        f"{' · comb GNN' if a.profile else ''}</h1>"
         "<p class='sub'>Within-formula gate queries where today's "
         "physics cosine ranks the true structure 3rd or worse. Each panel: observed spectrum "
         "pointing up (square-root intensity), the physics model's synthetic spectrum for one "
