@@ -116,3 +116,115 @@ class ProfileModel:
         while len(self._prof) > self.cache_size:
             self._prof.popitem(last=False)
         return out
+
+
+# --- graph encoder of the piece (alternative to the fingerprint MLP) ----------------------------
+
+ELEMS = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I"]  # + other
+BOND = {1.0: 0, 2.0: 1, 3.0: 2, 1.5: 3}
+_PT = Chem.GetPeriodicTable()
+
+
+def piece_graph(ident: str):
+    """(atoms (n, 6) int: element, aromatic, H count, degree in the piece, open valence, in ring;
+    edges (e, 2) int both directions; bonds (e, 2) int: type, in ring). Open valence = default
+    valence - bond orders - H, i.e. the bonds the piece lost: it marks the cut atoms."""
+    m = Chem.MolFromSmiles(ident, sanitize=False)
+    if m is None or m.GetNumAtoms() == 0:
+        return np.zeros((1, 6), np.int64), np.zeros((0, 2), np.int64), np.zeros((0, 2), np.int64)
+    m.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(m)
+    ri = m.GetRingInfo()
+    atoms = []
+    for a in m.GetAtoms():
+        s = a.GetSymbol()
+        bo = sum(b.GetBondTypeAsDouble() for b in a.GetBonds())
+        h = a.GetTotalNumHs()
+        open_v = int(round(_PT.GetDefaultValence(a.GetAtomicNum()) - bo - h))
+        atoms.append(
+            (
+                ELEMS.index(s) if s in ELEMS else len(ELEMS),
+                int(a.GetIsAromatic()),
+                min(h, 4),
+                min(a.GetDegree(), 4),
+                min(max(open_v, 0), 2),
+                int(ri.NumAtomRings(a.GetIdx()) > 0),
+            )
+        )
+    edges, bonds = [], []
+    for b in m.GetBonds():
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        t = BOND.get(b.GetBondTypeAsDouble(), 0)
+        inr = int(ri.NumBondRings(b.GetIdx()) > 0)
+        edges += [(u, v), (v, u)]
+        bonds += [(t, inr), (t, inr)]
+    return (
+        np.array(atoms, np.int64),
+        np.array(edges, np.int64).reshape(-1, 2),
+        np.array(bonds, np.int64).reshape(-1, 2),
+    )
+
+
+ATOM_CARD = (len(ELEMS) + 1, 2, 5, 5, 3, 2)
+BOND_CARD = (4, 2)
+
+
+def collate_graphs(graphs: list) -> dict:
+    """Batch of piece_graph outputs -> flat node / edge tensors with a graph index per node."""
+    atoms, edges, bonds, gidx = [], [], [], []
+    off = 0
+    for g, (a, e, b) in enumerate(graphs):
+        atoms.append(a)
+        edges.append(e + off)
+        bonds.append(b)
+        gidx.append(np.full(len(a), g))
+        off += len(a)
+    return {
+        "atoms": torch.from_numpy(np.concatenate(atoms)),
+        "edges": torch.from_numpy(np.concatenate(edges)),
+        "bonds": torch.from_numpy(np.concatenate(bonds)),
+        "gidx": torch.from_numpy(np.concatenate(gidx)),
+        "n": len(graphs),
+    }
+
+
+class PieceGNN(nn.Module):
+    """Message passing over the piece's atoms and bonds; readout = sum, mean and cut-atom pool
+    (atoms with open valence) + context -> 7 logits (softmax over H shifts -3..3)."""
+
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+        super().__init__()
+        self.atom_emb = nn.ModuleList(nn.Embedding(c, d) for c in ATOM_CARD)
+        self.bond_emb = nn.ModuleList(
+            nn.ModuleList(nn.Embedding(c, d) for c in BOND_CARD) for _ in range(layers)
+        )
+        self.mlps = nn.ModuleList(
+            nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+            for _ in range(layers)
+        )
+        self.head = nn.Sequential(
+            nn.Linear(3 * d + N_CONTEXT, 2 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 7),
+        )
+
+    def forward(self, g: dict, ctx: torch.Tensor, gsel: torch.Tensor) -> torch.Tensor:
+        """``g``: collate_graphs batch; ``gsel`` (B,): graph of each example; ``ctx`` (B, 7)."""
+        a = g["atoms"]
+        h = sum(e(a[:, i]) for i, e in enumerate(self.atom_emb))
+        src, dst = g["edges"][:, 0], g["edges"][:, 1]
+        for emb, mlp in zip(self.bond_emb, self.mlps, strict=True):
+            eb = sum(e(g["bonds"][:, i]) for i, e in enumerate(emb))
+            msg = torch.zeros_like(h).index_add_(0, dst, torch.relu(h[src] + eb))
+            h = h + mlp(h + msg)
+        n, gi = g["n"], g["gidx"]
+        cnt = torch.zeros(n).index_add_(0, gi, torch.ones(len(gi))).clamp(min=1)[:, None]
+        s = torch.zeros(n, h.shape[1]).index_add_(0, gi, h)
+        cut = (a[:, 4] > 0).float()[:, None]
+        c = torch.zeros(n, h.shape[1]).index_add_(0, gi, h * cut)
+        cc = torch.zeros(n).index_add_(0, gi, cut[:, 0]).clamp(min=1)[:, None]
+        pooled = torch.cat([s / 10.0, s / cnt, c / cc], 1)
+        return self.head(torch.cat([pooled[gsel], ctx], 1))
