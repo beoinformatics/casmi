@@ -1752,3 +1752,19 @@ structure the physics model leaves 11 % (np) / 30 % (nplib) of observed intensit
 non-sub-formula peaks: noise, contaminants), and the strongest decoy explains more than the truth in
 46 % / 32 % of queries, so harsher penalties promote decoys as often as the truth. Verdict: today's
 square-root cosine stays.
+
+## 2026-11-21 — Peak-isomer sub-challenge and learned H-shift profiles in the physics scorer (flat)
+
+- **Data:** `scripts/build_peak_clusters.py` → `artifacts/peakiso/clusters`: every clean peak (one piece of the molecule explains it; isotope-suspect peaks excluded) of 90,000 training structures with the intensities at its piece's H shifts −3..+3; 498,292 clusters, 164,456 pieces.
+- **Model:** `casmi/models/peakprofile.py` (Morgan count fingerprint r2/512 of the piece + depth, polarity, energy group, size → MLP → softmax over 7 shifts), `scripts/peak_profile_model.py` (held-out early stopping). v3 = `artifacts/models/peakprofile_v3`: best epoch 7, held-out CE 1.023, test 1.025 (constant profile 1.720; v1 on 30k structures 1.12). On held-out pieces seen in training v3 0.845 vs a per-piece lookup 0.821 (floor of the observed profile's own entropy 0.28; lookup ≥ 0.75 even for pieces seen ≥ 20 times); unseen pieces 1.354.
+- **Sub-challenge** (rank the same-formula pieces for a clean peak; open set, median 32 candidates, test structures disjoint): chance 0.197, frequency prior 0.319, v3 0.322 (+0.125 over chance, +0.123 .. +0.126), top-1 0.29; calibration error 0.015 without pseudocounts. The gated prior (log count for seen pieces, fitted offset for unseen) scores 0.447 but exploits the pool construction (unseen pool pieces come only from held-out structures; 68 % of them are a test truth vs 12 % of seen ones), not counted.
+- **Physics integration:** `PhysicsScorer(profile=..., profile_mix=a)`: learned shares for fragments with an ion near an observed peak, counted table elsewhere; mix 0 = today's scorer (tested). Within-formula gate (`scripts/profile_gate.py`, 398 queries), change vs today's physics:
+
+| profile v3 | np phys | np D+phys | np D+Dphys+phys | nplib phys | nplib D+phys | nplib D+Dphys+phys |
+|---|---|---|---|---|---|---|
+| share 1.0 | −0.008 | −0.016 | −0.003 | −0.002 | −0.008 | −0.007 |
+| share 0.5 | −0.004 | −0.012 | −0.005 | +0.005 | −0.000 | −0.003 |
+
+  In the shipped 024 combination (physics at half weight; base np 0.610 / nplib 0.680): share 1.0 np −0.012 (−0.045 .. +0.022), nplib +0.000; share 0.5 np −0.024 (−0.050 .. −0.000), nplib −0.004. All intervals but one span 0. The early +0.079 (nplib, 33 queries, v1) was noise.
+- Verdict: flat. The profile identifies pieces among same-formula alternatives (+0.125 MRR) but the H-shift split does not move molecule ranking: matched-peak agreement (ρ) is not where truth and decoys differ (residual diagnosis). Not shipped; the option stays off by default. A graph encoder for unseen pieces is not pursued on this evidence.
+- **Fragment collection** (`scripts/build_fragment_table.py`, all 224,441 training structures, 387k spectra; merged in key buckets → `artifacts/fragtable/fragments`, 5.1 GB): 84.6M piece identities, 14.6M loss keys, 466k cut-site keys. Training-side share of predicted weight on keys seen in ≥ 20 structures: identity 32–57 %, loss 38–63 %, cut site 95–98 %. Clean 3.3 % / 0.4 % (one / two cuts, positive), shared only 8–11 %, unobserved 85–95 %, chance 0.4–1.5 %. Not yet used for scoring (plan step 3c).
