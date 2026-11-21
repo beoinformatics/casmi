@@ -110,6 +110,9 @@ class ProfileModel:
                 p = torch.softmax(self.net(torch.from_numpy(np.concatenate([fp, ctx], 1))), -1)
             for i, row in zip(todo, p.numpy().astype(float), strict=True):
                 self._prof[keys[i]] = row
-            while len(self._prof) > self.cache_size:
-                self._prof.popitem(last=False)
-        return np.stack([self._prof[k] for k in keys])
+        out = np.stack([self._prof[k] for k in keys])  # before eviction: all keys present
+        for k in keys:
+            self._prof.move_to_end(k)
+        while len(self._prof) > self.cache_size:
+            self._prof.popitem(last=False)
+        return out

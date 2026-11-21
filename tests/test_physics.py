@@ -181,3 +181,14 @@ def test_learned_shift_profile_is_optional_and_local(tmp_path):
     assert changed.any() and not changed.all()
     assert np.allclose(hp[changed].argmax(1), list(KS).index(0))
     assert np.allclose(hp.sum(1), 1.0)
+
+
+def test_profile_cache_eviction_keeps_requested_rows(tmp_path):
+    from casmi.models.peakprofile import ProfileModel
+
+    pm = ProfileModel(_profile_ckpt(tmp_path / "p.pt", [0, 0, 0, 1, 0, 0, 0]), cache_size=2)
+    names = ["[CH3]", "[CH2][OH]", "[CH3][O]", "[cH]1[cH][cH][c][cH][cH]1"]
+    pm.profiles(names[:2], [1, 1], [1, 2], True, 1)
+    out = pm.profiles(names, [1, 1, 1, 1], [1, 2, 2, 6], True, 1)  # 2 cached + 2 new > cache
+    assert out.shape == (4, 7) and np.allclose(out.sum(1), 1.0)
+    assert len(pm._prof) == 2
