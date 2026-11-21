@@ -27,7 +27,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 from train_fragapp_fast import build_cache, held_out, unpack  # noqa: E402
 
 from casmi.models.ckpt import save_epoch  # noqa: E402
-from casmi.models.fragapp import CurveAppearance, pad_states, readout_curve_dense  # noqa: E402
+from casmi.models.fragapp import (  # noqa: E402
+    CurveAppearance,
+    CurveCombAppearance,
+    pad_states,
+    readout_curve_comb_dense,
+    readout_curve_dense,
+)
 
 
 def main() -> None:
@@ -45,6 +51,12 @@ def main() -> None:
         help="keep stepped-energy spectra (default: single-energy spectra only, user 2026-11-21)",
     )
     ap.add_argument("--init", default="", help="start from this checkpoint's weights")
+    ap.add_argument(
+        "--comb-weight",
+        type=float,
+        default=0.0,
+        help="> 0: second head for H-shift combs (clean pieces), loss weight",
+    )
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -94,10 +106,18 @@ def main() -> None:
         f"energy known for {KNOWN.mean():.2f} of rows",
         flush=True,
     )
-    net = CurveAppearance()
+    use_comb = a.comb_weight > 0
+    net = CurveCombAppearance() if use_comb else CurveAppearance()
     if a.init:
-        net.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False)["state"])
-        print(f"warm start from {a.init}", flush=True)
+        st = torch.load(a.init, map_location="cpu", weights_only=False)["state"]
+        missing, _ = net.load_state_dict(st, strict=False)
+        print(f"warm start from {a.init} (new: {sorted({k.split('.')[0] for k in missing})})")
+    COMB = rz.get("comb")
+    if use_comb:
+        has = np.isfinite(COMB).all(1)
+        tr_rows = np.concatenate([rows_of[m] for m in tr_m])
+        q_mean = COMB[tr_rows[has[tr_rows]]].mean(0)
+        print(f"comb targets on {has.mean():.3f} of rows", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
 
@@ -114,7 +134,7 @@ def main() -> None:
             ix = rows_of[m]
             k = int(n_atoms[m])
             frag = torch.from_numpy(unpack(rz["bits"][ix], k))[None]
-            ls = readout_curve_dense(
+            args = (
                 net,
                 hp[i : i + 1, :k],
                 valid[i : i + 1, :k],
@@ -123,9 +143,23 @@ def main() -> None:
                 CTX[ix][None],
                 torch.from_numpy(LOGX[ix])[None],
                 torch.from_numpy(KNOWN[ix])[None],
-            )[0]
-            out.append((ix, ls))
+            )
+            if use_comb:
+                ls, cl = readout_curve_comb_dense(*args)
+                out.append((ix, ls[0], cl[0]))
+            else:
+                out.append((ix, readout_curve_dense(*args)[0], None))
         return out
+
+    def comb_loss(ix, cl):
+        """Cross-entropy of observed vs predicted H-shift shares on clean pieces (sum, count)."""
+        if cl is None:
+            return 0.0, 0
+        j = np.flatnonzero(has[ix])
+        if not len(j):
+            return 0.0, 0
+        q = torch.from_numpy(COMB[ix[j]])
+        return -(q * torch.log_softmax(cl[j], -1)).sum(), len(j)
 
     def spectrum_loss(ix, ls):
         """Shared-budget cross-entropy, summed over the molecule's spectra; and their count."""
@@ -153,13 +187,20 @@ def main() -> None:
     def evaluate(mols):
         net.eval()
         tot, n = 0.0, 0
+        comb_tot, comb_n, comb_base = 0.0, 0, 0.0
         shift_o, shift_p = [], []
         with torch.no_grad():
             for b in range(0, len(mols), 16):
-                for ix, ls in molecule_logs(mols[b : b + 16]):
+                for ix, ls, cl in molecule_logs(mols[b : b + 16]):
                     ce, k = spectrum_loss(ix, ls)
                     tot += float(ce)
                     n += k
+                    cc, kc = comb_loss(ix, cl)
+                    comb_tot += float(cc)
+                    comb_n += kc
+                    if kc:
+                        q = COMB[ix[has[ix]]]
+                        comb_base += float(-(q * np.log(q_mean)).sum())
                     # within-molecule energy shift of the share-weighted fragment size
                     sp = spec[ix]
                     per = {}
@@ -187,7 +228,8 @@ def main() -> None:
                                 shift_p.append(vals[i2][2] - vals[i1][2])
         so, sp_ = np.array(shift_o), np.array(shift_p)
         agree = float((np.sign(so) == np.sign(sp_)).mean()) if len(so) else np.nan
-        return tot / max(n, 1), float(np.median(so)), float(np.median(sp_)), agree, len(so)
+        comb = (comb_tot / comb_n, comb_base / comb_n) if comb_n else (np.nan, np.nan)
+        return tot / max(n, 1), float(np.median(so)), float(np.median(sp_)), agree, len(so), comb
 
     rng = np.random.default_rng(0)
     best, best_ep, stale = np.inf, 0, 0
@@ -196,35 +238,50 @@ def main() -> None:
         perm = rng.permutation(tr_m)
         tot, n, t0 = 0.0, 0, time.time()
         for b in range(0, len(perm), a.mols):
-            loss, k = 0.0, 0
-            for ix, ls in molecule_logs(perm[b : b + a.mols]):
+            loss, k, closs, ck = 0.0, 0, 0.0, 0
+            for ix, ls, cl in molecule_logs(perm[b : b + a.mols]):
                 ce, kk = spectrum_loss(ix, ls)
                 loss = loss + ce
                 k += kk
+                cc, kc = comb_loss(ix, cl)
+                closs = closs + cc
+                ck += kc
             loss = loss / max(k, 1)
+            if ck:
+                loss = loss + a.comb_weight * closs / ck
             opt.zero_grad()
             loss.backward()
             opt.step()
             tot += float(loss.detach()) * k
             n += k
         sched.step()
-        ce, s_obs, s_pred, agree, npair = evaluate(te_m)
-        mark = " *" if ce < best - 1e-5 else ""
+        ce, s_obs, s_pred, agree, npair, (cce, cbase) = evaluate(te_m)
+        crit = ce + (a.comb_weight * cce if use_comb else 0.0)
+        mark = " *" if crit < best - 1e-5 else ""
         if mark:
-            best, best_ep, stale = ce, ep + 1, 0
+            best, best_ep, stale = crit, ep + 1, 0
         else:
             stale += 1
-        save_epoch(a.out, net, opt, ep + 1, {"ce": ce, "shift_pred": s_pred}, best=bool(mark))
+        save_epoch(
+            a.out,
+            net,
+            opt,
+            ep + 1,
+            {"ce": ce, "shift_pred": s_pred, "comb_ce": cce},
+            best=bool(mark),
+        )
         print(
             f"  epoch {ep + 1}: train CE {tot / max(n, 1):.4f}  held-out CE {ce:.4f}{mark}  "
             f"energy shift of fragment size (atoms), {npair} pairs: observed {s_obs:+.2f}, "
-            f"predicted {s_pred:+.2f}, same direction {agree:.2f}  ({time.time() - t0:.0f} s)",
+            f"predicted {s_pred:+.2f}, same direction {agree:.2f}"
+            + (f"  comb CE {cce:.4f} (constant {cbase:.4f})" if use_comb else "")
+            + f"  ({time.time() - t0:.0f} s)",
             flush=True,
         )
         if stale >= a.patience:
             print("  early stop")
             break
-    print(f"best epoch {best_ep}: held-out CE {best:.4f} -> {a.out}")
+    print(f"best epoch {best_ep}: held-out criterion {best:.4f} -> {a.out}")
 
 
 if __name__ == "__main__":

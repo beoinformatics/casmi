@@ -49,8 +49,11 @@ def build_cache(events: Path) -> None:
     t0 = time.time()
     cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
     files = sorted(glob.glob(f"{events}/events/part_*.parquet"))
-    if "share" in pq.ParquetFile(files[0]).schema_arrow.names:
+    names = pq.ParquetFile(files[0]).schema_arrow.names
+    if "share" in names:
         cols.append("share")
+    kcols = [c for c in names if c.startswith("comb_")]
+    cols += kcols
     d = pd.concat(pq.read_table(f, columns=cols).to_pandas() for f in files).reset_index(drop=True)
     smi = pd.read_parquet(events / "molecules.parquet").set_index("ik14").smiles
     iks = sorted(d.ik14.unique())
@@ -85,6 +88,7 @@ def build_cache(events: Path) -> None:
         size=size,
         x=d.x.to_numpy(np.float32),
         share=(d.share if "share" in d else pd.Series(np.zeros(len(d)))).to_numpy(np.float32),
+        comb=(d[kcols].to_numpy(np.float32) if kcols else np.full((len(d), 7), np.nan, np.float32)),
     )
     d[["ident"]].to_parquet(cache / "ident.parquet")
     flat = {}

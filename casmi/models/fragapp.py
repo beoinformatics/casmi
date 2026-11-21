@@ -295,3 +295,46 @@ def readout_curve_dense(net: CurveAppearance, hp, valid, adj, frag, ctx, logx, k
         2,
     )
     return net.curve(net.head(feats), logx, known)
+
+
+class CurveCombAppearance(CurveAppearance):
+    """One trunk, two heads (user, 2026-11-21): the breakdown curve (as CurveAppearance; energy
+    only through the curve) and a comb head giving the shares of the fragment's ion at H shifts
+    -3..3 (7 logits; this head does see the energy, since combs change with it)."""
+
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+        super().__init__(d, layers, dropout)
+        self.comb = nn.Sequential(
+            nn.Linear(7 * d + N_CTX, 2 * d),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 7),
+        )
+
+
+def readout_curve_comb_dense(net, hp, valid, adj, frag, ctx, logx, known):
+    """(log strength (M, R), comb logits (M, R, 7))."""
+    f, cut, across, out = dense_masks(frag, valid, adj)
+    pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
+    cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    mean_f = pooled[0] / cnt[0]
+    base = torch.cat(
+        [
+            mean_f,
+            pooled[0] / 10.0,
+            pooled[1] / cnt[1],
+            pooled[2] / cnt[2],
+            pooled[3] / cnt[3],
+            mol,
+            mean_f - mol,
+        ],
+        2,
+    )
+    ctx_curve = ctx.clone()
+    ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
+    ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
+    return ls, net.comb(torch.cat([base, ctx], 2))
