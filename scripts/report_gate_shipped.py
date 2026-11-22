@@ -9,6 +9,8 @@ import sys
 import numpy as np
 import pandas as pd
 
+NAMES = {"base": "Simple Physics", "curve": "Learned Physics"}
+
 
 def z(x):
     return (x - x.mean()) / (x.std() + 1e-9)
@@ -46,7 +48,7 @@ r = pd.DataFrame(out)
 rng = np.random.default_rng(0)
 n = r.groupby("split").size().to_dict()
 print(f"queries: {n}")
-print(f"{'variant':10s} | np phys | np shipped | nplib phys | nplib shipped")
+print(f"{'variant':16s} | np phys | np shipped | nplib phys | nplib shipped")
 for v in ["base", *V]:
     cells = []
     for sp in ("np_holdout", "nplib_holdout"):
@@ -59,4 +61,4 @@ for v in ["base", *V]:
             d = (xv - x[f"base|{c}"]).to_numpy()
             lo, hi = np.percentile(d[rng.integers(0, len(d), (2000, len(d)))].mean(1), [2.5, 97.5])
             cells.append(f"{xv.mean():.3f} ({d.mean():+.3f}; {lo:+.3f}..{hi:+.3f})")
-    print(f"{v:10s} | " + " | ".join(cells))
+    print(f"{NAMES.get(v, v):16s} | " + " | ".join(cells))

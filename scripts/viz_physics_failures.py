@@ -369,7 +369,7 @@ def main() -> None:
                 kind = "true structure" if role == "truth" else f"decoy {n_dec + 1}"
                 panels.append(
                     f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[ik])}</div>'
-                    f"<div><h3>{label} (physics rank {rk} of {int(tr.n_cand)})</h3>"
+                    f"<div><h3>{label} (Simple Physics rank {rk} of {int(tr.n_cand)})</h3>"
                     f'<div class="meta">up: measured spectrum of this molecule · down: its '
                     f"synthetic spectrum<br>synthetic vs query spectrum: cosine {c_query:.3f}"
                     f"{' · ' + meas_note if meas_note else ''}<br>{html.escape(smi[ik])}</div>"
@@ -403,11 +403,12 @@ def main() -> None:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
-        f"<h1>Physics score failures{' · curve + comb model' if a.curve else ''}"
+        f"<h1>Physics score failures{' · Learned Physics (curve + comb model)' if a.curve else ''}"
         f"{' · appearance GNN weights' if a.appearance else ''}"
         f"{' · comb GNN' if a.profile else ''}</h1>"
-        "<p class='sub'>High-resolution spectra only. Within-formula gate queries where today's "
-        "physics cosine ranks the true structure 3rd or worse. Each panel shows one molecule: "
+        "<p class='sub'>High-resolution spectra only. Within-formula gate queries where "
+        "Simple Physics (bond-weight physics, submissions 022-024) ranks the true structure "
+        "3rd or worse. Each panel shows one molecule: "
         "up its own measured spectrum (square-root intensity; for the true structure the query "
         "spectrum, for a decoy its training-library spectrum closest in energy), down its "
         "synthetic spectrum. Only decoys with a measured spectrum are shown, cases without any "

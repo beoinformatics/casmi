@@ -1,5 +1,7 @@
-"""Within-formula gate for synthetic spectra from the curve + comb model (casmi.models.fragapp
-CurveCombAppearance; scripts/viz_physics_failures.curve_spectrum) against today's physics.
+"""Within-formula gate for synthetic spectra from Learned Physics (the curve + comb model,
+casmi.models.fragapp.CurveCombAppearance; scripts/viz_physics_failures.curve_spectrum) against
+Simple Physics
+(bond weights, submissions 022-024): column base = Simple Physics, curve = Learned Physics.
 
 Per candidate (high-resolution query spectra only; queries with candidates > --max-heavy heavy
 atoms skipped): mean cosine and mean Spearman rank correlation (every mass where either side has
