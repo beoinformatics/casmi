@@ -345,7 +345,7 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
         mz, it = np.asarray(mz, float), np.asarray(it, float)
         add = adduct_of(prec, neutral)
         cells.append(
-            f'<div class="rlab"><b>query spectrum {si + 1}</b><br>{html.escape(add)} · '
+            f'<div class="rlab"><b>query spectrum {si + 1}</b><br>adduct {html.escape(add)}<br>'
             f"{e_txt(ce)}<br>precursor {prec:.4f}<br>{len(mz)} peaks</div>"
         )
         for ik, _ll, _cs, _t, per in show:
