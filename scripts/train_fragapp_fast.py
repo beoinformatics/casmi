@@ -44,20 +44,22 @@ MAX_ATOMS = 128
 
 
 def build_cache(events: Path) -> None:
+    """Stream the event files one at a time into compact numeric arrays (text columns are never
+    held for all rows at once: the merged sets reach tens of millions of rows); duplicates of
+    (spectrum, fragment) across merged sets are dropped at the end."""
     cache = events / "cache"
     cache.mkdir(exist_ok=True)
     t0 = time.time()
-    cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
     files = sorted(glob.glob(f"{events}/events/*part_*.parquet"))
     names = pq.ParquetFile(files[0]).schema_arrow.names
-    if "share" in names:
-        cols.append("share")
     kcols = [c for c in names if c.startswith("comb_")]
+    cols = ["ik14", "row", "pol", "x", "depth", "atoms", "w_share", "y", "weight"]
+    cols += ["share"] if "share" in names else []
     cols += kcols
-    d = pd.concat(pq.read_table(f, columns=cols).to_pandas() for f in files).reset_index(drop=True)
-    d = d.drop_duplicates(["row", "atoms"]).reset_index(drop=True)  # merged event sets overlap
     smi = pd.read_parquet(events / "molecules.parquet").set_index("ik14").smiles
-    iks = sorted(d.ik14.unique())
+    iks = sorted(
+        set().union(*(set(pq.read_table(f, columns=["ik14"]).column(0).to_pylist()) for f in files))
+    )
     graphs, keep = {}, []
     for ik in iks:
         g = mol_graph(smi[ik])
@@ -65,41 +67,57 @@ def build_cache(events: Path) -> None:
             graphs[ik] = g
             keep.append(ik)
     mol_id = {ik: i for i, ik in enumerate(keep)}
-    d = d[d.ik14.isin(mol_id)].reset_index(drop=True)
-    m = d.ik14.map(mol_id).to_numpy(np.int32)
-    bits = np.zeros((len(d), 2), np.uint64)
-    size = np.zeros(len(d), np.int32)
-    for i, s in enumerate(d.atoms.to_numpy()):
-        for a in map(int, s.split(",")):
-            bits[i, a >> 6] |= np.uint64(1) << np.uint64(a & 63)
-            size[i] += 1
     n_atoms = np.array([graphs[ik][0].shape[0] for ik in keep], np.int32)
-    ctx = context(d.depth.to_numpy(), d.pol.to_numpy() == "+", d.x.to_numpy(), size / n_atoms[m])
-    np.savez(
-        cache / "rows.npz",
-        mol=m,
-        bits=bits,
-        ctx=ctx,
-        y=d.y.to_numpy(np.float32),
-        weight=d.weight.to_numpy(np.float32),
-        w_share=d.w_share.to_numpy(np.float32),
-        depth=d.depth.to_numpy(np.int8),
-        pos=(d.pol.to_numpy() == "+"),
-        row=d.row.to_numpy(np.int64),
-        size=size,
-        x=d.x.to_numpy(np.float32),
-        share=(d.share if "share" in d else pd.Series(np.zeros(len(d)))).to_numpy(np.float32),
-        comb=(d[kcols].to_numpy(np.float32) if kcols else np.full((len(d), 7), np.nan, np.float32)),
-    )
-    d[["ident"]].to_parquet(cache / "ident.parquet")
+    parts: dict[str, list] = {}
+    for f in files:
+        d = pq.read_table(f, columns=cols).to_pandas()
+        d = d[d.ik14.isin(mol_id)]
+        m = d.ik14.map(mol_id).to_numpy(np.int32)
+        bits = np.zeros((len(d), 2), np.uint64)
+        size = np.zeros(len(d), np.int32)
+        for i, s_ in enumerate(d.atoms.to_numpy()):
+            for at in map(int, s_.split(",")):
+                bits[i, at >> 6] |= np.uint64(1) << np.uint64(at & 63)
+                size[i] += 1
+        pos = d.pol.to_numpy() == "+"
+        arrays = {
+            "mol": m,
+            "bits": bits,
+            "ctx": context(d.depth.to_numpy(), pos, d.x.to_numpy(), size / n_atoms[m]),
+            "y": d.y.to_numpy(np.float32),
+            "weight": d.weight.to_numpy(np.float32),
+            "w_share": d.w_share.to_numpy(np.float32),
+            "depth": d.depth.to_numpy(np.int8),
+            "pos": pos,
+            "row": d.row.to_numpy(np.int64),
+            "size": size,
+            "x": d.x.to_numpy(np.float32),
+            "share": (d["share"] if "share" in d else pd.Series(np.zeros(len(d)))).to_numpy(
+                np.float32
+            ),
+            "comb": (
+                d[kcols].to_numpy(np.float32) if kcols else np.full((len(d), 7), np.nan, np.float32)
+            ),
+        }
+        for k, v in arrays.items():
+            parts.setdefault(k, []).append(v)
+        del d
+    out = {k: np.concatenate(v) for k, v in parts.items()}
+    key = np.stack([out["row"].astype(np.uint64), out["bits"][:, 0], out["bits"][:, 1]], 1)
+    _, first = np.unique(key, axis=0, return_index=True)
+    first.sort()
+    out = {k: v[first] for k, v in out.items()}
+    np.savez(cache / "rows.npz", **out)
     flat = {}
     for i, ik in enumerate(keep):
-        a, e, b, adj = graphs[ik]
-        flat[f"a{i}"], flat[f"e{i}"], flat[f"b{i}"] = a, e, b
+        a_, e, b_, adj = graphs[ik]
+        flat[f"a{i}"], flat[f"e{i}"], flat[f"b{i}"] = a_, e, b_
         flat[f"j{i}"] = np.packbits(adj, axis=1)
     np.savez(cache / "graphs.npz", n_atoms=n_atoms, iks=np.array(keep), **flat)
     print(
-        f"cache built: {len(d)} rows, {len(keep)} molecules, {time.time() - t0:.0f} s", flush=True
+        f"cache built: {len(first)} rows ({len(key) - len(first)} duplicates dropped), "
+        f"{len(keep)} molecules, {time.time() - t0:.0f} s",
+        flush=True,
     )
 
 
@@ -301,7 +319,7 @@ def report(a, rz, ev, te_idx, p_model, rng) -> None:
     lb.step(closure)
     p_bond = torch.sigmoid(feats(te_idx) @ coef.detach()).numpy()
     p_piece = None
-    if Path(a.piece).exists():
+    if Path(a.piece).exists() and (ev / "cache" / "ident.parquet").exists():
         from casmi.models.peakprofile import GraphStore, PieceGNN
         from casmi.models.peakprofile import context as pctx
 
