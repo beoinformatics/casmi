@@ -100,7 +100,6 @@ def main() -> None:
     KNOWN = np.isfinite(X) & (X > 0)
     LOGX = np.where(KNOWN, np.log(np.where(KNOWN, X, 1.0)), 0.0).astype(np.float32)
     SHARE, W, CTX = rz["share"], rz["weight"], torch.from_numpy(rz["ctx"])
-    SIZE = rz["size"]
     print(
         f"{len(mol)} rows, {len(iks)} molecules; {len(tr_m)} train / {len(te_m)} held out; "
         f"energy known for {KNOWN.mean():.2f} of rows",
@@ -184,11 +183,72 @@ def main() -> None:
         )
         return ce, len(u)
 
+    def predicted_shares(ix, ls):
+        """Predicted intensity share of every row in its spectrum (shared budget, weights)."""
+        sp = spec[ix]
+        lw = ls.numpy().astype(float) + np.log(W[ix])
+        out = np.zeros(len(ix))
+        oth = float(net.other)
+        for s_ in np.unique(sp):
+            j = np.flatnonzero(sp == s_)
+            m = max(lw[j].max(), oth)
+            z = np.exp(lw[j] - m).sum() + np.exp(oth - m)
+            out[j] = np.exp(ls.numpy()[j] - m) / z
+        return out
+
+    def frag_energy_pairs(ix, ls, pairs, curves):
+        """Per fragment of one molecule seen in spectra at different known energies (user,
+        2026-11-21): pairs (energy ratio, observed share change, predicted share change) and,
+        with >= 3 energies, (observed shares, predicted shares) along energy."""
+        p = predicted_shares(ix, ls)
+        known = KNOWN[ix]
+        key = [tuple(b) for b in rz["bits"][ix]]
+        groups: dict = {}
+        for r_, k_ in enumerate(key):
+            if known[r_]:
+                groups.setdefault(k_, []).append(r_)
+        for rows in groups.values():
+            if len(rows) < 2:
+                continue
+            rows = sorted(rows, key=lambda r_: X[ix][r_])
+            e = X[ix][rows]
+            so, sp_ = SHARE[ix][rows], p[rows]
+            if so.max() <= 0:  # never observed: nothing to learn about its curve
+                continue
+            for i1 in range(len(rows)):
+                for i2 in range(i1 + 1, len(rows)):
+                    if e[i2] > 1.15 * e[i1]:
+                        pairs.append((e[i2] / e[i1], so[i2] - so[i1], sp_[i2] - sp_[i1]))
+            if len(np.unique(np.round(e, 3))) >= 3:
+                curves.append((so, sp_))
+
+    def energy_report(pairs, curves):
+        """Direction agreement of per-fragment share changes, by energy ratio; and per-fragment
+        rank correlation of observed vs predicted share along energy."""
+        out = {}
+        if pairs:
+            P = np.array(pairs)
+            big = np.abs(P[:, 1]) >= 0.01  # observed change of at least 1 % of the spectrum
+            for lo, hi, name in ((1.15, 2, "<2x"), (2, 3, "2-3x"), (3, 1e9, ">3x")):
+                m = big & (P[:, 0] >= lo) & (P[:, 0] < hi)
+                if m.sum():
+                    out[name] = (float((np.sign(P[m, 1]) == np.sign(P[m, 2])).mean()), int(m.sum()))
+        if curves:
+            from scipy.stats import spearmanr
+
+            rho = [
+                spearmanr(a_, b_).statistic
+                for a_, b_ in curves
+                if np.std(a_) > 0 and np.std(b_) > 0
+            ]
+            out["rho"] = (float(np.nanmedian(rho)), len(rho))
+        return out
+
     def evaluate(mols):
         net.eval()
         tot, n = 0.0, 0
         comb_tot, comb_n, comb_base = 0.0, 0, 0.0
-        shift_o, shift_p = [], []
+        pairs, curves = [], []
         with torch.no_grad():
             for b in range(0, len(mols), 16):
                 for ix, ls, cl in molecule_logs(mols[b : b + 16]):
@@ -201,35 +261,9 @@ def main() -> None:
                     if kc:
                         q = COMB[ix[has[ix]]]
                         comb_base += float(-(q * np.log(q_mean)).sum())
-                    # within-molecule energy shift of the share-weighted fragment size
-                    sp = spec[ix]
-                    per = {}
-                    for s_ in np.unique(sp):
-                        j = sp == s_
-                        if not KNOWN[ix][j].any():
-                            continue
-                        lw = ls.numpy()[j] + np.log(W[ix][j])
-                        p = np.exp(lw - lw.max())
-                        p /= p.sum()
-                        so = SHARE[ix][j]
-                        sz = SIZE[ix][j]
-                        if so.sum() <= 0:
-                            continue
-                        per[s_] = (
-                            float(X[ix][j][0]),
-                            float((so * sz).sum() / so.sum()),
-                            float((p * sz).sum()),
-                        )
-                    vals = list(per.values())
-                    for i1 in range(len(vals)):
-                        for i2 in range(len(vals)):
-                            if vals[i2][0] > 1.3 * vals[i1][0]:
-                                shift_o.append(vals[i2][1] - vals[i1][1])
-                                shift_p.append(vals[i2][2] - vals[i1][2])
-        so, sp_ = np.array(shift_o), np.array(shift_p)
-        agree = float((np.sign(so) == np.sign(sp_)).mean()) if len(so) else np.nan
+                    frag_energy_pairs(ix, ls, pairs, curves)
         comb = (comb_tot / comb_n, comb_base / comb_n) if comb_n else (np.nan, np.nan)
-        return tot / max(n, 1), float(np.median(so)), float(np.median(sp_)), agree, len(so), comb
+        return tot / max(n, 1), energy_report(pairs, curves), comb
 
     rng = np.random.default_rng(0)
     best, best_ep, stale = np.inf, 0, 0
@@ -255,7 +289,7 @@ def main() -> None:
             tot += float(loss.detach()) * k
             n += k
         sched.step()
-        ce, s_obs, s_pred, agree, npair, (cce, cbase) = evaluate(te_m)
+        ce, er, (cce, cbase) = evaluate(te_m)
         crit = ce + (a.comb_weight * cce if use_comb else 0.0)
         mark = " *" if crit < best - 1e-5 else ""
         if mark:
@@ -267,15 +301,17 @@ def main() -> None:
             net,
             opt,
             ep + 1,
-            {"ce": ce, "shift_pred": s_pred, "comb_ce": cce},
+            {"ce": ce, "comb_ce": cce, "energy": er},
             best=bool(mark),
         )
+        dirs = "  ".join(f"{k} {v[0]:.2f} (n={v[1]})" for k, v in er.items() if k != "rho")
+        rho = er.get("rho", (np.nan, 0))
         print(
-            f"  epoch {ep + 1}: train CE {tot / max(n, 1):.4f}  held-out CE {ce:.4f}{mark}  "
-            f"energy shift of fragment size (atoms), {npair} pairs: observed {s_obs:+.2f}, "
-            f"predicted {s_pred:+.2f}, same direction {agree:.2f}"
+            f"  epoch {ep + 1}: train {tot / max(n, 1):.4f}  held-out curve CE {ce:.4f}{mark}"
             + (f"  comb CE {cce:.4f} (constant {cbase:.4f})" if use_comb else "")
-            + f"  ({time.time() - t0:.0f} s)",
+            + f"\n    per fragment, share change with energy, same direction: {dirs}"
+            + f"\n    per fragment, rank correlation along energy (>= 3 energies): "
+            f"median {rho[0]:.2f} (n={rho[1]})  ({time.time() - t0:.0f} s)",
             flush=True,
         )
         if stale >= a.patience:
