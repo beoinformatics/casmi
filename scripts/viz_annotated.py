@@ -144,7 +144,24 @@ def case_html(net, sc, qid, spectra, cl, truth_ik, n_cand, insts, top_n) -> str 
     b = np.round(z, 2)
     u, inv = np.unique(b, return_inverse=True)
     tot = np.bincount(inv, weights=w)
-    order = np.argsort(-tot)[:top_n]
+    # one slot per fragment (user, 2026-11-22): each bin belongs to its strongest contributor;
+    # per fragment (its whole comb, isotopes and carriers) only its most prominent bin is shown
+    best_ion = np.full(len(u), -1)
+    for i in np.argsort(w):  # ascending: the strongest ion of each bin is written last
+        best_ion[inv[i]] = i
+
+    # one comb = one heavy-atom composition: pieces with the same heavy atoms (other atom sets,
+    # other cuts, other own H counts) put their H-shift combs on the same masses: one slot
+    def heavy(j):
+        el = sorted(mol.GetAtomWithIdx(int(i)).GetSymbol() for i in t.fr.atoms[t.keep[j]])
+        return tuple(el)
+
+    piece = [heavy(j) for j in range(len(t.keep))]
+    frag_of_bin = prov[best_ion, 0]
+    best_bin: dict = {}
+    for bi in np.argsort(-tot):
+        best_bin.setdefault(piece[int(frag_of_bin[bi])], int(bi))
+    order = sorted(best_bin.values(), key=lambda bi: -tot[bi])[:top_n]
     obs_max = it.max() if len(it) else 1.0
     rows, labels = [], []
     for num, bi in enumerate(order, 1):
@@ -235,7 +252,10 @@ def main() -> None:
     sub = (
         "For queries where Learned Physics ranks the true structure first: one query spectrum "
         "(up, square-root intensity) against the true structure's synthetic spectrum (down), "
-        f"the {a.top} strongest predicted peaks numbered (0.01 Da bins). Per peak: the observed "
+        f"the {a.top} strongest fragments numbered, each at its most prominent predicted peak (one "
+        "per heavy-atom composition: its H-shift comb, isotopes and carriers count once; 0.01 Da "
+        "bins). Per "
+        "peak: the observed "
         "intensity at that m/z (0 = no peak), the predicted share of the synthetic spectrum, the "
         "ion that contributes most (fragment formula + H shift + charge carrier; isotope peaks "
         "marked ¹³C) and the fragment's atoms in the structure. Model: "
