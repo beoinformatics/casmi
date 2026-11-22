@@ -1,0 +1,145 @@
+"""Within-formula gate for synthetic spectra from the curve + comb model (casmi.models.fragapp
+CurveCombAppearance; scripts/viz_physics_failures.curve_spectrum) against today's physics.
+
+Per candidate (high-resolution query spectra only; queries with candidates > --max-heavy heavy
+atoms skipped): mean cosine and mean Spearman rank correlation (every mass where either side has
+something, 0 on the other) of its synthetic spectrum vs the query spectrum, for base (today's
+physics) and curve; and the cosine between its synthetic spectrum and the TRUE structure's
+(isomer separation: real isomer spectra median ~0.1-0.24).
+
+  python scripts/curve_gate.py --model artifacts/models/X/model.pt --workers 3
+"""
+
+from __future__ import annotations
+
+import argparse
+import pickle
+import sys
+import time
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from rdkit import Chem
+
+sys.path.insert(0, str(Path(__file__).parent))
+from spectrum_rankcorr import rankcorr  # noqa: E402
+from viz_physics_failures import curve_spectrum  # noqa: E402
+
+from casmi.bondtable import energy_per_dof  # noqa: E402
+from casmi.io import low_precision  # noqa: E402
+from casmi.models.fragapp import CurveCombAppearance  # noqa: E402
+from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
+
+_SC = _Q = _NET = _TRUTH = None
+
+
+def init(phys, queries, model, truths):
+    global _SC, _Q, _NET, _TRUTH
+    torch.set_num_threads(1)
+    _SC = PhysicsScorer(
+        f"{phys}/bond_barriers",
+        bond_table=f"{phys}/bond_table_x.parquet",
+        variants=f"{phys}/variants.json",
+        cache_size=4,
+    )
+    with open(queries, "rb") as f:
+        _Q = pickle.load(f)
+    _NET = CurveCombAppearance()
+    _NET.load_state_dict(torch.load(model, map_location="cpu", weights_only=False)["state"])
+    _NET.eval()
+    _TRUTH = truths
+
+
+def binned(z, v, prec):
+    k = (z >= LOW) & (z < prec - 0.5)
+    u, inv = np.unique(np.round(z[k], 2), return_inverse=True)
+    return dict(zip(u, np.bincount(inv, weights=v[k]), strict=True))
+
+
+def syn_cos(a: dict, b: dict) -> float:
+    keys = set(a) | set(b)
+    x = np.array([np.sqrt(a.get(k, 0.0)) for k in keys])
+    y = np.array([np.sqrt(b.get(k, 0.0)) for k in keys])
+    return float(x @ y / (np.linalg.norm(x) * np.linalg.norm(y) + 1e-12))
+
+
+def one_query(job):
+    qid, max_heavy = job
+    spectra, cands = _Q[qid]
+    spectra = [s for s in spectra if len(s[0]) and not low_precision(s[0])]
+    if not spectra or any(
+        (m := Chem.MolFromSmiles(s)) is not None and m.GetNumAtoms() > max_heavy for _, s in cands
+    ):
+        return [{"qid": qid, "ik14": ik, "skipped": True} for ik, _ in cands]
+    synth = {}  # (candidate, kind) -> binned synthetic spectrum of the first spectrum
+    rows = []
+    for ik, smi in cands:
+        row = {"qid": qid, "ik14": ik, "skipped": False}
+        t = _SC.table(smi)
+        if t is None:
+            rows.append(row)
+            continue
+        acc: dict[str, list] = {}
+        for si, (mz, it, prec, sign, ce) in enumerate(spectra):
+            mz, it = np.asarray(mz, float), np.asarray(it, float)
+            x = energy_per_dof(ce, prec, t.n_all)
+            w = _SC.weights(t, smi, x, sign, ce)
+            for kind, (z, v) in (
+                ("base", _SC.variants.sticks(t, sign, w, prec)),
+                ("curve", curve_spectrum(_NET, smi, t, sign, prec, x)),
+            ):
+                acc.setdefault(kind, []).append(cosine(mz, it, z, v, prec))
+                acc.setdefault(f"{kind}_rho", []).append(rankcorr(mz, it, z, v, prec))
+                if si == 0:
+                    synth[(ik, kind)] = binned(z, v, prec)
+        rows.append(row | {k: float(np.nanmean(v)) for k, v in acc.items()})
+    truth = _TRUTH.get(qid)
+    for row in rows:
+        for kind in ("base", "curve"):
+            a, b = synth.get((row["ik14"], kind)), synth.get((truth, kind))
+            row[f"{kind}_sim_truth"] = syn_cos(a, b) if a and b else np.nan
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--queries", default="artifacts/cmp/count_queries.pkl")
+    ap.add_argument("--scores", default="artifacts/cmp/count_var.parquet")
+    ap.add_argument("--phys", default="artifacts/models/physics_v1")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--max-heavy", type=int, default=60)
+    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--out", default="artifacts/cmp/curve_gate.parquet")
+    a = ap.parse_args()
+    w = pd.read_parquet(a.scores, columns=["qid", "ik14", "is_answer"])
+    truths = w[w.is_answer].groupby("qid").ik14.first().to_dict()
+    with open(a.queries, "rb") as f:
+        todo = list(pickle.load(f))
+    part = Path(a.out).with_suffix(".partial.parquet")
+    rows = pd.read_parquet(part).to_dict("records") if part.exists() else []
+    done = {r["qid"] for r in rows}
+    todo = [q for q in todo if q not in done][: a.limit or None]
+    t0 = time.time()
+    with Pool(a.workers, initializer=init, initargs=(a.phys, a.queries, a.model, truths)) as p:
+        for n, res in enumerate(p.imap_unordered(one_query, [(q, a.max_heavy) for q in todo]), 1):
+            rows += res
+            if n % 25 == 0:
+                pd.DataFrame(rows).to_parquet(part)
+                print(f"{n}/{len(todo)} queries, {time.time() - t0:.0f} s", flush=True)
+    d = pd.DataFrame(rows)
+    d.to_parquet(a.out)
+    print(f"done: {len(d)} candidates, {time.time() - t0:.0f} s")
+    s = d[~d.skipped.astype(bool)].merge(w, on=["qid", "ik14"])
+    print("\nper candidate, median over queries (truth vs other candidates):")
+    for col in ("base", "curve", "base_rho", "curve_rho", "base_sim_truth", "curve_sim_truth"):
+        tr = s[s.is_answer][col].median()
+        de = s[~s.is_answer][col].median()
+        print(f"  {col:16s} truth {tr:.3f}   decoys {de:.3f}")
+
+
+if __name__ == "__main__":
+    main()
