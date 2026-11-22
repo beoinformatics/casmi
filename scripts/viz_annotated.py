@@ -77,7 +77,30 @@ def hl_svg(smiles: str, atoms) -> str:
     )
     d.FinishDrawing()
     s = d.GetDrawingText()
-    return s[s.find("<svg") :].replace("#000000", "currentColor")
+    s = s[s.find("<svg") :].replace("#000000", "currentColor")
+    return grey_outside(s, aset, set(bonds))
+
+
+def grey_outside(svg: str, atoms: set, bonds: set) -> str:
+    """Bonds and atom labels outside the fragment in the page's muted grey (user, 2026-11-22):
+    RDKit tags each drawn bond 'bond-<i> atom-<a> atom-<b>' and each label 'atom-<i>'."""
+    import re
+
+    def fix(m):
+        tag = m.group(0)
+        c = re.search(r"class='([^']*)'", tag)
+        if not c or "currentColor" not in tag:
+            return tag
+        cls = c.group(1).split()
+        if cls[0].startswith("bond-"):
+            outside = int(cls[0][5:]) not in bonds
+        elif cls[0].startswith("atom-") and len(cls) == 1:
+            outside = int(cls[0][5:]) not in atoms
+        else:
+            return tag
+        return tag.replace("currentColor", "var(--text-muted)") if outside else tag
+
+    return re.sub(r"<(path|text|ellipse)[^>]*>", fix, svg)
 
 
 def ion_formula(mol, atoms, k: int, carrier: str, sign: float, iso: int) -> str:
