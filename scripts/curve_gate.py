@@ -41,7 +41,7 @@ from casmi.similarity import aligned, entropy_similarity, log_likelihood  # noqa
 _SC = _Q = _NET = _TRUTH = None
 
 
-def init(phys, queries, model, truths):
+def init(phys, queries, model, truths, comb_prior=""):
     global _SC, _Q, _NET, _TRUTH
     torch.set_num_threads(1)
     _SC = PhysicsScorer(
@@ -53,6 +53,12 @@ def init(phys, queries, model, truths):
     with open(queries, "rb") as f:
         _Q = pickle.load(f)
     _NET = load_curve_net(model)
+    if comb_prior:  # ablation: one fixed H-shift pattern instead of the comb head
+        import json
+
+        import viz_physics_failures as vpf
+
+        vpf.COMB_PRIOR = json.load(open(comb_prior))["share"]
     _TRUTH = truths
 
 
@@ -120,6 +126,11 @@ def main():
     ap.add_argument("--max-heavy", type=int, default=60)
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument(
+        "--comb-prior",
+        default="",
+        help="ablation: json with the constant H-shift pattern used instead of the comb head",
+    )
     ap.add_argument("--out", default="artifacts/cmp/curve_gate.parquet")
     a = ap.parse_args()
     w = pd.read_parquet(a.scores, columns=["qid", "ik14", "is_answer"])
@@ -131,7 +142,9 @@ def main():
     done = {r["qid"] for r in rows}
     todo = [q for q in todo if q not in done][: a.limit or None]
     t0 = time.time()
-    with Pool(a.workers, initializer=init, initargs=(a.phys, a.queries, a.model, truths)) as p:
+    with Pool(
+        a.workers, initializer=init, initargs=(a.phys, a.queries, a.model, truths, a.comb_prior)
+    ) as p:
         for n, res in enumerate(p.imap_unordered(one_query, [(q, a.max_heavy) for q in todo]), 1):
             rows += res
             if n % 25 == 0:

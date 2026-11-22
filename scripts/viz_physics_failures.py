@@ -97,6 +97,9 @@ def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.searchsorted(b, a - tol) < np.searchsorted(b, a + tol, side="right")
 
 
+COMB_PRIOR = None  # ablation (curve_gate --comb-prior): this H-shift pattern for every fragment
+
+
 def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, adduct=None):
     """Synthetic spectrum from the curve + comb model: fragment shares from the breakdown curves
     at energy per mode ``x`` (one budget with the 'unexplained' slot), split over H shifts by the
@@ -154,6 +157,8 @@ def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, addu
         logits = torch.cat([ls[0], net.other.reshape(1)])
         share = torch.softmax(logits, 0)[:-1].numpy()
         comb = torch.softmax(cl[0], -1).numpy()
+    if COMB_PRIOR is not None:
+        comb = np.tile(np.asarray(COMB_PRIOR, float), (len(comb), 1))
     carriers = CARRIERS.get(adduct, (sign * M_PROTON,)) if adduct_model else (sign * M_PROTON,)
     split = [1 - p_keep, p_keep] if len(carriers) == 2 else [np.ones(k)]
     dm = np.array([0.0, D13C, 2 * D13C])
