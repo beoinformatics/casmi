@@ -51,6 +51,9 @@ def main() -> None:
         help="keep stepped-energy spectra (default: single-energy spectra only, user 2026-11-21)",
     )
     ap.add_argument("--init", default="", help="start from this checkpoint's weights")
+    ap.add_argument("--device", default="", help="cuda / cpu (default: cuda if available)")
+    ap.add_argument("--max-minutes", type=float, default=0, help="stop after the epoch past this")
+    ap.add_argument("--quality", default="artifacts/spectrum_quality.parquet")
     ap.add_argument(
         "--neg-keep", type=float, default=1.0, help="cache: share of absent fragments kept"
     )
@@ -64,6 +67,12 @@ def main() -> None:
     a = ap.parse_args()
     torch.manual_seed(0)
     torch.set_num_threads(a.threads)
+    dev = torch.device(a.device if a.device else ("cuda" if torch.cuda.is_available() else "cpu"))
+    print(f"device {dev}", flush=True)
+
+    def T(x):  # numpy -> tensor on the training device
+        return torch.as_tensor(x).to(dev)
+
     ev = Path(a.events)
     if not (ev / "cache" / "rows.npz").exists():
         build_cache(ev, a.neg_keep)
@@ -76,17 +85,17 @@ def main() -> None:
         adj = np.unpackbits(gz[f"j{i}"], axis=1)[:, :n].astype(np.float32)
         G.append(
             (
-                torch.from_numpy(gz[f"a{i}"]),
-                torch.from_numpy(gz[f"e{i}"]),
-                torch.from_numpy(gz[f"b{i}"]),
-                torch.from_numpy(adj),
+                T(gz[f"a{i}"]),
+                T(gz[f"e{i}"]),
+                T(gz[f"b{i}"]),
+                T(adj),
             )
         )
     mol, spec = rz["mol"], rz["row"]
     order = np.argsort(mol, kind="stable")
     bounds = np.searchsorted(mol[order], np.arange(len(iks) + 1))
     rows_of = [order[bounds[i] : bounds[i + 1]] for i in range(len(iks))]
-    q = pd.read_parquet("artifacts/spectrum_quality.parquet")
+    q = pd.read_parquet(a.quality)
     keep = q.usable.to_numpy()[spec]  # no low-precision or noise-dominated spectra
     if not a.all_energies:  # stepped-energy merges out: one unambiguous energy per spectrum
         keep &= q.ce_steps.to_numpy()[spec] <= 1
@@ -102,17 +111,17 @@ def main() -> None:
     X = rz["x"].astype(np.float64)
     KNOWN = np.isfinite(X) & (X > 0)
     LOGX = np.where(KNOWN, np.log(np.where(KNOWN, X, 1.0)), 0.0).astype(np.float32)
-    SHARE, W, CTX = rz["share"], rz["weight"], torch.from_numpy(rz["ctx"])
+    SHARE, W, CTX = rz["share"], rz["weight"], T(rz["ctx"])
     print(
         f"{len(mol)} rows, {len(iks)} molecules; {len(tr_m)} train / {len(te_m)} held out; "
         f"energy known for {KNOWN.mean():.2f} of rows",
         flush=True,
     )
     use_comb = a.comb_weight > 0
-    net = CurveCombAppearance() if use_comb else CurveAppearance()
+    net = (CurveCombAppearance() if use_comb else CurveAppearance()).to(dev)
     if a.init:
-        st = torch.load(a.init, map_location="cpu", weights_only=False)["state"]
-        missing, _ = net.load_state_dict(st, strict=False)
+        st = torch.load(a.init, map_location=dev, weights_only=False)["state"]
+        missing, _ = net.load_state_dict(st, strict=False)  # loads onto net's device
         print(f"warm start from {a.init} (new: {sorted({k.split('.')[0] for k in missing})})")
     COMB = rz.get("comb")
     if use_comb:
@@ -135,7 +144,7 @@ def main() -> None:
         for i, m in enumerate(ms):
             ix = rows_of[m]
             k = int(n_atoms[m])
-            frag = torch.from_numpy(unpack(rz["bits"][ix], k))[None]
+            frag = T(unpack(rz["bits"][ix], k))[None]
             args = (
                 net,
                 hp[i : i + 1, :k],
@@ -143,8 +152,8 @@ def main() -> None:
                 G[m][3][None],
                 frag,
                 CTX[ix][None],
-                torch.from_numpy(LOGX[ix])[None],
-                torch.from_numpy(KNOWN[ix])[None],
+                T(LOGX[ix])[None],
+                T(KNOWN[ix])[None],
             )
             if use_comb:
                 ls, cl = readout_curve_comb_dense(*args)
@@ -160,25 +169,27 @@ def main() -> None:
         j = np.flatnonzero(has[ix])
         if not len(j):
             return 0.0, 0
-        q = torch.from_numpy(COMB[ix[j]])
+        q = T(COMB[ix[j]])
         return -(q * torch.log_softmax(cl[j], -1)).sum(), len(j)
 
     def spectrum_loss(ix, ls):
         """Shared-budget cross-entropy, summed over the molecule's spectra; and their count."""
         sp = spec[ix]
         u, inv = np.unique(sp, return_inverse=True)
-        inv_t = torch.from_numpy(inv)
-        w = torch.from_numpy(W[ix])
-        s_obs = torch.from_numpy(SHARE[ix]).double()
+        inv_t = T(inv)
+        w = T(W[ix])
+        s_obs = T(SHARE[ix]).double()
         lw = ls.double() + torch.log(w.double())  # weighted (sampled negatives stand for many)
-        mx = torch.full((len(u),), -1e9, dtype=torch.float64).scatter_reduce(
+        mx = torch.full((len(u),), -1e9, dtype=torch.float64, device=dev).scatter_reduce(
             0, inv_t, lw, reduce="amax"
         )
         mx = torch.maximum(mx, net.other.double().detach())
-        z = torch.zeros(len(u), dtype=torch.float64).index_add_(0, inv_t, torch.exp(lw - mx[inv_t]))
+        z = torch.zeros(len(u), dtype=torch.float64, device=dev).index_add_(
+            0, inv_t, torch.exp(lw - mx[inv_t])
+        )
         z = z + torch.exp(net.other.double() - mx)
         logz = torch.log(z) + mx
-        tot_obs = torch.zeros(len(u), dtype=torch.float64).index_add_(0, inv_t, s_obs)
+        tot_obs = torch.zeros(len(u), dtype=torch.float64, device=dev).index_add_(0, inv_t, s_obs)
         other_obs = (1 - tot_obs).clamp(min=0)
         ce = (
             -(s_obs * (ls.double() - logz[inv_t])).sum()
@@ -189,14 +200,15 @@ def main() -> None:
     def predicted_shares(ix, ls):
         """Predicted intensity share of every row in its spectrum (shared budget, weights)."""
         sp = spec[ix]
-        lw = ls.numpy().astype(float) + np.log(W[ix])
+        lsn = ls.detach().cpu().numpy().astype(float)
+        lw = lsn + np.log(W[ix])
         out = np.zeros(len(ix))
         oth = float(net.other)
         for s_ in np.unique(sp):
             j = np.flatnonzero(sp == s_)
             m = max(lw[j].max(), oth)
             z = np.exp(lw[j] - m).sum() + np.exp(oth - m)
-            out[j] = np.exp(ls.numpy()[j] - m) / z
+            out[j] = np.exp(lsn[j] - m) / z
         return out
 
     def frag_energy_pairs(ix, ls, pairs, curves):
@@ -269,6 +281,7 @@ def main() -> None:
         return tot / max(n, 1), energy_report(pairs, curves), comb
 
     rng = np.random.default_rng(0)
+    t_start = time.time()
     best, best_ep, stale = np.inf, 0, 0
     for ep in range(a.epochs):
         net.train()
@@ -319,6 +332,9 @@ def main() -> None:
         )
         if stale >= a.patience:
             print("  early stop")
+            break
+        if a.max_minutes and (time.time() - t_start) / 60 > a.max_minutes:
+            print(f"  time limit ({a.max_minutes:.0f} min) reached")
             break
     print(f"best epoch {best_ep}: held-out criterion {best:.4f} -> {a.out}")
 
