@@ -341,7 +341,8 @@ def main() -> None:
                 # decoy (never the truth's spectrum under a decoy's name)
                 if role == "truth":
                     mz_m, it_m, ce_m, prec_m = mz, it, ce, prec
-                    top = "measured: query spectrum = true structure"
+                    q_e = f"{ce:.0f} eV" if np.isfinite(ce) and ce > 0 else "unknown CE"
+                    top = f"measured: query spectrum = true structure ({q_e})"
                     meas_note = ""
                 else:
                     mz_m, it_m, ce_m, src = measured_dec[ik]
