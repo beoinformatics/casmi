@@ -178,7 +178,9 @@ def main() -> None:
         "--multi-energy", type=int, default=0, help="select molecules with >= N single energies"
     )
     ap.add_argument("--max-spectra", type=int, default=6)
-    ap.add_argument("--recycle", type=int, default=1000, help="molecules per worker process")
+    ap.add_argument(
+        "--recycle", type=int, default=250, help="tasks (of 4 molecules) per worker process"
+    )
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
     out = Path(a.out)
