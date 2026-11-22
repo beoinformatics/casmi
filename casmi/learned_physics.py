@@ -9,11 +9,22 @@ from __future__ import annotations
 
 import numpy as np
 
+# ion-carrier labels for annotations (casmi.fragtable.CARRIERS offsets, rounded)
+CARRIER_NAMES = {1.007: "+H", -1.007: "-H", 22.989: "+Na", 38.963: "+K", 34.969: "+Cl"}
+
 COMB_PRIOR = None  # ablation (curve_gate --comb-prior): this H-shift pattern for every fragment
 
 
 def curve_spectrum(
-    net, smiles: str, t, sign: float, prec: float, x: float, adduct=None, instrument=None
+    net,
+    smiles: str,
+    t,
+    sign: float,
+    prec: float,
+    x: float,
+    adduct=None,
+    instrument=None,
+    provenance: bool = False,
 ):
     """Synthetic spectrum from the curve + comb model: fragment shares from the breakdown curves
     at energy per mode ``x`` (one budget with the 'unexplained' slot), split over H shifts by the
@@ -82,13 +93,23 @@ def curve_spectrum(
     carriers = CARRIERS.get(adduct, (sign * M_PROTON,)) if adduct_model else (sign * M_PROTON,)
     split = [1 - p_keep, p_keep] if len(carriers) == 2 else [np.ones(k)]
     dm = np.array([0.0, D13C, 2 * D13C])
-    out_mz, out_wt = [], []
-    for c, part in zip(carriers, split, strict=True):
+    out_mz, out_wt, prov = [], [], []
+    for ci, (c, part) in enumerate(zip(carriers, split, strict=True)):
         mz = t.mass[:, None, None] + c + KS[None, :, None] * M_H + dm[None, None, :]
         wt = (share * part)[:, None, None] * comb[:, :, None] * t.env[:, None, :]
         keep = wt > 0
         out_mz.append(mz[keep])
         out_wt.append(wt[keep])
+        if provenance:  # per ion: fragment row (in t.keep order), H shift, 13C count, carrier
+            j, ks, iso = np.nonzero(keep)
+            prov.append(np.stack([j, KS[ks], iso, np.full(len(j), ci)], 1))
+    if provenance:
+        return (
+            np.concatenate(out_mz),
+            np.concatenate(out_wt),
+            np.concatenate(prov),
+            [CARRIER_NAMES.get(round(c, 3), f"{c:+.3f}") for c in carriers],
+        )
     return np.concatenate(out_mz), np.concatenate(out_wt)
 
 
