@@ -118,7 +118,12 @@ def one_query(job):
                 acc.setdefault(f"{kind}_ll", []).append(log_likelihood(ob, pr))
                 if si == 0:
                     synth[(ik, kind)] = binned(z, v, prec)
-        rows.append(row | {k: float(np.nanmean(v)) for k, v in acc.items()})
+        row |= {k: float(np.nanmean(v)) for k, v in acc.items()}
+        # per spectrum, for hybrid scoring (a different model per adduct class)
+        row["curve_ll_s"] = [float(v) for v in acc.get("curve_ll", [])]
+        row["base_ll_s"] = [float(v) for v in acc.get("base_ll", [])]
+        row["adduct_s"] = [adduct_from_mass(s[2], mw) or "" for s in spectra]
+        rows.append(row)
     truth = _TRUTH.get(qid)
     for row in rows:
         for kind in ("base", "curve"):
