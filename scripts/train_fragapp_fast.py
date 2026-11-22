@@ -77,7 +77,7 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
         t = pq.read_table(f, columns=["ik14", "y"]).to_pandas()
         sel = t.ik14.isin(mol_id).to_numpy()
         if neg_keep < 1:
-            sel &= (t.y.to_numpy() != 0) | (rng.random(len(t)) < neg_keep)
+            sel = sel & ((t.y.to_numpy() != 0) | (rng.random(len(t)) < neg_keep))
         sels.append(sel)
     total = int(sum(int(x.sum()) for x in sels))
     print(f"cache: {total} rows kept of {sum(len(x) for x in sels)}", flush=True)
