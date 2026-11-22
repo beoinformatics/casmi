@@ -429,7 +429,7 @@ def main() -> None:
         started = True
         log(f"training started (cap {train_minutes:.0f} min)")
 
-        Path(args.out).mkdir(parents=True, exist_ok=True)
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
         seen, failures = 0, 0
         while True:
             time.sleep(60)
@@ -476,7 +476,7 @@ def main() -> None:
         if pod.ip and not args.probe and started:
             # salvage whatever checkpoint exists; keep trying through a network outage
             pod.deadline = time.time() + SALVAGE_SECONDS
-            Path(args.out).mkdir(parents=True, exist_ok=True)
+            Path(out_dir).mkdir(parents=True, exist_ok=True)
             while True:
                 try:
                     stop = f"cd {REMOTE} && kill $(cat {pidname}) 2>/dev/null; sleep 2"
