@@ -47,6 +47,54 @@ from casmi.fragtable import clean_clusters, identities, observe
 from casmi.io import low_precision
 
 
+def select_multi_energy(structures: int, min_energies: int, max_spectra: int, seed: int):
+    """Training molecules with usable single-energy spectra at >= ``min_energies`` distinct
+    collision energies (same polarity and precursor), up to ``max_spectra`` of them each, one per
+    energy (user, 2026-11-22: breakdown curves need real energy series). From the library
+    directly; no validation structures, no Na/K adducts."""
+    from casmi import io as cio
+
+    lib = SpectralLibrary("artifacts/library")
+    n = lib.n_main
+    m = lib.meta.iloc[:n][["ik14", "adduct", "ionization_mode", "precursor_mz"]].copy()
+    m["row"] = np.arange(n)
+    m["ce"] = pd.read_parquet("artifacts/ce_inst_cache.parquet", columns=["ce"]).ce.to_numpy()[:n]
+    q = pd.read_parquet("artifacts/spectrum_quality.parquet")
+    val = set(pd.read_parquet("artifacts/splits/structures.parquet").ik14)
+    ok = q.usable.to_numpy()[:n] & (q.ce_steps.to_numpy()[:n] == 1) & (m.ce.to_numpy() > 0)
+    ok &= ~m.adduct.isin(["[M+Na]+", "[M+K]+"]).to_numpy() & ~m.ik14.isin(val).to_numpy()
+    m = m[ok].copy()
+    m["prec2"] = m.precursor_mz.round(2)
+    m["ce_r"] = m.ce.round(0)
+    m = m.drop_duplicates(["ik14", "ionization_mode", "prec2", "ce_r"])
+    g = m.groupby(["ik14", "ionization_mode", "prec2"]).ce_r.transform("nunique")
+    m = m[g >= min_energies]
+    iks = np.sort(m.ik14.unique())
+    rng = np.random.default_rng(seed)
+    if structures and structures < len(iks):
+        iks = rng.choice(iks, structures, replace=False)
+    m = m[m.ik14.isin(set(iks))]
+    m = m.sample(frac=1.0, random_state=seed)  # random order, then at most max_spectra per group
+    m = m.groupby(["ik14", "ionization_mode", "prec2"]).head(max_spectra)
+    smi = cio.read_rows("data/raw/train.parquet", m.row.to_numpy(), ["normalized_smiles"])
+    t = pd.DataFrame(
+        {
+            "row": m.row.to_numpy(),
+            "ik14": m.ik14.to_numpy(),
+            "smiles": smi.normalized_smiles.to_numpy(),
+            "mode": m.ionization_mode.to_numpy(),
+            "ce": m.ce.to_numpy(),
+            "max_mz": m.precursor_mz.to_numpy(),
+        }
+    )
+    print(
+        f"multi-energy selection: {t.ik14.nunique()} molecules, {len(t)} spectra "
+        f"(>= {min_energies} energies each)",
+        flush=True,
+    )
+    return t
+
+
 def one_structure(job):
     ik14, smiles, spectra, neg, min_neg, seed = job
     t = bft._SC.table(smiles)
@@ -126,11 +174,18 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--chunk", type=int, default=500)
     ap.add_argument("--seed", type=int, default=2)
+    ap.add_argument(
+        "--multi-energy", type=int, default=0, help="select molecules with >= N single energies"
+    )
+    ap.add_argument("--max-spectra", type=int, default=6)
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
     out = Path(a.out)
     (out / "events").mkdir(parents=True, exist_ok=True)
-    t = select_jobs(a.labels, a.structures, a.per_structure, a.seed)
+    if a.multi_energy:
+        t = select_multi_energy(a.structures, a.multi_energy, a.max_spectra, a.seed)
+    else:
+        t = select_jobs(a.labels, a.structures, a.per_structure, a.seed)
     mol = t.drop_duplicates("ik14")[["ik14", "smiles"]]
     mol.to_parquet(out / "molecules.parquet")
     done = {x for f in (out / "events").glob("done_*.txt") for x in f.read_text().split()}
