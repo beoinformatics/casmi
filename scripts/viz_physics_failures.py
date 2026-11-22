@@ -247,15 +247,9 @@ def main() -> None:
         fg._NET.eval()
     curve_net = None
     if a.curve:
-        import torch
+        from casmi.models.fragapp import load_curve_net
 
-        from casmi.models.fragapp import CurveCombAppearance
-
-        curve_net = CurveCombAppearance()
-        curve_net.load_state_dict(
-            torch.load(a.curve, map_location="cpu", weights_only=False)["state"]
-        )
-        curve_net.eval()
+        curve_net = load_curve_net(a.curve)
     sc0 = PhysicsScorer(  # today's physics, for the ranks
         f"{a.phys}/bond_barriers",
         bond_table=f"{a.phys}/bond_table_x.parquet",

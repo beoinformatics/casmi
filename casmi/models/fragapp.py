@@ -338,3 +338,12 @@ def readout_curve_comb_dense(net, hp, valid, adj, frag, ctx, logx, known):
     ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
     ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
     return ls, net.comb(torch.cat([base, ctx], 2))
+
+
+def load_curve_net(path, map_location="cpu") -> CurveCombAppearance:
+    """CurveCombAppearance from a trainer checkpoint, in eval mode; width/depth from the
+    checkpoint's ``arch`` (older checkpoints: the defaults, d 128, 4 layers)."""
+    ck = torch.load(path, map_location=map_location, weights_only=False)
+    net = CurveCombAppearance(**ck.get("arch", {}))
+    net.load_state_dict(ck["state"])
+    return net.eval()

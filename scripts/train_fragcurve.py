@@ -69,6 +69,14 @@ def main() -> None:
         default=0.0,
         help="> 0: second head for H-shift combs (clean pieces), loss weight",
     )
+    ap.add_argument("--width", type=int, default=128, help="hidden width d of trunk and heads")
+    ap.add_argument("--layers", type=int, default=4, help="message-passing layers")
+    ap.add_argument(
+        "--eval-train",
+        type=int,
+        default=3000,
+        help="also score this many training molecules each epoch, as the held-out ones",
+    )
     ap.add_argument(
         "--mol-weight",
         action="store_true",
@@ -127,7 +135,13 @@ def main() -> None:
         flush=True,
     )
     use_comb = a.comb_weight > 0
-    net = (CurveCombAppearance() if use_comb else CurveAppearance()).to(dev)
+    arch = {"d": a.width, "layers": a.layers}
+    net = (CurveCombAppearance(**arch) if use_comb else CurveAppearance(**arch)).to(dev)
+    print(
+        f"model: width {a.width}, {a.layers} layers, "
+        f"{sum(p_.numel() for p_ in net.parameters()):,} parameters",
+        flush=True,
+    )
     if a.init:
         st = torch.load(a.init, map_location=dev, weights_only=False)["state"]
         missing, _ = net.load_state_dict(st, strict=False)  # loads onto net's device
@@ -332,6 +346,8 @@ def main() -> None:
     rng = np.random.default_rng(0)
     n_spec = int(spec.max()) + 1
     te_hide = te_m[np.random.default_rng(2).random(len(te_m)) < 0.2]  # subset: one more pass
+    # training molecules scored exactly like the held-out ones: an honest train/held-out gap
+    tr_eval = np.random.default_rng(3).permutation(tr_m)[: a.eval_train]
     t_start = time.time()
     if a.curriculum:
         clean = np.array([bool(np.isfinite(COMB[ix]).all(1).any()) for ix in rows_of])
@@ -377,6 +393,7 @@ def main() -> None:
         sched.step()
         hide["spec"] = None
         ce, er, (cce, cbase) = evaluate(te_m)
+        tr_ce, _, (tr_cce, _) = evaluate(tr_eval) if len(tr_eval) else (np.nan, {}, (np.nan, 0))
         ce_hidden = hidden_energy_ce(te_hide)
         crit = ce + (a.comb_weight * cce if use_comb else 0.0)
         mark = " *" if crit < best - 1e-5 else ""
@@ -389,8 +406,16 @@ def main() -> None:
             net,
             opt,
             ep + 1,
-            {"ce": ce, "comb_ce": cce, "energy": er, "ce_energy_hidden": ce_hidden},
+            {
+                "ce": ce,
+                "comb_ce": cce,
+                "energy": er,
+                "ce_energy_hidden": ce_hidden,
+                "train_ce": tr_ce,
+                "train_comb_ce": tr_cce,
+            },
             best=bool(mark),
+            arch=arch,
         )
         for head, v in (("curve", ce), ("comb", cce if use_comb else np.nan)):
             if np.isfinite(v) and v < head_best[head][0] - 1e-5:
@@ -400,6 +425,7 @@ def main() -> None:
                         "state": net.state_dict(),
                         "epoch": ep + 1,
                         "metrics": {"ce": ce, "comb_ce": cce},
+                        "arch": arch,
                     },
                     Path(a.out).with_name(f"{Path(a.out).stem}_best_{head}.pt"),
                 )
@@ -416,7 +442,9 @@ def main() -> None:
         print(
             f"  epoch {ep + 1}: train {tot / max(n, 1):.4f}  held-out curve CE {ce:.4f}{mark}"
             + (f"  comb CE {cce:.4f} (constant {cbase:.4f})" if use_comb else "")
-            + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
+            + f"\n    training molecules scored the same way ({len(tr_eval)}): curve CE "
+            f"{tr_ce:.4f}, comb CE {tr_cce:.4f}  (gap to held-out: {ce - tr_ce:+.4f}, "
+            f"{cce - tr_cce:+.4f})" + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
             f" ({len(te_hide)} molecules)"
             + f"\n    per fragment, share change with energy, same direction: {dirs}"
             + f"\n    per fragment, rank correlation along energy (>= 3 energies): "

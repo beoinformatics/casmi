@@ -32,7 +32,7 @@ from viz_physics_failures import curve_spectrum  # noqa: E402
 
 from casmi.bondtable import energy_per_dof  # noqa: E402
 from casmi.io import low_precision  # noqa: E402
-from casmi.models.fragapp import CurveCombAppearance  # noqa: E402
+from casmi.models.fragapp import load_curve_net  # noqa: E402
 from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
 from casmi.similarity import aligned, entropy_similarity, log_likelihood  # noqa: E402
 
@@ -50,9 +50,7 @@ def init(phys, queries, model, truths):
     )
     with open(queries, "rb") as f:
         _Q = pickle.load(f)
-    _NET = CurveCombAppearance()
-    _NET.load_state_dict(torch.load(model, map_location="cpu", weights_only=False)["state"])
-    _NET.eval()
+    _NET = load_curve_net(model)
     _TRUTH = truths
 
 
