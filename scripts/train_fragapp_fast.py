@@ -69,7 +69,18 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
             keep.append(ik)
     mol_id = {ik: i for i, ik in enumerate(keep)}
     n_atoms = np.array([graphs[ik][0].shape[0] for ik in keep], np.int32)
-    total = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
+    # pass 1 (y and ik14 only): which rows to keep, so arrays are allocated for the kept rows
+    # only (full multi-energy set: ~260M rows before thinning, ~80M after; 2026-11-22)
+    rng = np.random.default_rng(seed)
+    sels = []
+    for f in files:
+        t = pq.read_table(f, columns=["ik14", "y"]).to_pandas()
+        sel = t.ik14.isin(mol_id).to_numpy()
+        if neg_keep < 1:
+            sel &= (t.y.to_numpy() != 0) | (rng.random(len(t)) < neg_keep)
+        sels.append(sel)
+    total = int(sum(int(x.sum()) for x in sels))
+    print(f"cache: {total} rows kept of {sum(len(x) for x in sels)}", flush=True)
     out = {
         "mol": np.zeros(total, np.int32),
         "bits": np.zeros((total, 2), np.uint64),
@@ -85,15 +96,10 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
         "share": np.zeros(total, np.float32),
         "comb": np.full((total, 7), np.nan, np.float32),
     }
-    rng = np.random.default_rng(seed)
     n = 0
-    for f in files:
-        d = pq.read_table(f, columns=cols).to_pandas()
-        d = d[d.ik14.isin(mol_id)]
+    for f, sel in zip(files, sels, strict=True):
+        d = pq.read_table(f, columns=cols).to_pandas()[sel].copy()
         if neg_keep < 1:
-            absent = d.y.to_numpy() == 0
-            sel = ~absent | (rng.random(len(d)) < neg_keep)
-            d = d[sel].copy()
             d.loc[d.y == 0, "weight"] = d.loc[d.y == 0, "weight"] / neg_keep
         k = len(d)
         sl = slice(n, n + k)

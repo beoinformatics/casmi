@@ -458,7 +458,7 @@ def main() -> None:
             seen = len(body)
             if not running:
                 break
-            if any(ln.startswith(('{"step"', "epoch ")) for ln in new):
+            if any(ln.lstrip().startswith(('{"step"', "epoch ")) for ln in new):
                 # pull every checkpoint as it appears: a lost pod then costs one eval interval
                 try:
                     pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)

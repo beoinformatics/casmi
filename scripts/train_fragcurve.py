@@ -63,6 +63,12 @@ def main() -> None:
         default=0.0,
         help="> 0: second head for H-shift combs (clean pieces), loss weight",
     )
+    ap.add_argument(
+        "--mol-weight",
+        action="store_true",
+        help="each molecule counts equally (spectra weighted 1/n of their molecule; user, "
+        "2026-11-22: molecules with many adducts/energies must not dominate)",
+    )
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -283,19 +289,29 @@ def main() -> None:
     rng = np.random.default_rng(0)
     t_start = time.time()
     best, best_ep, stale = np.inf, 0, 0
+    head_best = {"curve": (np.inf, 0), "comb": (np.inf, 0)}  # per head: (value, epoch)
+    head_stale = {"curve": 0, "comb": 0}
     for ep in range(a.epochs):
         net.train()
         perm = rng.permutation(tr_m)
         tot, n, t0 = 0.0, 0, time.time()
         for b in range(0, len(perm), a.mols):
             loss, k, closs, ck = 0.0, 0, 0.0, 0
-            for ix, ls, cl in molecule_logs(perm[b : b + a.mols]):
+            batch = molecule_logs(perm[b : b + a.mols])
+            for ix, ls, cl in batch:
                 ce, kk = spectrum_loss(ix, ls)
-                loss = loss + ce
-                k += kk
                 cc, kc = comb_loss(ix, cl)
-                closs = closs + cc
-                ck += kc
+                if a.mol_weight:  # per-molecule means, then the mean over molecules
+                    loss = loss + ce / max(kk, 1)
+                    if kc:
+                        closs = closs + cc / kc
+                        ck += 1
+                    k += 1
+                else:
+                    loss = loss + ce
+                    closs = closs + cc
+                    k += kk
+                    ck += kc
             loss = loss / max(k, 1)
             if ck:
                 loss = loss + a.comb_weight * closs / ck
@@ -320,6 +336,19 @@ def main() -> None:
             {"ce": ce, "comb_ce": cce, "energy": er},
             best=bool(mark),
         )
+        for head, v in (("curve", ce), ("comb", cce if use_comb else np.nan)):
+            if np.isfinite(v) and v < head_best[head][0] - 1e-5:
+                head_best[head], head_stale[head] = (v, ep + 1), 0
+                torch.save(
+                    {
+                        "state": net.state_dict(),
+                        "epoch": ep + 1,
+                        "metrics": {"ce": ce, "comb_ce": cce},
+                    },
+                    Path(a.out).with_name(f"{Path(a.out).stem}_best_{head}.pt"),
+                )
+            else:
+                head_stale[head] += 1
         dirs = "  ".join(f"{k} {v[0]:.2f} (n={v[1]})" for k, v in er.items() if k != "rho")
         rho = er.get("rho", (np.nan, 0))
         print(
@@ -330,13 +359,17 @@ def main() -> None:
             f"median {rho[0]:.2f} (n={rho[1]})  ({time.time() - t0:.0f} s)",
             flush=True,
         )
-        if stale >= a.patience:
+        heads = ("curve", "comb") if use_comb else ("curve",)
+        if all(head_stale[h] >= a.patience for h in heads):  # both heads past their best
             print("  early stop")
             break
         if a.max_minutes and (time.time() - t_start) / 60 > a.max_minutes:
             print(f"  time limit ({a.max_minutes:.0f} min) reached")
             break
     print(f"best epoch {best_ep}: held-out criterion {best:.4f} -> {a.out}")
+    for h, (v, e) in head_best.items():
+        if e:
+            print(f"best {h} head: epoch {e}, held-out {v:.4f}")
 
 
 if __name__ == "__main__":
