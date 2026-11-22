@@ -63,7 +63,11 @@ def hl_svg(smiles: str, atoms) -> str:
     # highlight: an OH or NH2 reads the same inside and outside the fragment (user, 2026-11-22:
     # red / dark-blue element labels and white-on-blue labels mixed were irritating)
     o.useBWAtomPalette()
-    col = (0.23, 0.53, 0.9, 0.35)
+    # broad bands along the fragment's bonds, larger discs: a thin translucent outline was
+    # nearly invisible in dark mode and made different fragments look alike (user, 2026-11-22)
+    o.highlightBondWidthMultiplier = 14
+    o.highlightRadius = 0.45
+    col = (0.23, 0.53, 0.9, 0.55)
     d.DrawMolecule(
         m,
         highlightAtoms=atoms,
