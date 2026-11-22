@@ -269,12 +269,29 @@ def main() -> None:
         if curves:
             from scipy.stats import spearmanr
 
-            rho = [
-                spearmanr(a_, b_).statistic
-                for a_, b_ in curves
-                if np.std(a_) > 0 and np.std(b_) > 0
-            ]
-            out["rho"] = (float(np.nanmedian(rho)), len(rho))
+            ok = [(a_, b_) for a_, b_ in curves if np.std(a_) > 0 and np.std(b_) > 0]
+            rho = np.array([spearmanr(a_, b_).statistic for a_, b_ in ok])
+            npts = np.array([len(a_) for a_, _ in ok])
+            out["rho"] = (float(np.nanmedian(rho)), len(rho))  # lattice-valued: 3 points -> +-0.5/1
+            out["rho_mean"] = float(np.nanmean(rho))
+            out["rho_by_n"] = {  # mean rho by number of energies along the curve
+                k: (float(np.nanmean(rho[sel])), int(sel.sum()))
+                for k, sel in (
+                    ("3", npts == 3),
+                    ("4-5", (npts >= 4) & (npts <= 5)),
+                    ("6+", npts >= 6),
+                )
+                if sel.any()
+            }
+            # pooled pairs: share of energy pairs whose observed and predicted order agree
+            agree = tot = 0
+            for a_, b_ in ok:
+                da, db = np.subtract.outer(a_, a_), np.subtract.outer(b_, b_)
+                iu = np.triu_indices(len(a_), 1)
+                m = da[iu] != 0
+                agree += int((np.sign(da[iu][m]) == np.sign(db[iu][m])).sum())
+                tot += int(m.sum())
+            out["pairs_concordant"] = (agree / max(tot, 1), tot)
         return out
 
     def hidden_energy_ce(mols):
@@ -388,7 +405,13 @@ def main() -> None:
                 )
             else:
                 head_stale[head] += 1
-        dirs = "  ".join(f"{k} {v[0]:.2f} (n={v[1]})" for k, v in er.items() if k != "rho")
+        dirs = "  ".join(
+            f"{k} {v[0]:.2f} (n={v[1]})" for k, v in er.items() if k in ("<2x", "2-3x", ">3x")
+        )
+        by_n = "  ".join(
+            f"{k} pts {v[0]:.3f} (n={v[1]})" for k, v in er.get("rho_by_n", {}).items()
+        )
+        pc = er.get("pairs_concordant", (np.nan, 0))
         rho = er.get("rho", (np.nan, 0))
         print(
             f"  epoch {ep + 1}: train {tot / max(n, 1):.4f}  held-out curve CE {ce:.4f}{mark}"
@@ -397,7 +420,10 @@ def main() -> None:
             f" ({len(te_hide)} molecules)"
             + f"\n    per fragment, share change with energy, same direction: {dirs}"
             + f"\n    per fragment, rank correlation along energy (>= 3 energies): "
-            f"median {rho[0]:.2f} (n={rho[1]})  ({time.time() - t0:.0f} s)",
+            f"median {rho[0]:.2f}, mean {er.get('rho_mean', np.nan):.3f} (n={rho[1]}); "
+            f"mean by curve length: {by_n}"
+            f"\n    energy pairs in the same order (observed vs predicted): {pc[0]:.3f} "
+            f"(n={pc[1]})  ({time.time() - t0:.0f} s)",
             flush=True,
         )
         heads = ("curve", "comb") if use_comb else ("curve",)
