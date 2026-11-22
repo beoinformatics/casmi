@@ -52,7 +52,8 @@ h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:16px; margin:28px 0 4px; }
 .panel { background:var(--surface-1); border-radius:8px; padding:8px; }
 .panel h3 { font-size:13px; margin:0 0 4px; font-weight:600; }
 .panel .meta { color:var(--text-secondary); font-size:12px; }
-.mol svg { width:180px; height:120px; } .row { display:flex; gap:10px; align-items:center; }
+.mol { color:var(--text-primary); } .mol svg { width:180px; height:120px; }
+.row { display:flex; gap:10px; align-items:center; }
 svg.plot { width:100%; height:auto; max-width:540px; }
 svg.plot .axis { stroke:var(--grid); stroke-width:1; }
 svg.plot text { fill:var(--text-muted); font-size:10px; }
@@ -82,7 +83,9 @@ def mol_svg(smiles: str) -> str:
     d.DrawMolecule(m)
     d.FinishDrawing()
     s = d.GetDrawingText()
-    return s[s.find("<svg") :]
+    # RDKit draws bonds and carbon labels in #000000: use the page's text colour instead, so the
+    # structure reads on the dark theme as well (heteroatom colours are kept)
+    return s[s.find("<svg") :].replace("#000000", "currentColor")
 
 
 def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
