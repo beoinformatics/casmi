@@ -69,6 +69,14 @@ def main() -> None:
         help="each molecule counts equally (spectra weighted 1/n of their molecule; user, "
         "2026-11-22: molecules with many adducts/energies must not dominate)",
     )
+    ap.add_argument(
+        "--curriculum",
+        type=int,
+        default=0,
+        help="first N epochs only on the clean core: molecules with >= 1 clean peak and <= "
+        "--core-atoms heavy atoms (user, 2026-11-22: learn the fundamentals first)",
+    )
+    ap.add_argument("--core-atoms", type=int, default=40)
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -288,12 +296,20 @@ def main() -> None:
 
     rng = np.random.default_rng(0)
     t_start = time.time()
+    if a.curriculum:
+        clean = np.array([bool(np.isfinite(COMB[ix]).all(1).any()) for ix in rows_of])
+        core_m = tr_m[clean[tr_m] & (n_atoms[tr_m] <= a.core_atoms)]
+        print(
+            f"curriculum: first {a.curriculum} epochs on the clean core, {len(core_m)} of "
+            f"{len(tr_m)} training molecules",
+            flush=True,
+        )
     best, best_ep, stale = np.inf, 0, 0
     head_best = {"curve": (np.inf, 0), "comb": (np.inf, 0)}  # per head: (value, epoch)
     head_stale = {"curve": 0, "comb": 0}
     for ep in range(a.epochs):
         net.train()
-        perm = rng.permutation(tr_m)
+        perm = rng.permutation(core_m if ep < a.curriculum else tr_m)
         tot, n, t0 = 0.0, 0, time.time()
         for b in range(0, len(perm), a.mols):
             loss, k, closs, ck = 0.0, 0, 0.0, 0
