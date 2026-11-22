@@ -80,6 +80,7 @@ def mol_svg(smiles: str) -> str:
     d = rdMolDraw2D.MolDraw2DSVG(180, 120)
     o = d.drawOptions()
     o.clearBackground = False
+    o.useBWAtomPalette()  # one label colour for all elements (user, 2026-11-22), set below
     d.DrawMolecule(m)
     d.FinishDrawing()
     s = d.GetDrawingText()
