@@ -21,7 +21,13 @@ def rr(s, a):
     return 1 / (1 + int((s > s[a].max()).sum()))
 
 
-path, V = sys.argv[1], sys.argv[2:]
+args = sys.argv[1:]
+W = 0.5  # physics weight in the shipped form (024); --w X to change
+if "--w" in args:
+    i = args.index("--w")
+    W = float(args[i + 1])
+    del args[i : i + 2]
+path, V = args[0], args[1:]
 b = pd.read_parquet(path)
 if "skipped" in b:
     b = b[~b.skipped.astype(bool)]
@@ -39,7 +45,7 @@ ens = (g.D.transform(z) + g.Dphys.transform(z)).groupby(w.qid).transform(z)
 cols = {}
 for v in ["base", *V]:
     cols[f"{v}|phys"] = w[v]
-    cols[f"{v}|ship"] = ens + 0.5 * g[v].transform(z)
+    cols[f"{v}|ship"] = ens + W * g[v].transform(z)
 out = []
 for (sp, _q), x in w.assign(**cols).groupby(["split", "qid"]):
     a = x.is_answer.to_numpy()
@@ -48,6 +54,7 @@ r = pd.DataFrame(out)
 rng = np.random.default_rng(0)
 n = r.groupby("split").size().to_dict()
 print(f"queries: {n}")
+print(f"physics weight in the shipped form: {W}")
 print(f"{'variant':16s} | np phys | np shipped | nplib phys | nplib shipped")
 for v in ["base", *V]:
     cells = []
