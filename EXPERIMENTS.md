@@ -1934,3 +1934,45 @@ Epoch 1, held-out cross-entropy (lower is better), on a different and larger hel
 | comb CE (constant 1.714) | 0.886 |
 
 Energy direction 0.73–0.77; rank correlation median 0.50.
+
+**Update 11:25 CET: first run final, energy dropout, gate.**
+
+**First run:** 15 epochs, about 6.8 min each. The final held-out curve CE is 2.718 and the comb CE 0.718 (lower is better). Before epoch 1, 66 min went into loading the graphs: numpy 2.1's NpzFile lookup is quadratic in the member count. The new concatenated graph cache (`load_graphs`) loads them in 17 s.
+
+**Gate, epoch 9:** the model collapses on nplib spectra without a collision energy. The full set has energy known for every row, so the "unknown" input was never trained:
+- cosine, truth: 0.055 (last night's model 0.189);
+- MRR: 0.449 (0.672).
+
+**Continuation:** from epoch 15, learning rate 5e-4, `--energy-dropout 0.15` (each epoch, 15 % of training spectra are shown with energy unknown).
+
+| | epoch 15 | epoch 16 |
+|---|---|---|
+| held-out curve CE, energy hidden (lower is better) | about 7.7 (local sample) | 2.940 |
+| held-out curve CE, energy visible | 2.718 | 2.743 |
+
+**Energy-order readouts:** the Spearman median is lattice-valued (3 points can only give ±0.5 or ±1), so the mean and the share of concordant energy pairs are now logged as well. Epoch 16: mean ρ 0.495; pairs concordant 0.704 (higher is better).
+
+**Gate, epoch 16** (364 queries). Cosine, truth / median decoy (0–1, higher is better):
+
+| queries | Simple Physics | last night's model | epoch 9 | epoch 16 |
+|---|---|---|---|---|
+| np (120) | 0.194 / 0.148 | 0.306 / 0.197 | 0.315 / 0.196 | **0.322 / 0.193** |
+| nplib, energy known (67) | 0.108 / 0.068 | 0.192 / 0.077 | 0.174 / 0.071 | **0.222 / 0.083** |
+| nplib, energy unknown (177) | 0.112 / 0.081 | 0.189 / 0.094 | 0.055 / 0.046 | **0.210 / 0.085** |
+
+Decoys' synthetic spectrum vs the truth's synthetic spectrum (lower is better): 0.840 / 0.644 / 0.690 / **0.570**.
+
+Within-formula MRR (0–1, higher is better). Brackets give the change vs Simple Physics at the same W, with 95 % paired-bootstrap intervals:
+
+| variant | np phys | np shipped W 0.5 | np shipped W 1 | nplib phys | nplib shipped W 0.5 | nplib shipped W 1 |
+|---|---|---|---|---|---|---|
+| Simple Physics (024 = W 0.5) | 0.448 | 0.607 | 0.557 | 0.594 | 0.677 | 0.664 |
+| epoch 16, cosine | 0.526 (+0.077; +0.023..+0.136) | 0.608 | 0.592 | 0.621 (+0.027) | 0.691 | 0.681 |
+| epoch 16, entropy | 0.512 (+0.064) | 0.599 | 0.589 | 0.637 (+0.043; +0.003..+0.086) | 0.686 | 0.683 |
+| **epoch 16, log-likelihood** | **0.535 (+0.086; +0.024..+0.150)** | 0.613 | **0.640 (+0.083; +0.025..+0.142)** | **0.654 (+0.060; +0.018..+0.102)** | 0.692 | **0.707 (+0.043; +0.010..+0.076)** |
+
+**Verdict:**
+- The first Learned Physics variant that beats 024 on both splits: likelihood scoring at W 1 gives np 0.640 vs 0.607 and nplib 0.707 vs 0.677.
+- Caveat: W was chosen from {0.5, 1, 2} on these holdouts.
+- Energy dropout also helped spectra with a known energy (nplib known: cosine 0.174 → 0.222).
+- Submission candidate, pending the final continuation checkpoint and the runtime check.
