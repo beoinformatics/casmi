@@ -52,6 +52,12 @@ def main() -> None:
     )
     ap.add_argument("--init", default="", help="start from this checkpoint's weights")
     ap.add_argument("--device", default="", help="cuda / cpu (default: cuda if available)")
+    ap.add_argument(
+        "--energy-dropout",
+        type=float,
+        default=0.0,
+        help="share of training spectra shown with energy unknown (fresh draw each epoch)",
+    )
     ap.add_argument("--max-minutes", type=float, default=0, help="stop after the epoch past this")
     ap.add_argument("--quality", default="artifacts/spectrum_quality.parquet")
     ap.add_argument(
@@ -135,6 +141,8 @@ def main() -> None:
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
 
+    hide = {"spec": None}  # bool per spectrum id: energy shown as unknown (dropout, eval)
+
     def molecule_logs(ms):
         """log strengths for all rows of molecules ``ms`` -> list of (row idx, tensor)."""
         at = torch.cat([G[m][0] for m in ms])
@@ -148,15 +156,22 @@ def main() -> None:
             ix = rows_of[m]
             k = int(n_atoms[m])
             frag = T(unpack(rz["bits"][ix], k))[None]
+            ctx, logx, known = CTX[ix], LOGX[ix], KNOWN[ix]
+            if hide["spec"] is not None:
+                h_ = hide["spec"][spec[ix]]
+                if h_.any():  # same encoding as a spectrum without energy (context())
+                    ctx = ctx.clone()
+                    ctx[T(h_), 3:5] = 0.0
+                    logx, known = np.where(h_, 0.0, logx).astype(np.float32), known & ~h_
             args = (
                 net,
                 hp[i : i + 1, :k],
                 valid[i : i + 1, :k],
                 G[m][3][None],
                 frag,
-                CTX[ix][None],
-                T(LOGX[ix])[None],
-                T(KNOWN[ix])[None],
+                ctx[None],
+                T(logx)[None],
+                T(known)[None],
             )
             if use_comb:
                 ls, cl = readout_curve_comb_dense(*args)
@@ -262,6 +277,20 @@ def main() -> None:
             out["rho"] = (float(np.nanmedian(rho)), len(rho))
         return out
 
+    def hidden_energy_ce(mols):
+        """Held-out curve CE with every energy hidden (how spectra without energy fare)."""
+        net.eval()
+        hide["spec"] = np.ones(n_spec, bool)
+        tot, n = 0.0, 0
+        with torch.no_grad():
+            for b in range(0, len(mols), 16):
+                for ix, ls, _ in molecule_logs(mols[b : b + 16]):
+                    ce, k = spectrum_loss(ix, ls)
+                    tot += float(ce)
+                    n += k
+        hide["spec"] = None
+        return tot / max(n, 1)
+
     def evaluate(mols):
         net.eval()
         tot, n = 0.0, 0
@@ -284,6 +313,8 @@ def main() -> None:
         return tot / max(n, 1), energy_report(pairs, curves), comb
 
     rng = np.random.default_rng(0)
+    n_spec = int(spec.max()) + 1
+    te_hide = te_m[np.random.default_rng(2).random(len(te_m)) < 0.2]  # subset: one more pass
     t_start = time.time()
     if a.curriculum:
         clean = np.array([bool(np.isfinite(COMB[ix]).all(1).any()) for ix in rows_of])
@@ -300,6 +331,7 @@ def main() -> None:
         net.train()
         perm = rng.permutation(core_m if ep < a.curriculum else tr_m)
         tot, n, t0 = 0.0, 0, time.time()
+        hide["spec"] = rng.random(n_spec) < a.energy_dropout if a.energy_dropout > 0 else None
         for b in range(0, len(perm), a.mols):
             loss, k, closs, ck = 0.0, 0, 0.0, 0
             batch = molecule_logs(perm[b : b + a.mols])
@@ -326,7 +358,9 @@ def main() -> None:
             tot += float(loss.detach()) * k
             n += k
         sched.step()
+        hide["spec"] = None
         ce, er, (cce, cbase) = evaluate(te_m)
+        ce_hidden = hidden_energy_ce(te_hide)
         crit = ce + (a.comb_weight * cce if use_comb else 0.0)
         mark = " *" if crit < best - 1e-5 else ""
         if mark:
@@ -338,7 +372,7 @@ def main() -> None:
             net,
             opt,
             ep + 1,
-            {"ce": ce, "comb_ce": cce, "energy": er},
+            {"ce": ce, "comb_ce": cce, "energy": er, "ce_energy_hidden": ce_hidden},
             best=bool(mark),
         )
         for head, v in (("curve", ce), ("comb", cce if use_comb else np.nan)):
@@ -359,6 +393,8 @@ def main() -> None:
         print(
             f"  epoch {ep + 1}: train {tot / max(n, 1):.4f}  held-out curve CE {ce:.4f}{mark}"
             + (f"  comb CE {cce:.4f} (constant {cbase:.4f})" if use_comb else "")
+            + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
+            f" ({len(te_hide)} molecules)"
             + f"\n    per fragment, share change with energy, same direction: {dirs}"
             + f"\n    per fragment, rank correlation along energy (>= 3 energies): "
             f"median {rho[0]:.2f} (n={rho[1]})  ({time.time() - t0:.0f} s)",

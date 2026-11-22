@@ -417,6 +417,8 @@ def main() -> None:
         # plain train.log/train.pid made one runner see the other's pid, declare its own job
         # STOPPED and terminate a pod mid-training (2026-11-16, cleavage v4)
         logname, pidname = f"train_{pod.id}.log", f"train_{pod.id}.pid"
+        # trainers that take --out as a checkpoint file (model.pt) write next to it
+        out_dir = str(Path(args.out).parent) if Path(args.out).suffix else args.out
         cmd = (
             # (cmd &) in a subshell: nothing keeps the ssh session's fds open, so ssh returns
             f"cd {REMOTE} && (setsid nohup {train_cmd} "
@@ -461,11 +463,11 @@ def main() -> None:
             if any(ln.lstrip().startswith(('{"step"', "epoch ")) for ln in new):
                 # pull every checkpoint as it appears: a lost pod then costs one eval interval
                 try:
-                    pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
+                    pod.rsync([f"{REMOTE}/{out_dir}/"], out_dir + "/", up=False)
                 except Exception as e:
                     log(f"checkpoint pull failed: {str(e)[:120]}")
-        pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
-        pod.rsync([f"{REMOTE}/{logname}"], args.out + "/train.log", up=False)
+        pod.rsync([f"{REMOTE}/{out_dir}/"], out_dir + "/", up=False)
+        pod.rsync([f"{REMOTE}/{logname}"], out_dir + "/train.log", up=False)
         log(f"downloaded to {args.out} ({time.time() - t0:.0f}s total)")
     except BaseException as e:
         log(f"aborting: {type(e).__name__}: {str(e)[:300]}")
@@ -479,8 +481,8 @@ def main() -> None:
                 try:
                     stop = f"cd {REMOTE} && kill $(cat {pidname}) 2>/dev/null; sleep 2"
                     pod.ssh(stop, check=False)
-                    pod.rsync([f"{REMOTE}/{args.out}/"], args.out + "/", up=False)
-                    pod.rsync([f"{REMOTE}/{logname}"], args.out + "/train.log", up=False)
+                    pod.rsync([f"{REMOTE}/{out_dir}/"], out_dir + "/", up=False)
+                    pod.rsync([f"{REMOTE}/{logname}"], out_dir + "/train.log", up=False)
                     log("salvaged partial output")
                     break
                 except Exception as e2:
