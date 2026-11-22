@@ -9,7 +9,9 @@ import sys
 import numpy as np
 import pandas as pd
 
-z = lambda x: (x - x.mean()) / (x.std() + 1e-9)
+
+def z(x):
+    return (x - x.mean()) / (x.std() + 1e-9)
 
 
 def rr(s, a):
@@ -37,7 +39,7 @@ for v in ["base", *V]:
     cols[f"{v}|phys"] = w[v]
     cols[f"{v}|ship"] = ens + 0.5 * g[v].transform(z)
 out = []
-for (sp, q), x in w.assign(**cols).groupby(["split", "qid"]):
+for (sp, _q), x in w.assign(**cols).groupby(["split", "qid"]):
     a = x.is_answer.to_numpy()
     out.append({"split": sp, **{k: rr(x[k].to_numpy(float), a) for k in cols}})
 r = pd.DataFrame(out)
