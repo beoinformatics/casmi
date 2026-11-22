@@ -262,6 +262,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "physics_fragcorr",
             "physics_fragcorr_variant",
             "physics_fragcorr_beta",
+            "learned_physics",
         )
         if k in cfg
     }
@@ -347,7 +348,23 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             raise ValueError(f"model2 peak budget {p2} != model {p1}")
         learned.second = net2
         print(f"second model: {model2} ({mcfg2.get('n_params', '?')} params)", flush=True)
-    if lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
+    if lcfg.physics_weight > 0 and phys.get("learned_physics"):
+        # Learned Physics (casmi.learned_physics; cfg "learned_physics": checkpoint under
+        # artifacts/): log-likelihood under the curve + comb network's synthetic spectra
+        from casmi.learned_physics import LearnedPhysicsScorer
+
+        learned.physics = LearnedPhysicsScorer(
+            str(art / phys["learned_physics"]),
+            str(art / phys.get("barriers", "cleave/bond_barriers")),
+            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
+            variants=str(art / phys["variants"]) if phys.get("variants") else "",
+        )
+        print(
+            f"physics rescore: Learned Physics {phys['learned_physics']}, "
+            f"weight {lcfg.physics_weight}, top {lcfg.physics_top}",
+            flush=True,
+        )
+    elif lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
         from casmi.physics import PhysicsScorer
 
         learned.physics = PhysicsScorer(
