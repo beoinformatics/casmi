@@ -37,6 +37,7 @@ Output: artifacts/fragevents/
 from __future__ import annotations
 
 import argparse
+import glob
 import time
 from multiprocessing import Pool
 from pathlib import Path
@@ -59,12 +60,17 @@ def select_multi_energy(
     seed: int,
     adducts: list[str] | None = None,
     molecules: str = "",
+    any_energy: bool = False,
+    skip_rows: set | None = None,
 ):
     """Training molecules with usable single-energy spectra at >= ``min_energies`` distinct
     collision energies (same polarity and precursor), up to ``max_spectra`` of them each, one per
     energy (user, 2026-11-22: breakdown curves need real energy series). From the library
     directly; no validation structures, no Na/K adducts (``adducts``: only these, instead;
-    ``molecules``: only molecules listed in that parquet)."""
+    ``molecules``: only molecules listed in that parquet; ``any_energy``: every usable
+    single-energy spectrum, replicates and unknown energies included, no energy-series rule,
+    up to ``max_spectra`` per molecule, polarity and precursor; ``skip_rows``: already built).
+    """
     from casmi import io as cio
 
     lib = SpectralLibrary("artifacts/library")
@@ -74,7 +80,11 @@ def select_multi_energy(
     m["ce"] = pd.read_parquet("artifacts/ce_inst_cache.parquet", columns=["ce"]).ce.to_numpy()[:n]
     q = pd.read_parquet("artifacts/spectrum_quality.parquet")
     val = set(pd.read_parquet("artifacts/splits/structures.parquet").ik14)
-    ok = q.usable.to_numpy()[:n] & (q.ce_steps.to_numpy()[:n] == 1) & (m.ce.to_numpy() > 0)
+    ok = q.usable.to_numpy()[:n] & (q.ce_steps.to_numpy()[:n] <= 1)
+    if not any_energy:
+        ok &= (q.ce_steps.to_numpy()[:n] == 1) & (m.ce.to_numpy() > 0)
+    if skip_rows:
+        ok &= ~np.isin(np.arange(n), np.fromiter(skip_rows, np.int64))
     if adducts:
         ok &= m.adduct.isin(adducts).to_numpy()
     else:
@@ -85,9 +95,10 @@ def select_multi_energy(
     m = m[ok].copy()
     m["prec2"] = m.precursor_mz.round(2)
     m["ce_r"] = m.ce.round(0)
-    m = m.drop_duplicates(["ik14", "ionization_mode", "prec2", "ce_r"])
-    g = m.groupby(["ik14", "ionization_mode", "prec2"]).ce_r.transform("nunique")
-    m = m[g >= min_energies]
+    if not any_energy:
+        m = m.drop_duplicates(["ik14", "ionization_mode", "prec2", "ce_r"])
+        g = m.groupby(["ik14", "ionization_mode", "prec2"]).ce_r.transform("nunique")
+        m = m[g >= min_energies]
     iks = np.sort(m.ik14.unique())
     rng = np.random.default_rng(seed)
     if structures and structures < len(iks):
@@ -211,6 +222,10 @@ def main() -> None:
     ap.add_argument("--adducts", default="", help="comma list: only spectra with these adducts")
     ap.add_argument("--molecules", default="", help="only molecules of this molecules.parquet")
     ap.add_argument("--prefix", default="", help="output file prefix (merge into another set)")
+    ap.add_argument(
+        "--any-energy", action="store_true", help="all usable spectra (replicates, unknown CE)"
+    )
+    ap.add_argument("--skip-from", default="", help="glob of event files whose rows are done")
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
     out = Path(a.out)
@@ -223,6 +238,14 @@ def main() -> None:
             a.seed,
             [x for x in a.adducts.split(",") if x] or None,
             a.molecules,
+            a.any_energy,
+            {
+                int(r)
+                for f in sorted(glob.glob(a.skip_from))
+                for r in pd.read_parquet(f, columns=["row"]).row.unique()
+            }
+            if a.skip_from
+            else None,
         )
     else:
         t = select_jobs(a.labels, a.structures, a.per_structure, a.seed)

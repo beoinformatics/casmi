@@ -353,12 +353,24 @@ class CurveCombAdductAppearance(CurveCombAppearance):
     adduct's cation / anion (Na+, K+, Cl-; casmi.fragtable.CARRIERS) instead of the proton.
     The carrier head is used only for adducts with two carriers."""
 
-    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+    def __init__(
+        self,
+        d: int = 128,
+        layers: int = 4,
+        dropout: float = 0.1,
+        carrier_hidden: int = 0,
+        carrier_dropout: float = 0.0,
+    ):
         super().__init__(d, layers, dropout)
         n_in = 7 * d + N_CTX + N_ADDUCT
         self.head[0] = nn.Linear(n_in, 2 * d)
         self.comb[0] = nn.Linear(n_in, 2 * d)
-        self.carrier = nn.Sequential(nn.Linear(n_in, d), nn.GELU(), nn.Linear(d, 1))
+        # few targets (Na/K/Cl clean pieces only): a small, dropout-regularised head overfits
+        # less (2026-11-22: the full-width head overfitted from epoch 8 on); 0 = width d
+        ch = carrier_hidden or d
+        self.carrier = nn.Sequential(
+            nn.Dropout(carrier_dropout), nn.Linear(n_in, ch), nn.GELU(), nn.Linear(ch, 1)
+        )
 
 
 def adduct_onehot(codes) -> torch.Tensor:
@@ -405,5 +417,15 @@ def load_curve_net(path, map_location="cpu") -> CurveCombAppearance:
     arch = dict(ck.get("arch", {}))
     cls = CurveCombAdductAppearance if arch.pop("adducts", False) else CurveCombAppearance
     net = cls(**arch)
-    net.load_state_dict(ck["state"])
+    net.load_state_dict(remap_carrier_keys(ck["state"]))
     return net.eval()
+
+
+def remap_carrier_keys(state: dict) -> dict:
+    """Checkpoints from before the carrier head's dropout layer: carrier.0 / .2 -> .1 / .3."""
+    if "carrier.0.weight" not in state:
+        return state
+    return {
+        k.replace("carrier.2.", "carrier.3.").replace("carrier.0.", "carrier.1."): v
+        for k, v in state.items()
+    }

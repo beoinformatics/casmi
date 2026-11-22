@@ -26,6 +26,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 from train_fragapp_fast import build_cache, held_out, load_graphs, unpack  # noqa: E402
 
+from casmi.chem import TEST_ADDUCTS  # noqa: E402
 from casmi.models.ckpt import save_epoch  # noqa: E402
 from casmi.models.fragapp import (  # noqa: E402
     CurveAppearance,
@@ -36,6 +37,7 @@ from casmi.models.fragapp import (  # noqa: E402
     readout_adduct_dense,
     readout_curve_comb_dense,
     readout_curve_dense,
+    remap_carrier_keys,
 )
 
 
@@ -102,6 +104,14 @@ def main() -> None:
     )
     ap.add_argument("--adduct-table", default="artifacts/spectrum_adduct.parquet")
     ap.add_argument("--carrier-weight", type=float, default=1.0, help="carrier head loss weight")
+    ap.add_argument("--carrier-hidden", type=int, default=64, help="carrier head width (0: d)")
+    ap.add_argument("--carrier-dropout", type=float, default=0.3)
+    ap.add_argument(
+        "--cat-weight",
+        type=float,
+        default=1.0,
+        help="weight of Na+/K+/Cl- spectra in the curve loss (rare in training, ~1/4 of queries)",
+    )
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -128,12 +138,19 @@ def main() -> None:
     if not a.all_energies:  # stepped-energy merges out: one unambiguous energy per spectrum
         keep &= q.ce_steps.to_numpy()[spec] <= 1
     ADDC = None
+    GROUP = None  # adduct code per spectrum id, for the per-adduct report (-1: not a test adduct)
+    if Path(a.adduct_table).exists():
+        GROUP = pd.read_parquet(a.adduct_table).adduct.to_numpy(np.int8)
     if a.adducts:  # adduct code per row; non-test adducts (dimers, [M]+ ...) out
         add_np = pd.read_parquet(a.adduct_table).adduct.to_numpy(np.int8)[spec]
         print(f"adducts: {(add_np < 0).mean():.3f} of rows are not test adducts, dropped")
         keep &= add_np >= 0
         ADDC = T(np.maximum(add_np, 0).astype(np.int64))
     rows_of = [ix[keep[ix]] for ix in rows_of]
+    CATW = None  # per spectrum id: --cat-weight for Na+/K+/Cl- spectra, else 1
+    if a.cat_weight != 1.0 and GROUP is not None:
+        CATW = np.where(np.isin(GROUP, [2, 3, 9]), a.cat_weight, 1.0)  # ADDUCT_CODE Na, K, Cl
+        print(f"Na+/K+/Cl- spectra weighted {a.cat_weight:g} in the curve loss")
     print(
         f"quality filter (usable{'' if a.all_energies else ', single energy'}): "
         f"{keep.mean():.2f} of rows kept",
@@ -154,6 +171,7 @@ def main() -> None:
     use_comb = a.comb_weight > 0
     arch = {"d": a.width, "layers": a.layers}
     if a.adducts:
+        arch = {**arch, "carrier_hidden": a.carrier_hidden, "carrier_dropout": a.carrier_dropout}
         net = CurveCombAdductAppearance(**arch).to(dev)
         arch = {**arch, "adducts": True}  # load_curve_net picks the class from this
     else:
@@ -164,7 +182,10 @@ def main() -> None:
         flush=True,
     )
     if a.init:
-        st = torch.load(a.init, map_location=dev, weights_only=False)["state"]
+        st = remap_carrier_keys(torch.load(a.init, map_location=dev, weights_only=False)["state"])
+        if a.adducts:  # a carrier head of another shape starts fresh
+            own = net.state_dict()
+            st = {k: v for k, v in st.items() if k not in own or own[k].shape == v.shape}
         missing, _ = net.load_state_dict(st, strict=False)  # loads onto net's device
         print(f"warm start from {a.init} (new: {sorted({k.split('.')[0] for k in missing})})")
     COMB = rz.get("comb")
@@ -248,8 +269,10 @@ def main() -> None:
         q = T(COMB[ix[j]])
         return -(q * torch.log_softmax(cl[j], -1)).sum(), len(j)
 
-    def spectrum_loss(ix, ls):
-        """Shared-budget cross-entropy, summed over the molecule's spectra; and their count."""
+    def spectrum_loss(ix, ls, per_spectrum: bool = False, spec_w=None):
+        """Shared-budget cross-entropy, summed over the molecule's spectra; and their count
+        (``per_spectrum``: also the spectrum ids and their own cross-entropies; ``spec_w``: weight
+        per spectrum id: the weighted sum over the plain count)."""
         sp = spec[ix]
         u, inv = np.unique(sp, return_inverse=True)
         inv_t = T(inv)
@@ -267,11 +290,15 @@ def main() -> None:
         logz = torch.log(z) + mx
         tot_obs = torch.zeros(len(u), dtype=torch.float64, device=dev).index_add_(0, inv_t, s_obs)
         other_obs = (1 - tot_obs).clamp(min=0)
-        ce = (
-            -(s_obs * (ls.double() - logz[inv_t])).sum()
-            - (other_obs * (net.other.double() - logz)).sum()
-        )
-        return ce, len(u)
+        per = torch.zeros(len(u), dtype=torch.float64, device=dev).index_add_(
+            0, inv_t, -(s_obs * (ls.double() - logz[inv_t]))
+        ) - other_obs * (net.other.double() - logz)
+        if per_spectrum:
+            return per.sum(), len(u), u, per.detach().cpu().numpy()
+        if spec_w is not None:
+            # weighted sum over the plain count: a molecule with only Na+ spectra weighs more too
+            return (per * T(spec_w[u]).double()).sum(), len(u)
+        return per.sum(), len(u)
 
     def predicted_shares(ix, ls):
         """Predicted intensity share of every row in its spectrum (shared budget, weights)."""
@@ -371,10 +398,15 @@ def main() -> None:
         tot, n = 0.0, 0
         comb_tot, comb_n, comb_base = 0.0, 0, 0.0
         car_tot, car_n, car_base = 0.0, 0, 0.0
+        by_add: dict[int, list] = {}
         pairs, curves = [], []
         with torch.no_grad():
             for b in range(0, len(mols), 16):
                 for ix, ls, cl, car in molecule_logs(mols[b : b + 16]):
+                    if GROUP is not None:
+                        _, _, u_, per_ = spectrum_loss(ix, ls, per_spectrum=True)
+                        for c_, v_ in zip(GROUP[u_], per_, strict=True):
+                            by_add.setdefault(int(c_), []).append(float(v_))
                     cr, kr = carrier_loss(ix, car)
                     if kr:
                         car_tot += float(cr)
@@ -395,6 +427,8 @@ def main() -> None:
                     frag_energy_pairs(ix, ls, pairs, curves)
         comb = (comb_tot / comb_n, comb_base / comb_n) if comb_n else (np.nan, np.nan)
         er = energy_report(pairs, curves)
+        if by_add:
+            er["by_adduct"] = {c_: (float(np.mean(v_)), len(v_)) for c_, v_ in by_add.items()}
         if car_n:
             er["carrier"] = (car_tot / car_n, car_base / car_n, car_n)
         return tot / max(n, 1), er, comb
@@ -414,8 +448,8 @@ def main() -> None:
             flush=True,
         )
     best, best_ep, stale = np.inf, 0, 0
-    head_best = {"curve": (np.inf, 0), "comb": (np.inf, 0)}  # per head: (value, epoch)
-    head_stale = {"curve": 0, "comb": 0}
+    head_best = {"curve": (np.inf, 0), "comb": (np.inf, 0), "carrier": (np.inf, 0)}
+    head_stale = {"curve": 0, "comb": 0, "carrier": 0}  # per head: epochs past its best
     for ep in range(a.epochs):
         net.train()
         perm = rng.permutation(core_m if ep < a.curriculum else tr_m)
@@ -426,7 +460,7 @@ def main() -> None:
             rloss, rk = 0.0, 0
             batch = molecule_logs(perm[b : b + a.mols])
             for ix, ls, cl, car in batch:
-                ce, kk = spectrum_loss(ix, ls)
+                ce, kk = spectrum_loss(ix, ls, spec_w=CATW)  # CATW: Na+/K+/Cl- spectra upweighted
                 cc, kc = comb_loss(ix, cl)
                 cr, kr = carrier_loss(ix, car)
                 if kr:  # per-molecule mean (molecules with many cation spectra do not dominate)
@@ -480,7 +514,8 @@ def main() -> None:
             best=bool(mark),
             arch=arch,
         )
-        for head, v in (("curve", ce), ("comb", cce if use_comb else np.nan)):
+        car_v = er["carrier"][0] if "carrier" in er else np.nan
+        for head, v in (("curve", ce), ("comb", cce if use_comb else np.nan), ("carrier", car_v)):
             if np.isfinite(v) and v < head_best[head][0] - 1e-5:
                 head_best[head], head_stale[head] = (v, ep + 1), 0
                 torch.save(
@@ -514,6 +549,15 @@ def main() -> None:
                 if "carrier" in er
                 else ""
             )
+            + (
+                "\n    held-out curve CE by adduct: "
+                + "  ".join(
+                    f"{TEST_ADDUCTS[c_] if c_ >= 0 else 'other'} {v_[0]:.3f} (n={v_[1]})"
+                    for c_, v_ in sorted(er["by_adduct"].items(), key=lambda kv: -kv[1][1])
+                )
+                if "by_adduct" in er
+                else ""
+            )
             + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
             f" ({len(te_hide)} molecules)"
             + f"\n    per fragment, share change with energy, same direction: {dirs}"
@@ -525,7 +569,8 @@ def main() -> None:
             flush=True,
         )
         heads = ("curve", "comb") if use_comb else ("curve",)
-        if all(head_stale[h] >= a.patience for h in heads):  # both heads past their best
+        heads = heads + (("carrier",) if a.adducts else ())
+        if all(head_stale[h] >= a.patience for h in heads):  # every head past its best
             print("  early stop")
             break
         if a.max_minutes and (time.time() - t_start) / 60 > a.max_minutes:
