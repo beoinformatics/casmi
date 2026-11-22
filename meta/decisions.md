@@ -3,6 +3,15 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-22 — Raw PubChem downloads and old event sets deleted (Mac disk full)
+
+**Evidence:** the host Mac's disk (the project is a virtiofs mount of it; check with
+`df -h /workspaces/casmi`, not `df /`) reached 98 %.
+
+**Decision (user):** deleted `data/external/pubchem` (15 GB raw bulk files; the candidate DB and
+`cid_meta` built from them stay) and `artifacts/fragevents{,_v2,_v3,_v4,_me}` (6.6 GB; replaced by
+`fragevents_full`, trained models stay). Rebuilding the DB now needs a fresh PubChem download.
+
 ## 2026-11-21 — Train energy-dependent models on single-energy spectra only
 
 **Evidence:** 19.5 % of training spectra (495k) and ~25 % of the (local stand-in) test spectra are
