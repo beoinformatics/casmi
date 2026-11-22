@@ -244,6 +244,15 @@ def library_spectra(lib, lib_ce, ik14: str, sign: float, prec: float, k: int = 3
     return out[:k]
 
 
+def adduct_of(prec: float, neutral: float) -> str:
+    """The test adduct whose neutral mass matches the precursor (within 0.01 Da), else '?'.
+    The query cache keeps only the polarity; all candidates share the truth's formula."""
+    from casmi.chem import TEST_ADDUCTS, neutral_mass
+
+    hits = [a for a in TEST_ADDUCTS if abs(neutral_mass(prec, a) - neutral) < 0.01]
+    return hits[0] if hits else "adduct ?"
+
+
 def e_txt(ce) -> str:
     return f"{ce:.0f} eV" if ce is not None and np.isfinite(ce) and ce > 0 else "unknown CE"
 
@@ -254,10 +263,16 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
     (the gate's best variant). Shown: the top 3 and, when it is not among them, the true
     structure. Grid: one row per query spectrum, one column per shown candidate; below, folded,
     each candidate's own library spectra against its synthetic spectrum at their energies."""
+    from rdkit.Chem import Descriptors
+
     from casmi.similarity import aligned, log_likelihood
 
     smi = dict(cl)
-    spectra = sorted(spectra, key=lambda sp: (not (np.isfinite(sp[4]) and sp[4] > 0), sp[4]))
+    neutral = Descriptors.ExactMolWt(Chem.MolFromSmiles(cl[0][1]))  # same formula for all
+    spectra = sorted(
+        spectra,
+        key=lambda sp: (-sp[3], not (np.isfinite(sp[4]) and sp[4] > 0), sp[4]),
+    )
     scored = []
     for ik, s_ in cl:
         t = sc.table(s_)
@@ -294,12 +309,12 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
             f'<div class="meta">score {ll:.3f} (mean log-likelihood, higher is better)<br>'
             f"mean cosine {cs:.3f}<br>{html.escape(smi[ik])}</div></div>"
         )
-    for si, (mz, it, prec, sign, ce) in enumerate(spectra):
+    for si, (mz, it, prec, _sign, ce) in enumerate(spectra):
         mz, it = np.asarray(mz, float), np.asarray(it, float)
-        pol = "+" if sign > 0 else "−"
+        add = adduct_of(prec, neutral)
         cells.append(
-            f'<div class="rlab"><b>query spectrum {si + 1}</b><br>{e_txt(ce)}<br>'
-            f"precursor {prec:.4f} ({pol})<br>{len(mz)} peaks</div>"
+            f'<div class="rlab"><b>query spectrum {si + 1}</b><br>{html.escape(add)} · '
+            f"{e_txt(ce)}<br>precursor {prec:.4f}<br>{len(mz)} peaks</div>"
         )
         for ik, _ll, _cs, _t, per in show:
             z, v, lli, csi = per[si]
@@ -314,7 +329,7 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
                     v,
                     prec,
                     "truth" if truth else "decoy",
-                    f"measured: query spectrum {si + 1} ({e_txt(ce)})",
+                    f"measured: query spectrum {si + 1} ({add}, {e_txt(ce)})",
                     "true structure" if truth else f"candidate ranked {rank[ik]}",
                 )
                 + "</div>"
