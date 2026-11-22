@@ -28,6 +28,7 @@ from casmi.physics import DA, LOW, PPM, PhysicsScorer, cosine
 
 W, H = 520, 220  # plot size (px)
 PAD_L, PAD_B, PAD_T = 40, 22, 10
+MIN_STICK = 0.03  # synthetic sticks below this share of the tallest (sqrt scale) are not drawn
 
 CSS = """
 .viz-root { color-scheme: light;
@@ -62,6 +63,14 @@ svg.plot line.decoy { stroke:var(--decoy); } svg.plot line.faint { stroke-opacit
 .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px;
   vertical-align:-1px; }
 @media (max-width:600px) { .grid { grid-template-columns:1fr; } }
+.scroll { overflow-x:auto; }
+.matrix { display:grid; gap:8px; margin-top:8px; min-width:min-content; }
+.mhead, .cell, .rlab { background:var(--surface-1); border-radius:8px; padding:6px 8px; }
+.mhead h3 { font-size:13px; margin:2px 0; } .mhead.is-truth { outline:2px solid var(--truth); }
+.tag { color:var(--truth); font-weight:700; }
+.rlab { color:var(--text-secondary); font-size:12px; }
+.meta { color:var(--text-secondary); font-size:12px; }
+details { margin-top:10px; } summary { cursor:pointer; color:var(--text-secondary); }
 """
 
 
@@ -199,95 +208,170 @@ def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "", bottom_wh
             f'class="k {c}"><title>{tip}</title></line>'
         )
     for m_, v in zip(smz, ps, strict=True):
-        faint = ""
-        tip = f"synthetic m/z {m_:.2f}, weight {v:.2f}"
+        if v < MIN_STICK:  # under ~3 px: invisible, but it made pages of 100 MB
+            continue
+        tip = f"<title>synthetic m/z {m_:.2f}, weight {v:.2f}</title>" if v >= 0.1 else ""
         parts.append(
             f'<line x1="{sx(m_):.1f}" x2="{sx(m_):.1f}" y1="{mid:.1f}" y2="{mid + v * half:.1f}" '
-            f'class="k {cls}{faint}"><title>{tip}</title></line>'
+            f'class="k {cls}">{tip}</line>'
         )
     parts.append("</svg>")
     return "".join(parts)
 
 
-def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer) -> str | None:
-    """One query, ranked by Learned Physics: every candidate's synthetic spectra vs the query's
-    spectra, scored by the mean log-likelihood (the gate's best variant). Panels: the top 3
-    candidates; the true structure added as a 4th panel with its rank when not among them."""
+def library_spectra(lib, lib_ce, ik14: str, sign: float, prec: float, k: int = 3):
+    """Up to ``k`` of the molecule's own library spectra: same polarity and precursor (adduct),
+    high resolution, distinct energies first. [(mz, it, ce, source)]."""
+    meta = lib.meta
+    pol = "positive" if sign > 0 else "negative"
+    out, seen = [], set()
+    for r in np.flatnonzero(meta.ik14.to_numpy() == ik14):
+        if meta.ionization_mode.iat[r] != pol or abs(meta.precursor_mz.iat[r] - prec) > 0.02:
+            continue
+        m_, i_ = lib.spectrum(int(r))
+        if low_precision(m_) or len(m_) < 3 or low_signal(np.asarray(i_, float) ** 2):
+            continue
+        e = float(lib_ce[r]) if r < len(lib_ce) else -1.0
+        key = round(e) if e > 0 else None
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((np.asarray(m_, float), np.asarray(i_, float), e, meta.ingest_lib.iat[r]))
+    out.sort(key=lambda r: (r[2] <= 0, r[2]))
+    return out[:k]
+
+
+def e_txt(ce) -> str:
+    return f"{ce:.0f} eV" if ce is not None and np.isfinite(ce) and ce > 0 else "unknown CE"
+
+
+def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce) -> str | None:
+    """One query, ranked by Learned Physics: each candidate gets one synthetic spectrum per query
+    spectrum (at that spectrum's energy); score = mean log-likelihood over the query's spectra
+    (the gate's best variant). Shown: the top 3 and, when it is not among them, the true
+    structure. Grid: one row per query spectrum, one column per shown candidate; below, folded,
+    each candidate's own library spectra against its synthetic spectrum at their energies."""
     from casmi.similarity import aligned, log_likelihood
 
     smi = dict(cl)
+    spectra = sorted(spectra, key=lambda sp: (not (np.isfinite(sp[4]) and sp[4] > 0), sp[4]))
     scored = []
     for ik, s_ in cl:
         t = sc.table(s_)
         if t is None:
             continue
-        ll, cs = [], []
+        per = []  # per query spectrum: (synthetic mz, weights, log-likelihood, cosine)
         for mz_, it_, prec_, sign_, ce_ in spectra:
             mz_, it_ = np.asarray(mz_, float), np.asarray(it_, float)
-            x = energy_per_dof(ce_, prec_, t.n_all)
-            z, v = curve_spectrum(curve_net, s_, t, sign_, prec_, x)
+            z, v = curve_spectrum(
+                curve_net, s_, t, sign_, prec_, energy_per_dof(ce_, prec_, t.n_all)
+            )
             ob, pr = aligned(mz_, it_, z, v, prec_)
-            ll.append(log_likelihood(ob, pr))
-            cs.append(cosine(mz_, it_, z, v, prec_))
-        scored.append((ik, float(np.nanmean(ll)), float(np.nanmean(cs)), t))
-    if not any(is_answer.get(ik, False) for ik, *_ in scored):
+            per.append((z, v, log_likelihood(ob, pr), cosine(mz_, it_, z, v, prec_)))
+        ll = float(np.nanmean([p_[2] for p_ in per]))
+        scored.append((ik, ll, float(np.nanmean([p_[3] for p_ in per])), t, per))
+    if not any(is_answer.get(r[0], False) for r in scored):
         return None  # true structure not scorable: nothing to compare against
     scored.sort(key=lambda r: -r[1])
     n = len(scored)
     rank = {r[0]: i + 1 for i, r in enumerate(scored)}
-    t_ik = next(ik for ik, *_ in scored if is_answer.get(ik, False))
+    t_ik = next(r[0] for r in scored if is_answer.get(r[0], False))
     show = scored[:3]
     if rank[t_ik] > 3:
         show = show + [next(r for r in scored if r[0] == t_ik)]
-    # the spectrum drawn: the one with the most peaks, known energy preferred
-    mz, it, prec, sign, ce = max(
-        spectra, key=lambda sp: (np.isfinite(sp[4]) and sp[4] > 0, len(sp[0]))
-    )
-    mz, it = np.asarray(mz, float), np.asarray(it, float)
-    q_e = f"{ce:.0f} eV" if np.isfinite(ce) and ce > 0 else "unknown CE"
-    panels = []
-    for ik, ll, cs, t in show:
+    cols = len(show)
+    style = f'style="grid-template-columns: 150px repeat({cols}, minmax(260px, 1fr))"'
+    cells = ['<div class="mhead"></div>']
+    for ik, ll, cs, _t, _per in show:
         truth = ik == t_ik
-        x = energy_per_dof(ce, prec, t.n_all)
-        smz, swt = curve_spectrum(curve_net, smi[ik], t, sign, prec, x)
-        c1 = cosine(mz, it, smz, swt, prec)
-        tag = " · TRUE STRUCTURE ✓" if truth else ""
-        head = f"Rank {rank[ik]} of {n}{tag}"
-        panels.append(
-            f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[ik])}</div>'
-            f"<div><h3>{head}</h3>"
-            f'<div class="meta">score (mean log-likelihood over the query\'s {len(spectra)} '
-            f"spectra, higher is better): {ll:.3f} · mean cosine {cs:.3f}<br>"
-            f"spectrum drawn: cosine {c1:.3f}<br>{html.escape(smi[ik])}</div></div></div>"
-            + mirror_svg(
-                mz,
-                it,
-                smz,
-                swt,
-                prec,
-                "truth" if truth else "decoy",
-                f"measured: query spectrum ({q_e})",
-                "true structure" if truth else f"candidate ranked {rank[ik]}",
+        tag = '<span class="tag">TRUE STRUCTURE ✓</span>' if truth else ""
+        cells.append(
+            f'<div class="mhead{" is-truth" if truth else ""}"><div class="mol">{mol_svg(smi[ik])}'
+            f"</div><h3>Rank {rank[ik]} of {n} {tag}</h3>"
+            f'<div class="meta">score {ll:.3f} (mean log-likelihood, higher is better)<br>'
+            f"mean cosine {cs:.3f}<br>{html.escape(smi[ik])}</div></div>"
+        )
+    for si, (mz, it, prec, sign, ce) in enumerate(spectra):
+        mz, it = np.asarray(mz, float), np.asarray(it, float)
+        pol = "+" if sign > 0 else "−"
+        cells.append(
+            f'<div class="rlab"><b>query spectrum {si + 1}</b><br>{e_txt(ce)}<br>'
+            f"precursor {prec:.4f} ({pol})<br>{len(mz)} peaks</div>"
+        )
+        for ik, _ll, _cs, _t, per in show:
+            z, v, lli, csi = per[si]
+            truth = ik == t_ik
+            cells.append(
+                f'<div class="cell"><div class="meta">log-likelihood {lli:.2f} · cosine {csi:.3f}'
+                "</div>"
+                + mirror_svg(
+                    mz,
+                    it,
+                    z,
+                    v,
+                    prec,
+                    "truth" if truth else "decoy",
+                    f"measured: query spectrum {si + 1} ({e_txt(ce)})",
+                    "true structure" if truth else f"candidate ranked {rank[ik]}",
+                )
+                + "</div>"
             )
+    # each candidate's own measured spectra from the reference library, folded
+    prec0, sign0 = spectra[0][2], spectra[0][3]
+    lib_cells = [
+        '<div class="rlab"><b>reference library</b><br>the candidate\'s own spectra '
+        "(same adduct), vs its synthetic spectrum at that energy</div>"
+    ]
+    any_lib = False
+    for ik, _ll, _cs, t, _per in show:
+        parts = []
+        for m_, i_, e_, src in library_spectra(lib, lib_ce, ik, sign0, prec0):
+            any_lib = True
+            z, v = curve_spectrum(
+                curve_net, smi[ik], t, sign0, prec0, energy_per_dof(e_, prec0, t.n_all)
+            )
+            parts.append(
+                f'<div class="meta">{html.escape(str(src))}, {e_txt(e_)} · cosine '
+                f"{cosine(m_, i_, z, v, prec0):.3f}</div>"
+                + mirror_svg(
+                    m_,
+                    i_,
+                    z,
+                    v,
+                    prec0,
+                    "truth" if ik == t_ik else "decoy",
+                    f"measured: this candidate, library ({e_txt(e_)})",
+                    "this candidate",
+                )
+            )
+        lib_cells.append(
+            '<div class="cell">'
+            + ("".join(parts) or '<div class="meta">no library spectrum with this adduct</div>')
             + "</div>"
         )
-    pol = "positive" if sign > 0 else "negative"
     verdict = (
         "true structure ranked 1st"
         if rank[t_ik] == 1
         else f"true structure ranked {rank[t_ik]} of {n}"
-        + ("" if rank[t_ik] <= 3 else " (4th panel)")
+        + ("" if rank[t_ik] <= 3 else " (last column)")
+    )
+    lib_block = (
+        f"<details><summary>Reference-library spectra of these candidates</summary>"
+        f'<div class="matrix" {style}>{"".join(lib_cells)}</div></details>'
+        if any_lib
+        else '<p class="meta">None of these candidates has a library spectrum with this adduct.</p>'
     )
     return (
         f'<div class="case"><b>Query {html.escape(qid)}</b> · {verdict} by Learned Physics · '
-        f"{n} candidates with the same formula · spectrum drawn: {pol}, {q_e}, precursor "
-        f"{prec:.4f}, {len(mz)} peaks. Every panel: up = the query spectrum (what is matched), "
-        f"down = that candidate's synthetic spectrum."
-        f'<div class="grid">{"".join(panels)}</div></div>'
+        f"{n} candidates with the same formula · {len(spectra)} query spectra (rows). "
+        "Each cell: up = that query spectrum, down = the candidate's synthetic spectrum at "
+        "that spectrum's energy; the score averages the rows."
+        f'<div class="scroll"><div class="matrix" {style}>{"".join(cells)}</div></div>'
+        f"{lib_block}</div>"
     )
 
 
-def curve_ranked_body(a, sc, curve_net, Q, w) -> list[str]:
+def curve_ranked_body(a, sc, curve_net, Q, w, lib, lib_ce) -> list[str]:
     """Cases for the Learned Physics page: per split the first --n queries (in a fixed order,
     not chosen by outcome) whose molecules have <= --max-heavy heavy atoms; or --qids."""
     want = [q for q in a.qids.split(",") if q]
@@ -309,7 +393,7 @@ def curve_ranked_body(a, sc, curve_net, Q, w) -> list[str]:
                 continue
             g = w[w.qid == qid]
             is_answer = dict(zip(g.ik14, g.is_answer, strict=True))
-            case = curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer)
+            case = curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce)
             if case is None:
                 continue
             body.append(case)
@@ -384,7 +468,7 @@ def main() -> None:
     truth["n_cand"] = w.groupby("qid").size()
     body = []
     if curve_net is not None and not a.simple_ranks:
-        body = curve_ranked_body(a, sc, curve_net, Q, w)
+        body = curve_ranked_body(a, sc, curve_net, Q, w, lib, lib_ce)
     for split in ("np_holdout", "nplib_holdout") if not body else ():
         cands = truth[(truth.split == split) & (truth["rank"] >= a.min_rank)].sort_values("rank")
         picked = 0
@@ -524,7 +608,8 @@ def main() -> None:
             "query's spectra. Shown: the top 3; when the true structure is not among them, it "
             "follows as a 4th panel with its rank. Up: the query spectrum (square-root "
             "intensity); down: the candidate's synthetic spectrum at the drawn spectrum's "
-            "energy. Hover a stick for values."
+            "energy. Synthetic sticks shorter than 3 % of the tallest are not drawn. Hover a "
+            "stick for values."
         )
         legend = (
             '<div class="legend"><span><span class="sw" style="background:var(--obs)"></span>'
