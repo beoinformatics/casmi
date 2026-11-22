@@ -170,7 +170,13 @@ def load_graphs(path: Path, dev=None):
     gz = np.load(path)
     n_atoms, iks = gz["n_atoms"], gz["iks"]
     if "format" not in gz.files:  # legacy layout: convert once, then load the new one
-        graphs = [(gz[f"a{i}"], gz[f"e{i}"], gz[f"b{i}"]) for i in range(len(iks))]
+        # read members straight from the zip: NpzFile[key] scans a list of all member names
+        # in numpy < 2.3 (quadratic: ~1 h for 174k molecules on the pod)
+        def rd(name):
+            with gz.zip.open(name + ".npy") as f:
+                return np.lib.format.read_array(f)
+
+        graphs = [(rd(f"a{i}"), rd(f"e{i}"), rd(f"b{i}")) for i in range(len(iks))]
         gz.close()
         tmp = path.with_name(path.stem + ".v2.npz")
         save_graphs(tmp, graphs, iks)
