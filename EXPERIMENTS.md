@@ -1845,3 +1845,92 @@ The per-piece likelihood favours candidates whose pieces are all improbable (not
 | appearance GNN + comb GNN | 0.16 (−0.01 .. 0.31) | 0.16 | 0.04 (−0.12 .. 0.21) | 0.03 |
 
 The synthetic spectra barely rank masses like the observed ones, and the decoy's synthetic spectrum matches the observed spectrum as well as the truth's. Each model step adds a few hundredths. Reference points for the cosine view: replicate spectra of one molecule 0.88, measured isomers 0.11, today's synthetic vs observed ~0.2 / 0.11.
+
+## 2026-11-22 — Learned Physics (breakdown curve + comb network) as the physics score
+
+**Names:** *Simple Physics* is the bond-weight physics score of submissions 022–024 (gate column `base`). *Learned Physics* is the synthetic spectrum of `CurveCombAppearance`, with gate column `curve`:
+- per fragment, a breakdown curve over energy;
+- a shared intensity budget (softmax plus an "other" slot);
+- a comb head over the H shifts −3…+3;
+- isotope peaks from the formula.
+
+**Score:** the cosine of the square-rooted aligned spectra (±10 ppm), the same as Simple Physics. Only the synthetic spectrum changes.
+
+**Training** (Kaggle GPU; warm start from the local v4 checkpoint; 33,642 multi-energy molecules, 12.8M rows; 3,400 held out by ik14). Losses are held-out cross-entropy, lower is better:
+
+| run | epochs | curve CE | comb CE (constant 1.711) |
+|---|---|---|---|
+| speed test, `fragcurvecomb_speed` | 2 | **3.093** | **0.844** |
+| long run, `fragcurvecomb_kg` | 11 (early stop), best 7 | 3.092 | 0.863 |
+
+In the long run the comb head overfitted after epoch 3. The gates below use the speed-test model.
+
+Energy behaviour on held-out fragments, higher is better: share change has the right direction 0.76–0.81; median rank correlation along energy 0.70.
+
+**Gate** (`scripts/curve_gate.py`, report `scripts/report_gate_shipped.py`):
+- 364 queries (np_holdout 120, nplib_holdout 244) and 22,220 candidates;
+- candidates > 60 heavy atoms skipped;
+- 31 min with 6 workers.
+
+Fit per candidate, median over queries:
+
+| similarity (0–1 unless noted) | better is | Simple Physics truth / decoys | Learned Physics truth / decoys |
+|---|---|---|---|
+| cosine of synthetic vs observed | higher, larger gap | 0.135 / 0.121 | **0.234 / 0.141** |
+| Spearman of synthetic vs observed | higher | 0.054 / 0.047 | 0.015 / −0.025 |
+| decoy's synthetic vs truth's synthetic (cosine) | lower: decoys look different | 0.840 | **0.644** (measured isomers: 0.1–0.24) |
+
+Within-formula MRR (0–1, higher is better). Brackets give the change vs the Simple Physics row in the same column, with a 95 % paired-bootstrap interval. "Shipped" is 024's form, z(D) + z(Dphys) + W · z(physics).
+
+| physics score | np phys | np shipped W 0.5 | nplib phys | nplib shipped W 0.5 |
+|---|---|---|---|---|
+| Simple Physics (= 024) | 0.448 | 0.607 | 0.594 | 0.677 |
+| Learned Physics, cosine | **0.498** (+0.049; −0.006..+0.107) | 0.592 (−0.015; −0.056..+0.025) | **0.625** (+0.032; −0.007..+0.070) | 0.679 (+0.002) |
+| Learned Physics, entropy similarity | 0.483 (+0.035) | 0.592 (−0.015) | 0.622 (+0.028) | 0.680 (+0.003) |
+| Learned Physics, log-likelihood | 0.495 (+0.047; −0.013..+0.111) | 0.590 (−0.017) | **0.644 (+0.050; +0.008..+0.090)** | 0.683 (+0.007) |
+| Simple Physics, entropy similarity | 0.446 (−0.003) | 0.589 (−0.018) | 0.598 (+0.004) | 0.680 (+0.003) |
+| Simple Physics, log-likelihood | 0.435 (−0.014) | 0.607 (+0.000) | 0.567 (−0.027) | 0.662 (−0.014) |
+
+**Physics weight W in the shipped form**, within-formula MRR (higher is better); brackets give the change vs 024 (Simple Physics, W 0.5: np 0.607, nplib 0.677):
+
+| variant | np shipped W 1 | nplib shipped W 1 | np shipped W 2 | nplib shipped W 2 |
+|---|---|---|---|---|
+| Simple Physics | 0.557 (−0.050) | 0.664 (−0.013) | 0.520 (−0.087) | 0.632 (−0.045) |
+| Learned Physics, cosine | 0.585 (−0.022) | 0.669 (−0.008) | 0.554 (−0.053) | 0.652 (−0.025) |
+| Learned Physics, entropy | 0.587 (−0.020) | **0.689 (+0.012)** | – | – |
+| Learned Physics, log-likelihood | 0.578 (−0.029) | **0.689 (+0.012)** | – | – |
+
+**Similarity measures:**
+- Entropy similarity (Li et al. 2021, `casmi/similarity.py`) gives nothing over the cosine.
+- The log-likelihood Σ obs share · log max(pred share, 10⁻³) is the only clearly significant gain: Learned Physics alone, nplib, +0.050. It hurts Simple Physics, whose shares are not calibrated.
+
+**Verdict:**
+- Learned Physics is the first physics model that ranks isomers clearly better on its own (np +0.049, nplib +0.032 to +0.050).
+- In the shipped form it is flat: the other terms already carry most of what it adds.
+- At W 1 it beats 024 on nplib (0.689 vs 0.677), but np falls (0.578–0.587 vs 0.607).
+- No submission candidate yet, since nothing holds on both splits.
+
+**Next:** the full-data run.
+
+## 2026-11-22 — Learned Physics, full multi-energy data (in progress)
+
+**Data:** `build_fragment_events.py --multi-energy 3 --structures 0` gives 174,318 molecules and 831,545 spectra. Spectra per molecule: median 3, p95 9, max 33. 8.8 % of molecules have no clean peak.
+- Negatives thinned to 0.2 and re-weighted: 62.9M cache rows.
+- 156,779 train / 17,539 held out.
+- Comb targets on 2.8 % of rows.
+
+**New training options:**
+- per-molecule loss weighting (`--mol-weight`), so molecules with many spectra don't dominate;
+- best checkpoint kept per head;
+- curriculum (user's idea): the first 2 epochs train only on molecules with ≥ 1 clean peak and ≤ 40 heavy atoms (141,484 of 156,779).
+
+**Run:** RunPod RTX 3090, about 6 min per epoch, 15 epochs at most, patience 3.
+
+Epoch 1, held-out cross-entropy (lower is better), on a different and larger held-out set than the table above:
+
+| metric | value |
+|---|---|
+| curve CE | 3.162 |
+| comb CE (constant 1.714) | 0.886 |
+
+Energy direction 0.73–0.77; rank correlation median 0.50.
