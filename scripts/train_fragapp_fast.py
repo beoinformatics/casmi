@@ -30,6 +30,7 @@ from casmi.models.ckpt import save_epoch
 sys.path.insert(0, str(Path(__file__).parent))
 from train_fragapp import held_out, spectrum_auc, wbce  # noqa: E402
 
+from casmi.models.fragapp import N_CTX as N_CONTEXT_FA  # noqa: E402
 from casmi.models.fragapp import (  # noqa: E402
     FragAppearance,
     SlotAppearance,
@@ -43,7 +44,7 @@ from casmi.models.fragapp import (  # noqa: E402
 MAX_ATOMS = 128
 
 
-def build_cache(events: Path) -> None:
+def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
     """Stream the event files one at a time into compact numeric arrays (text columns are never
     held for all rows at once: the merged sets reach tens of millions of rows); duplicates of
     (spectrum, fragment) across merged sets are dropped at the end."""
@@ -68,45 +69,63 @@ def build_cache(events: Path) -> None:
             keep.append(ik)
     mol_id = {ik: i for i, ik in enumerate(keep)}
     n_atoms = np.array([graphs[ik][0].shape[0] for ik in keep], np.int32)
-    parts: dict[str, list] = {}
+    total = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
+    out = {
+        "mol": np.zeros(total, np.int32),
+        "bits": np.zeros((total, 2), np.uint64),
+        "ctx": np.zeros((total, N_CONTEXT_FA), np.float32),
+        "y": np.zeros(total, np.float32),
+        "weight": np.zeros(total, np.float32),
+        "w_share": np.zeros(total, np.float32),
+        "depth": np.zeros(total, np.int8),
+        "pos": np.zeros(total, bool),
+        "row": np.zeros(total, np.int64),
+        "size": np.zeros(total, np.int32),
+        "x": np.zeros(total, np.float32),
+        "share": np.zeros(total, np.float32),
+        "comb": np.full((total, 7), np.nan, np.float32),
+    }
+    rng = np.random.default_rng(seed)
+    n = 0
     for f in files:
         d = pq.read_table(f, columns=cols).to_pandas()
         d = d[d.ik14.isin(mol_id)]
+        if neg_keep < 1:
+            absent = d.y.to_numpy() == 0
+            sel = ~absent | (rng.random(len(d)) < neg_keep)
+            d = d[sel].copy()
+            d.loc[d.y == 0, "weight"] = d.loc[d.y == 0, "weight"] / neg_keep
+        k = len(d)
+        sl = slice(n, n + k)
         m = d.ik14.map(mol_id).to_numpy(np.int32)
-        bits = np.zeros((len(d), 2), np.uint64)
-        size = np.zeros(len(d), np.int32)
         for i, s_ in enumerate(d.atoms.to_numpy()):
             for at in map(int, s_.split(",")):
-                bits[i, at >> 6] |= np.uint64(1) << np.uint64(at & 63)
-                size[i] += 1
+                out["bits"][n + i, at >> 6] |= np.uint64(1) << np.uint64(at & 63)
+                out["size"][n + i] += 1
         pos = d.pol.to_numpy() == "+"
-        arrays = {
-            "mol": m,
-            "bits": bits,
-            "ctx": context(d.depth.to_numpy(), pos, d.x.to_numpy(), size / n_atoms[m]),
-            "y": d.y.to_numpy(np.float32),
-            "weight": d.weight.to_numpy(np.float32),
-            "w_share": d.w_share.to_numpy(np.float32),
-            "depth": d.depth.to_numpy(np.int8),
-            "pos": pos,
-            "row": d.row.to_numpy(np.int64),
-            "size": size,
-            "x": d.x.to_numpy(np.float32),
-            "share": (d["share"] if "share" in d else pd.Series(np.zeros(len(d)))).to_numpy(
-                np.float32
-            ),
-            "comb": (
-                d[kcols].to_numpy(np.float32) if kcols else np.full((len(d), 7), np.nan, np.float32)
-            ),
-        }
-        for k, v in arrays.items():
-            parts.setdefault(k, []).append(v)
+        out["mol"][sl] = m
+        out["ctx"][sl] = context(
+            d.depth.to_numpy(), pos, d.x.to_numpy(), out["size"][sl] / n_atoms[m]
+        )
+        out["y"][sl] = d.y.to_numpy(np.float32)
+        out["weight"][sl] = d.weight.to_numpy(np.float32)
+        out["w_share"][sl] = d.w_share.to_numpy(np.float32)
+        out["depth"][sl] = d.depth.to_numpy(np.int8)
+        out["pos"][sl] = pos
+        out["row"][sl] = d.row.to_numpy(np.int64)
+        out["x"][sl] = d.x.to_numpy(np.float32)
+        if "share" in d:
+            out["share"][sl] = d["share"].to_numpy(np.float32)
+        if kcols:
+            out["comb"][sl] = d[kcols].to_numpy(np.float32)
+        n += k
         del d
-    out = {k: np.concatenate(v) for k, v in parts.items()}
+    out = {k_: v[:n] for k_, v in out.items()}
     key = np.stack([out["row"].astype(np.uint64), out["bits"][:, 0], out["bits"][:, 1]], 1)
     _, first = np.unique(key, axis=0, return_index=True)
     first.sort()
-    out = {k: v[first] for k, v in out.items()}
+    for k_ in list(out):  # one array at a time
+        out[k_] = out[k_][first]
     np.savez(cache / "rows.npz", **out)
     flat = {}
     for i, ik in enumerate(keep):

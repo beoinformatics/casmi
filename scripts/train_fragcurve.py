@@ -52,6 +52,9 @@ def main() -> None:
     )
     ap.add_argument("--init", default="", help="start from this checkpoint's weights")
     ap.add_argument(
+        "--neg-keep", type=float, default=1.0, help="cache: share of absent fragments kept"
+    )
+    ap.add_argument(
         "--comb-weight",
         type=float,
         default=0.0,
@@ -63,7 +66,7 @@ def main() -> None:
     torch.set_num_threads(a.threads)
     ev = Path(a.events)
     if not (ev / "cache" / "rows.npz").exists():
-        build_cache(ev)
+        build_cache(ev, a.neg_keep)
     rz = dict(np.load(ev / "cache" / "rows.npz"))
     gz = np.load(ev / "cache" / "graphs.npz")
     n_atoms, iks = gz["n_atoms"], gz["iks"]
