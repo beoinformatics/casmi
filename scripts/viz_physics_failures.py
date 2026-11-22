@@ -302,7 +302,7 @@ def curve_ranked_body(a, sc, curve_net, Q, w) -> list[str]:
         for qid in qs:
             spectra, cl = Q[qid]
             spectra = [sp for sp in spectra if len(sp[0]) and not low_precision(sp[0])]
-            if not spectra:
+            if not spectra or len(cl) < 2:  # one candidate: nothing to rank
                 continue
             mols = [Chem.MolFromSmiles(s_) for _, s_ in cl]
             if any(m is None or m.GetNumAtoms() > a.max_heavy for m in mols):
