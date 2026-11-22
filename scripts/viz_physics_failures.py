@@ -163,7 +163,7 @@ def decoy_measured(lib, lib_ce, ik14: str, sign: float, prec: float, ce: float):
     return best
 
 
-def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "") -> str:
+def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "", bottom_who: str = "") -> str:
     """Observed (up, sqrt intensity) vs predicted (down, sqrt weight, merged to 0.01 Da)."""
     keep = (mz >= LOW) & (mz < prec - 0.5)
     mz, it = mz[keep], it[keep]
@@ -189,7 +189,7 @@ def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "") -> str:
         parts.append(f'<text x="{sx(t):.1f}" y="{H - 6}" text-anchor="middle">{t:.0f}</text>')
     top_label = top_label or "measured: query spectrum (true structure)"
     parts.append(f'<text x="{PAD_L + 4}" y="{PAD_T + 10}">{html.escape(top_label)} ↑</text>')
-    who = "true structure" if role == "truth" else "this decoy"
+    who = bottom_who or ("true structure" if role == "truth" else "this decoy")
     parts.append(f'<text x="{PAD_L + 4}" y="{H - PAD_B - 4}">synthetic: {who} ↓</text>')
     for m_, v in zip(mz, io, strict=True):
         c = "obs"
@@ -209,6 +209,117 @@ def mirror_svg(mz, it, smz, swt, prec, role: str, top_label: str = "") -> str:
     return "".join(parts)
 
 
+def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer) -> str | None:
+    """One query, ranked by Learned Physics: every candidate's synthetic spectra vs the query's
+    spectra, scored by the mean log-likelihood (the gate's best variant). Panels: the top 3
+    candidates; the true structure added as a 4th panel with its rank when not among them."""
+    from casmi.similarity import aligned, log_likelihood
+
+    smi = dict(cl)
+    scored = []
+    for ik, s_ in cl:
+        t = sc.table(s_)
+        if t is None:
+            continue
+        ll, cs = [], []
+        for mz_, it_, prec_, sign_, ce_ in spectra:
+            mz_, it_ = np.asarray(mz_, float), np.asarray(it_, float)
+            x = energy_per_dof(ce_, prec_, t.n_all)
+            z, v = curve_spectrum(curve_net, s_, t, sign_, prec_, x)
+            ob, pr = aligned(mz_, it_, z, v, prec_)
+            ll.append(log_likelihood(ob, pr))
+            cs.append(cosine(mz_, it_, z, v, prec_))
+        scored.append((ik, float(np.nanmean(ll)), float(np.nanmean(cs)), t))
+    if not any(is_answer.get(ik, False) for ik, *_ in scored):
+        return None  # true structure not scorable: nothing to compare against
+    scored.sort(key=lambda r: -r[1])
+    n = len(scored)
+    rank = {r[0]: i + 1 for i, r in enumerate(scored)}
+    t_ik = next(ik for ik, *_ in scored if is_answer.get(ik, False))
+    show = scored[:3]
+    if rank[t_ik] > 3:
+        show = show + [next(r for r in scored if r[0] == t_ik)]
+    # the spectrum drawn: the one with the most peaks, known energy preferred
+    mz, it, prec, sign, ce = max(
+        spectra, key=lambda sp: (np.isfinite(sp[4]) and sp[4] > 0, len(sp[0]))
+    )
+    mz, it = np.asarray(mz, float), np.asarray(it, float)
+    q_e = f"{ce:.0f} eV" if np.isfinite(ce) and ce > 0 else "unknown CE"
+    panels = []
+    for ik, ll, cs, t in show:
+        truth = ik == t_ik
+        x = energy_per_dof(ce, prec, t.n_all)
+        smz, swt = curve_spectrum(curve_net, smi[ik], t, sign, prec, x)
+        c1 = cosine(mz, it, smz, swt, prec)
+        tag = " · TRUE STRUCTURE ✓" if truth else ""
+        head = f"Rank {rank[ik]} of {n}{tag}"
+        panels.append(
+            f'<div class="panel"><div class="row"><div class="mol">{mol_svg(smi[ik])}</div>'
+            f"<div><h3>{head}</h3>"
+            f'<div class="meta">score (mean log-likelihood over the query\'s {len(spectra)} '
+            f"spectra, higher is better): {ll:.3f} · mean cosine {cs:.3f}<br>"
+            f"spectrum drawn: cosine {c1:.3f}<br>{html.escape(smi[ik])}</div></div></div>"
+            + mirror_svg(
+                mz,
+                it,
+                smz,
+                swt,
+                prec,
+                "truth" if truth else "decoy",
+                f"measured: query spectrum ({q_e})",
+                "true structure" if truth else f"candidate ranked {rank[ik]}",
+            )
+            + "</div>"
+        )
+    pol = "positive" if sign > 0 else "negative"
+    verdict = (
+        "true structure ranked 1st"
+        if rank[t_ik] == 1
+        else f"true structure ranked {rank[t_ik]} of {n}"
+        + ("" if rank[t_ik] <= 3 else " (4th panel)")
+    )
+    return (
+        f'<div class="case"><b>Query {html.escape(qid)}</b> · {verdict} by Learned Physics · '
+        f"{n} candidates with the same formula · spectrum drawn: {pol}, {q_e}, precursor "
+        f"{prec:.4f}, {len(mz)} peaks. Every panel: up = the query spectrum (what is matched), "
+        f"down = that candidate's synthetic spectrum."
+        f'<div class="grid">{"".join(panels)}</div></div>'
+    )
+
+
+def curve_ranked_body(a, sc, curve_net, Q, w) -> list[str]:
+    """Cases for the Learned Physics page: per split the first --n queries (in a fixed order,
+    not chosen by outcome) whose molecules have <= --max-heavy heavy atoms; or --qids."""
+    want = [q for q in a.qids.split(",") if q]
+    ans = w[w.is_answer]
+    body = []
+    for split in ("np_holdout", "nplib_holdout"):
+        qs = [q for q in want if q in Q] if want else sorted(ans[ans.split == split].qid.unique())
+        if want:
+            qs = [q for q in qs if (w[w.qid == q].split == split).any()]
+        body.append(f"<h2>{html.escape(split)}</h2>")
+        picked = 0
+        for qid in qs:
+            spectra, cl = Q[qid]
+            spectra = [sp for sp in spectra if len(sp[0]) and not low_precision(sp[0])]
+            if not spectra:
+                continue
+            mols = [Chem.MolFromSmiles(s_) for _, s_ in cl]
+            if any(m is None or m.GetNumAtoms() > a.max_heavy for m in mols):
+                continue
+            g = w[w.qid == qid]
+            is_answer = dict(zip(g.ik14, g.is_answer, strict=True))
+            case = curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer)
+            if case is None:
+                continue
+            body.append(case)
+            picked += 1
+            print(f"  {split} {qid}", flush=True)
+            if not want and picked >= a.n:
+                break
+    return body
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--queries", default="artifacts/cmp/count_queries.pkl")
@@ -225,6 +336,12 @@ def main() -> None:
     ap.add_argument(
         "--curve", default="", help="synthetic spectra from the curve + comb model (fragapp)"
     )
+    ap.add_argument(
+        "--simple-ranks",
+        action="store_true",
+        help="with --curve: old layout (cases and ranks from Simple Physics)",
+    )
+    ap.add_argument("--qids", default="", help="comma-separated queries to show (curve ranking)")
     ap.add_argument("--out", default="build/viz/physics_failures.html")
     a = ap.parse_args()
     sc = PhysicsScorer(
@@ -266,7 +383,9 @@ def main() -> None:
     truth = w[w.is_answer].groupby("qid").first()
     truth["n_cand"] = w.groupby("qid").size()
     body = []
-    for split in ("np_holdout", "nplib_holdout"):
+    if curve_net is not None and not a.simple_ranks:
+        body = curve_ranked_body(a, sc, curve_net, Q, w)
+    for split in ("np_holdout", "nplib_holdout") if not body else ():
         cands = truth[(truth.split == split) & (truth["rank"] >= a.min_rank)].sort_values("rank")
         picked = 0
         body.append(f"<h2>{html.escape(split)}</h2>")
@@ -393,20 +512,48 @@ def main() -> None:
         '<span class="sw" style="background:var(--decoy)"></span>synthetic spectrum of a decoy '
         "(down)</span></div>"
     )
+    curve_mode = curve_net is not None and not a.simple_ranks
+    if curve_mode:
+        title = "Learned Physics: top candidates per query"
+        sub = (
+            "High-resolution spectra only. Within-formula gate queries in a fixed order (not "
+            f"picked by outcome), molecules with at most {a.max_heavy} heavy atoms. Candidates "
+            "(same formula as the true structure) are ranked by Learned Physics (curve + comb "
+            f"model, {html.escape(Path(a.curve).name)}): mean log-likelihood of the query's "
+            "intensity shares under each candidate's synthetic spectrum, over all of the "
+            "query's spectra. Shown: the top 3; when the true structure is not among them, it "
+            "follows as a 4th panel with its rank. Up: the query spectrum (square-root "
+            "intensity); down: the candidate's synthetic spectrum at the drawn spectrum's "
+            "energy. Hover a stick for values."
+        )
+        legend = (
+            '<div class="legend"><span><span class="sw" style="background:var(--obs)"></span>'
+            'query spectrum (up)</span><span><span class="sw" style="background:var(--truth)">'
+            "</span>synthetic spectrum of the true structure (down)</span><span>"
+            '<span class="sw" style="background:var(--decoy)"></span>synthetic spectrum of '
+            "another candidate (down)</span></div>"
+        )
+    else:
+        title = (
+            f"Physics score failures{' · Learned Physics (curve + comb model)' if a.curve else ''}"
+            f"{' · appearance GNN weights' if a.appearance else ''}"
+            f"{' · comb GNN' if a.profile else ''}"
+        )
+        sub = (
+            "High-resolution spectra only. Within-formula gate queries where Simple Physics "
+            "(bond-weight physics, submissions 022-024) ranks the true structure 3rd or worse. "
+            "Each panel shows one molecule: up its own measured spectrum (square-root intensity; "
+            "for the true structure the query spectrum, for a decoy its training-library "
+            "spectrum closest in energy), down its synthetic spectrum. Only decoys with a "
+            "measured spectrum are shown, cases without any are skipped. Hover a stick for "
+            "values."
+        )
     page = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
-        f"<h1>Physics score failures{' · Learned Physics (curve + comb model)' if a.curve else ''}"
-        f"{' · appearance GNN weights' if a.appearance else ''}"
-        f"{' · comb GNN' if a.profile else ''}</h1>"
-        "<p class='sub'>High-resolution spectra only. Within-formula gate queries where "
-        "Simple Physics (bond-weight physics, submissions 022-024) ranks the true structure "
-        "3rd or worse. Each panel shows one molecule: "
-        "up its own measured spectrum (square-root intensity; for the true structure the query "
-        "spectrum, for a decoy its training-library spectrum closest in energy), down its "
-        "synthetic spectrum. Only decoys with a measured spectrum are shown, cases without any "
-        "are skipped. Hover a stick for values.</p>"
+        f"<title>{'Learned Physics ranks' if curve_mode else 'Physics failures'}</title>"
+        f"<style>{CSS}</style></head><body><div class='viz-root'>"
+        f"<h1>{title}</h1><p class='sub'>{sub}</p>"
         f"{legend}{''.join(body)}</div></body></html>"
     )
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
