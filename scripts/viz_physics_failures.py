@@ -241,7 +241,9 @@ def main() -> None:
         from casmi.models.fragapp import FragAppearance
 
         fg._NET = FragAppearance()
-        fg._NET.load_state_dict(torch.load(a.appearance, weights_only=False)["state"])
+        fg._NET.load_state_dict(
+            torch.load(a.appearance, map_location="cpu", weights_only=False)["state"]
+        )
         fg._NET.eval()
     curve_net = None
     if a.curve:
@@ -250,7 +252,9 @@ def main() -> None:
         from casmi.models.fragapp import CurveCombAppearance
 
         curve_net = CurveCombAppearance()
-        curve_net.load_state_dict(torch.load(a.curve, weights_only=False)["state"])
+        curve_net.load_state_dict(
+            torch.load(a.curve, map_location="cpu", weights_only=False)["state"]
+        )
         curve_net.eval()
     sc0 = PhysicsScorer(  # today's physics, for the ranks
         f"{a.phys}/bond_barriers",
