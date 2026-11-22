@@ -1976,3 +1976,56 @@ Within-formula MRR (0–1, higher is better). Brackets give the change vs Simple
 - Caveat: W was chosen from {0.5, 1, 2} on these holdouts.
 - Energy dropout also helped spectra with a known energy (nplib known: cosine 0.174 → 0.222).
 - Submission candidate, pending the final continuation checkpoint and the runtime check.
+
+## 2026-11-22 (afternoon) — Width 256, gallery by Learned Physics, adduct-aware model
+
+**Width-128 continuation:** epochs 16–25, best at epoch 25.
+- Held-out curve CE 2.702, comb CE 0.718 (lower is better).
+- Gate, likelihood scoring, within-formula MRR (0–1, higher is better): np 0.533 physics alone / 0.628 at W 0.5 / 0.632 at W 1; nplib 0.672 / 0.695 / 0.719.
+
+**Width 256** (3.18M parameters, from scratch, energy dropout 0.15, lr 1e-3): stopped at epoch 9 to free the pod for the adduct run.
+- Held-out curve CE 2.702, comb CE 0.721.
+- The training molecules, scored the same way, are now better than the held-out ones (gap +0.078 / +0.067). At epochs 2–3 the gap was 0, so the extra capacity is being used.
+
+Gate, likelihood scoring (within-formula MRR, higher is better). Brackets give the change vs width 128 at epoch 25:
+
+| | np phys | np W 0.5 | np W 1 | nplib phys | nplib W 0.5 | nplib W 1 |
+|---|---|---|---|---|---|---|
+| 024 (Simple Physics, W 0.5) | 0.448 | 0.607 | – | 0.594 | 0.677 | – |
+| width 256, epoch 9 | **0.554** (+0.021) | 0.621 (−0.007) | **0.646** (+0.014) | **0.675** (+0.003) | **0.722** (+0.027) | **0.725** (+0.006) |
+
+- At W 1 it beats 024 by +0.039 (np) and +0.048 (nplib).
+- Truth cosine 0.271; decoys' synthetic vs the truth's synthetic 0.567 (lower is better).
+
+**Gallery** (`viz_physics_failures.py --curve`, pages `build/viz/learned_physics_ranks_ep*.html`):
+- candidates ranked by Learned Physics likelihood; the top 3, plus the true structure with its rank;
+- one row per query spectrum (adduct, energy) and one column per candidate;
+- each candidate's own library spectra, folded;
+- bonds drawn in the theme's text colour.
+
+**Adducts (user):** Learned Physics had no adduct input. Its training events also excluded Na/K spectra and contained dimers ([2M+Na]+ etc., not test adducts) as if they were monomers. About 12 % of the gate's query spectra are Na+/K+, predicted at wrong ion masses.
+
+The fix:
+- `casmi.fragtable.CARRIERS`: ion carriers per adduct; Na+/K+/Cl- fragments are either protonated (deprotonated) or keep the ion.
+- New events for 47,077 Na/K/Cl spectra. Share of clean fragment intensity that keeps the ion: Na+ 0.47, K+ 0.17, Cl- 0.23.
+- `CurveCombAdductAppearance`: adduct one-hot into both heads, plus a carrier head (share kept by the ion).
+- Non-test adducts are dropped from training: 8.7 % of rows.
+- Adduct table: `meta/presentations/test_adducts.csv`.
+
+**Adduct run** (width 256, 15-epoch schedule; stopped at epoch 7 and continued with a fresh 23-epoch schedule):
+
+| epoch | curve CE | comb CE | carrier BCE (constant 0.640) |
+|---|---|---|---|
+| 7 | 3.224 | 0.771 | – |
+| 8 | 3.225 | 0.770 | 0.508 |
+
+**Its curve CE is not comparable to earlier runs.** Dimer spectra are very easy (CE 0.885 vs 3.27 for [M+H]+, local sample) and were 17 % of the old held-out set.
+
+Same spectra, local sample, curve CE (lower is better):
+
+| model | [M+Na]+ | [M+K]+ | [M+Cl]- |
+|---|---|---|---|
+| plain width 256, epoch 9 | 3.30 | 2.57 | 3.25 |
+| adduct model, epoch 1 | 3.27 | 2.31 | 2.77 |
+
+Per-adduct CE is now logged every epoch.
