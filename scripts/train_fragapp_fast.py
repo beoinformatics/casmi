@@ -48,13 +48,14 @@ def build_cache(events: Path) -> None:
     cache.mkdir(exist_ok=True)
     t0 = time.time()
     cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
-    files = sorted(glob.glob(f"{events}/events/part_*.parquet"))
+    files = sorted(glob.glob(f"{events}/events/*part_*.parquet"))
     names = pq.ParquetFile(files[0]).schema_arrow.names
     if "share" in names:
         cols.append("share")
     kcols = [c for c in names if c.startswith("comb_")]
     cols += kcols
     d = pd.concat(pq.read_table(f, columns=cols).to_pandas() for f in files).reset_index(drop=True)
+    d = d.drop_duplicates(["row", "atoms"]).reset_index(drop=True)  # merged event sets overlap
     smi = pd.read_parquet(events / "molecules.parquet").set_index("ik14").smiles
     iks = sorted(d.ik14.unique())
     graphs, keep = {}, []
