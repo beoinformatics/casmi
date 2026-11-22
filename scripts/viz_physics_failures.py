@@ -85,6 +85,49 @@ def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.searchsorted(b, a - tol) < np.searchsorted(b, a + tol, side="right")
 
 
+def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float):
+    """Synthetic spectrum from the curve + comb model: fragment shares from the breakdown curves
+    at energy per mode ``x`` (one budget with the 'unexplained' slot), split over H shifts by the
+    comb head and over isotopes by the fragment's formula."""
+    import torch
+
+    from casmi.formula import M_H, M_PROTON
+    from casmi.models.fragapp import context, mol_graph, readout_curve_comb_dense
+    from casmi.physics import D13C, KS
+
+    g = mol_graph(smiles)
+    atoms, edges, bonds, adj = g
+    n = atoms.shape[0]
+    k = len(t.keep)
+    frag = np.zeros((1, k, n), np.float32)
+    for r, j in enumerate(t.keep):
+        frag[0, r, list(t.fr.atoms[j])] = 1
+    known = bool(np.isfinite(x) and x > 0)
+    with torch.no_grad():
+        h = net.atom_states(
+            torch.from_numpy(atoms), torch.from_numpy(edges), torch.from_numpy(bonds)
+        )
+        ctx = context(t.depth, np.full(k, sign > 0), np.full(k, x), frag[0].sum(1) / n)
+        ls, cl = readout_curve_comb_dense(
+            net,
+            h[None],
+            torch.ones(1, n),
+            torch.from_numpy(adj.astype(np.float32))[None],
+            torch.from_numpy(frag),
+            torch.from_numpy(ctx)[None],
+            torch.full((1, k), float(np.log(x)) if known else 0.0),
+            torch.full((1, k), known),
+        )
+        logits = torch.cat([ls[0], net.other.reshape(1)])
+        share = torch.softmax(logits, 0)[:-1].numpy()
+        comb = torch.softmax(cl[0], -1).numpy()
+    dm = np.array([0.0, D13C, 2 * D13C])
+    mz = t.mass[:, None, None] + sign * M_PROTON + KS[None, :, None] * M_H + dm[None, None, :]
+    wt = share[:, None, None] * comb[:, :, None] * t.env[:, None, :]
+    keep = wt > 0
+    return mz[keep], wt[keep]
+
+
 def measured_cosine(m1, i1, m2, i2) -> float:
     """Cosine of two measured spectra (library intensities are already square-rooted)."""
     if not len(m1) or not len(m2):
@@ -179,6 +222,9 @@ def main() -> None:
     ap.add_argument(
         "--appearance", default="", help="fragment weights from the appearance network (fragapp)"
     )
+    ap.add_argument(
+        "--curve", default="", help="synthetic spectra from the curve + comb model (fragapp)"
+    )
     ap.add_argument("--out", default="build/viz/physics_failures.html")
     a = ap.parse_args()
     sc = PhysicsScorer(
@@ -197,6 +243,15 @@ def main() -> None:
         fg._NET = FragAppearance()
         fg._NET.load_state_dict(torch.load(a.appearance, weights_only=False)["state"])
         fg._NET.eval()
+    curve_net = None
+    if a.curve:
+        import torch
+
+        from casmi.models.fragapp import CurveCombAppearance
+
+        curve_net = CurveCombAppearance()
+        curve_net.load_state_dict(torch.load(a.curve, weights_only=False)["state"])
+        curve_net.eval()
     sc0 = PhysicsScorer(  # today's physics, for the ranks
         f"{a.phys}/bond_barriers",
         bond_table=f"{a.phys}/bond_table_x.parquet",
@@ -300,6 +355,8 @@ def main() -> None:
                     wt = fg.appearance(feats, frac, t.depth, sign > 0, x)
                 hp = sc.shift_shares(t, smi[ik], None, sign, prec_m, mz_m, x) if a.profile else None
                 smz, swt = sc.variants.sticks(t, sign, wt, prec_m, hp)
+                if curve_net is not None:  # the whole synthetic spectrum from the new model
+                    smz, swt = curve_spectrum(curve_net, smi[ik], t, sign, prec_m, x)
                 c_query = cosine(mz, it, smz, swt, prec)  # synthetic vs the QUERY spectrum
                 rk = int(row["rank"])
                 n_dec = sum(1 for p_ in panels if "Synthetic spectrum: decoy" in p_)
@@ -341,7 +398,8 @@ def main() -> None:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>Physics failures</title><style>{CSS}</style></head><body><div class='viz-root'>"
-        f"<h1>Physics score failures{' · appearance GNN weights' if a.appearance else ''}"
+        f"<h1>Physics score failures{' · curve + comb model' if a.curve else ''}"
+        f"{' · appearance GNN weights' if a.appearance else ''}"
         f"{' · comb GNN' if a.profile else ''}</h1>"
         "<p class='sub'>High-resolution spectra only. Within-formula gate queries where today's "
         "physics cosine ranks the true structure 3rd or worse. Each panel shows one molecule: "
