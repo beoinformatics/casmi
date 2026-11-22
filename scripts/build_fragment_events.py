@@ -178,6 +178,7 @@ def main() -> None:
         "--multi-energy", type=int, default=0, help="select molecules with >= N single energies"
     )
     ap.add_argument("--max-spectra", type=int, default=6)
+    ap.add_argument("--recycle", type=int, default=1000, help="molecules per worker process")
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
     out = Path(a.out)
@@ -211,7 +212,8 @@ def main() -> None:
             pd.concat(frames).to_parquet(out / "events" / f"part_{n:05d}.parquet")
         (out / "events" / f"done_{n:05d}.txt").write_text("\n".join(fin))
 
-    with Pool(a.workers, initializer=init, initargs=(a.phys,)) as pool:
+    # fresh workers every N molecules: memory otherwise creeps up until swap (2026-11-22)
+    with Pool(a.workers, initializer=init, initargs=(a.phys,), maxtasksperchild=a.recycle) as pool:
         for i, (ik, d) in enumerate(pool.imap_unordered(one_structure, jobs(), 4), 1):
             fin.append(ik)
             if d is not None:
