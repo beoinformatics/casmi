@@ -57,8 +57,13 @@ def hl_svg(smiles: str, atoms) -> str:
         if b.GetBeginAtomIdx() in aset and b.GetEndAtomIdx() in aset
     ]
     d = rdMolDraw2D.MolDraw2DSVG(150, 100)
-    d.drawOptions().clearBackground = False
-    col = (0.23, 0.53, 0.9)
+    o = d.drawOptions()
+    o.clearBackground = False
+    # one label colour for every element (the page's text colour, set below) and a translucent
+    # highlight: an OH or NH2 reads the same inside and outside the fragment (user, 2026-11-22:
+    # red / dark-blue element labels and white-on-blue labels mixed were irritating)
+    o.useBWAtomPalette()
+    col = (0.23, 0.53, 0.9, 0.35)
     d.DrawMolecule(
         m,
         highlightAtoms=atoms,
