@@ -133,17 +133,72 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
     for k_ in list(out):  # one array at a time
         out[k_] = out[k_][first]
     np.savez(cache / "rows.npz", **out)
-    flat = {}
-    for i, ik in enumerate(keep):
-        a_, e, b_, adj = graphs[ik]
-        flat[f"a{i}"], flat[f"e{i}"], flat[f"b{i}"] = a_, e, b_
-        flat[f"j{i}"] = np.packbits(adj, axis=1)
-    np.savez(cache / "graphs.npz", n_atoms=n_atoms, iks=np.array(keep), **flat)
+    save_graphs(cache / "graphs.npz", [graphs[ik] for ik in keep], keep)
     print(
         f"cache built: {len(first)} rows ({len(key) - len(first)} duplicates dropped), "
         f"{len(keep)} molecules, {time.time() - t0:.0f} s",
         flush=True,
     )
+
+
+def save_graphs(path: Path, graphs: list, iks) -> None:
+    """Molecule graphs as concatenated arrays + offsets (one read each, not 4 per molecule).
+
+    Adjacency is not stored: it is rebuilt from the (both-direction) edge list on load.
+    """
+    n_atoms = np.array([g[0].shape[0] for g in graphs], np.int32)
+    n_edges = np.array([g[1].shape[0] for g in graphs], np.int64)
+    np.savez(
+        path,
+        format=np.int32(2),
+        n_atoms=n_atoms,
+        iks=np.array(iks),
+        atoms=np.concatenate([g[0] for g in graphs]),
+        edges=np.concatenate([g[1] for g in graphs]),  # local atom indices
+        bonds=np.concatenate([g[2] for g in graphs]),
+        edge_off=np.concatenate([[0], np.cumsum(n_edges)]),
+    )
+
+
+def load_graphs(path: Path, dev=None):
+    """-> (G, n_atoms, iks); G[i] = (atoms, edges, bonds, float adjacency) tensors on ``dev``.
+
+    Each G[i] is a view into a few big device tensors (one host-to-device copy per array).
+    Old caches (four zip members per molecule) are still read, slowly.
+    """
+    dev = torch.device(dev or "cpu")
+    gz = np.load(path)
+    n_atoms, iks = gz["n_atoms"], gz["iks"]
+    if "format" not in gz.files:  # legacy layout: convert once, then load the new one
+        graphs = [(gz[f"a{i}"], gz[f"e{i}"], gz[f"b{i}"]) for i in range(len(iks))]
+        gz.close()
+        tmp = path.with_name(path.stem + ".v2.npz")
+        save_graphs(tmp, graphs, iks)
+        tmp.replace(path)
+        print(f"graph cache converted to the concatenated layout: {path}", flush=True)
+        return load_graphs(path, dev)
+    na = n_atoms.astype(np.int64)
+    a_off = np.concatenate([[0], np.cumsum(na)])
+    e_off = gz["edge_off"]
+    sq_off = np.concatenate([[0], np.cumsum(na * na)])
+    edges = gz["edges"]
+    mol_of_edge = np.repeat(np.arange(len(na)), np.diff(e_off))
+    flat_ix = sq_off[mol_of_edge] + edges[:, 0] * na[mol_of_edge] + edges[:, 1]
+    adj = torch.zeros(int(sq_off[-1]), dtype=torch.float32, device=dev)
+    adj[torch.from_numpy(flat_ix).to(dev)] = 1.0
+    A = torch.from_numpy(gz["atoms"]).to(dev)
+    E = torch.from_numpy(edges).to(dev)
+    B = torch.from_numpy(gz["bonds"]).to(dev)
+    G = [
+        (
+            A[a_off[i] : a_off[i + 1]],
+            E[e_off[i] : e_off[i + 1]],
+            B[e_off[i] : e_off[i + 1]],
+            adj[sq_off[i] : sq_off[i + 1]].view(int(na[i]), int(na[i])),
+        )
+        for i in range(len(na))
+    ]
+    return G, n_atoms, iks
 
 
 def unpack(bits: np.ndarray, n: int) -> np.ndarray:
@@ -176,21 +231,7 @@ def main() -> None:
         build_cache(ev)
     t0 = time.time()
     rz = dict(np.load(ev / "cache" / "rows.npz"))
-    gz = np.load(ev / "cache" / "graphs.npz")
-    n_atoms = gz["n_atoms"]
-    iks = gz["iks"]
-    G = []
-    for i in range(len(iks)):
-        n = int(n_atoms[i])
-        adj = np.unpackbits(gz[f"j{i}"], axis=1)[:, :n].astype(np.float32)
-        G.append(
-            (
-                torch.from_numpy(gz[f"a{i}"]),
-                torch.from_numpy(gz[f"e{i}"]),
-                torch.from_numpy(gz[f"b{i}"]),
-                torch.from_numpy(adj),
-            )
-        )
+    G, n_atoms, iks = load_graphs(ev / "cache" / "graphs.npz")
     mol = rz["mol"]
     order = np.argsort(mol, kind="stable")
     bounds = np.searchsorted(mol[order], np.arange(len(iks) + 1))

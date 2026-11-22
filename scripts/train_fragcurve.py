@@ -24,7 +24,7 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from train_fragapp_fast import build_cache, held_out, unpack  # noqa: E402
+from train_fragapp_fast import build_cache, held_out, load_graphs, unpack  # noqa: E402
 
 from casmi.models.ckpt import save_epoch  # noqa: E402
 from casmi.models.fragapp import (  # noqa: E402
@@ -91,20 +91,9 @@ def main() -> None:
     if not (ev / "cache" / "rows.npz").exists():
         build_cache(ev, a.neg_keep)
     rz = dict(np.load(ev / "cache" / "rows.npz"))
-    gz = np.load(ev / "cache" / "graphs.npz")
-    n_atoms, iks = gz["n_atoms"], gz["iks"]
-    G = []
-    for i in range(len(iks)):
-        n = int(n_atoms[i])
-        adj = np.unpackbits(gz[f"j{i}"], axis=1)[:, :n].astype(np.float32)
-        G.append(
-            (
-                T(gz[f"a{i}"]),
-                T(gz[f"e{i}"]),
-                T(gz[f"b{i}"]),
-                T(adj),
-            )
-        )
+    t_g = time.time()
+    G, n_atoms, iks = load_graphs(ev / "cache" / "graphs.npz", dev)
+    print(f"graphs loaded: {len(iks)} molecules, {time.time() - t_g:.0f} s", flush=True)
     mol, spec = rz["mol"], rz["row"]
     order = np.argsort(mol, kind="stable")
     bounds = np.searchsorted(mol[order], np.arange(len(iks) + 1))
