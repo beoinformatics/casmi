@@ -95,10 +95,13 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
         "x": np.zeros(total, np.float32),
         "share": np.zeros(total, np.float32),
         "comb": np.full((total, 7), np.nan, np.float32),
+        "cat": np.full(total, np.nan, np.float32),  # share kept by the cation (adduct sets)
     }
     n = 0
     for f, sel in zip(files, sels, strict=True):
-        d = pq.read_table(f, columns=cols).to_pandas()[sel].copy()
+        have = pq.ParquetFile(f).schema_arrow.names  # merged sets: old files lack "cat"
+        d = pq.read_table(f, columns=cols + (["cat"] if "cat" in have else [])).to_pandas()
+        d = d[sel].copy()
         if neg_keep < 1:
             d.loc[d.y == 0, "weight"] = d.loc[d.y == 0, "weight"] / neg_keep
         k = len(d)
@@ -124,6 +127,8 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
             out["share"][sl] = d["share"].to_numpy(np.float32)
         if kcols:
             out["comb"][sl] = d[kcols].to_numpy(np.float32)
+        if "cat" in d:
+            out["cat"][sl] = d["cat"].to_numpy(np.float32)
         n += k
         del d
     out = {k_: v[:n] for k_, v in out.items()}

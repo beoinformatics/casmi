@@ -25,12 +25,14 @@ import numpy as np
 import pandas as pd
 import torch
 from rdkit import Chem
+from rdkit.Chem import Descriptors
 
 sys.path.insert(0, str(Path(__file__).parent))
 from spectrum_rankcorr import rankcorr  # noqa: E402
 from viz_physics_failures import curve_spectrum  # noqa: E402
 
 from casmi.bondtable import energy_per_dof  # noqa: E402
+from casmi.chem import adduct_from_mass  # noqa: E402
 from casmi.io import low_precision  # noqa: E402
 from casmi.models.fragapp import load_curve_net  # noqa: E402
 from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
@@ -76,6 +78,7 @@ def one_query(job):
     ):
         return [{"qid": qid, "ik14": ik, "skipped": True} for ik, _ in cands]
     synth = {}  # (candidate, kind) -> binned synthetic spectrum of the first spectrum
+    mw = Descriptors.ExactMolWt(Chem.MolFromSmiles(cands[0][1]))  # same formula for all
     rows = []
     for ik, smi in cands:
         row = {"qid": qid, "ik14": ik, "skipped": False}
@@ -90,7 +93,7 @@ def one_query(job):
             w = _SC.weights(t, smi, x, sign, ce)
             for kind, (z, v) in (
                 ("base", _SC.variants.sticks(t, sign, w, prec)),
-                ("curve", curve_spectrum(_NET, smi, t, sign, prec, x)),
+                ("curve", curve_spectrum(_NET, smi, t, sign, prec, x, adduct_from_mass(prec, mw))),
             ):
                 acc.setdefault(kind, []).append(cosine(mz, it, z, v, prec))
                 acc.setdefault(f"{kind}_rho", []).append(rankcorr(mz, it, z, v, prec))

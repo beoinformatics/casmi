@@ -103,6 +103,15 @@ def neutral_mass(precursor_mz: float, adduct: str) -> float:
     return (precursor_mz * abs(a.charge) - a.delta + a.charge * ELECTRON_MASS) / a.n_mol
 
 
+def adduct_from_mass(precursor_mz: float, neutral: float, tol: float = 0.01) -> str | None:
+    """The test adduct whose neutral mass matches ``precursor_mz`` within ``tol`` Da (first in
+    TEST_ADDUCTS order), else None. For caches that keep only the polarity."""
+    for a in TEST_ADDUCTS:
+        if abs(neutral_mass(precursor_mz, a) - neutral) < tol:
+            return a
+    return None
+
+
 def ppm_error(observed: float, theoretical: float) -> float:
     return (observed - theoretical) / theoretical * 1e6
 

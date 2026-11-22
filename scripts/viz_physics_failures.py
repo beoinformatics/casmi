@@ -97,14 +97,24 @@ def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.searchsorted(b, a - tol) < np.searchsorted(b, a + tol, side="right")
 
 
-def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float):
+def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, adduct=None):
     """Synthetic spectrum from the curve + comb model: fragment shares from the breakdown curves
     at energy per mode ``x`` (one budget with the 'unexplained' slot), split over H shifts by the
-    comb head and over isotopes by the fragment's formula."""
+    comb head and over isotopes by the fragment's formula. Adduct models (carrier head) also get
+    ``adduct`` and split each share over its ion carriers (casmi.fragtable.CARRIERS): the proton
+    and, for Na+/K+/Cl-, the retained ion; other models ignore the adduct (protonated ions)."""
     import torch
 
     from casmi.formula import M_H, M_PROTON
-    from casmi.models.fragapp import context, mol_graph, readout_curve_comb_dense
+    from casmi.fragtable import CARRIERS
+    from casmi.models.fragapp import (
+        ADDUCT_CODE,
+        adduct_onehot,
+        context,
+        mol_graph,
+        readout_adduct_dense,
+        readout_curve_comb_dense,
+    )
     from casmi.physics import D13C, KS
 
     g = mol_graph(smiles)
@@ -119,25 +129,42 @@ def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float):
         h = net.atom_states(
             torch.from_numpy(atoms), torch.from_numpy(edges), torch.from_numpy(bonds)
         )
-        ctx = context(t.depth, np.full(k, sign > 0), np.full(k, x), frag[0].sum(1) / n)
-        ls, cl = readout_curve_comb_dense(
+        ctx = torch.from_numpy(
+            context(t.depth, np.full(k, sign > 0), np.full(k, x), frag[0].sum(1) / n)
+        )
+        args = [
             net,
             h[None],
             torch.ones(1, n),
             torch.from_numpy(adj.astype(np.float32))[None],
             torch.from_numpy(frag),
-            torch.from_numpy(ctx)[None],
+            ctx[None],
             torch.full((1, k), float(np.log(x)) if known else 0.0),
             torch.full((1, k), known),
-        )
+        ]
+        adduct_model = hasattr(net, "carrier")
+        p_keep = np.zeros(k)
+        if adduct_model:
+            code = ADDUCT_CODE.get(adduct, -1)
+            args[5] = torch.cat([ctx, adduct_onehot(torch.full((k,), code))], 1)[None]
+            ls, cl, car = readout_adduct_dense(*args)
+            p_keep = torch.sigmoid(car[0]).numpy()
+        else:
+            ls, cl = readout_curve_comb_dense(*args)
         logits = torch.cat([ls[0], net.other.reshape(1)])
         share = torch.softmax(logits, 0)[:-1].numpy()
         comb = torch.softmax(cl[0], -1).numpy()
+    carriers = CARRIERS.get(adduct, (sign * M_PROTON,)) if adduct_model else (sign * M_PROTON,)
+    split = [1 - p_keep, p_keep] if len(carriers) == 2 else [np.ones(k)]
     dm = np.array([0.0, D13C, 2 * D13C])
-    mz = t.mass[:, None, None] + sign * M_PROTON + KS[None, :, None] * M_H + dm[None, None, :]
-    wt = share[:, None, None] * comb[:, :, None] * t.env[:, None, :]
-    keep = wt > 0
-    return mz[keep], wt[keep]
+    out_mz, out_wt = [], []
+    for c, part in zip(carriers, split, strict=True):
+        mz = t.mass[:, None, None] + c + KS[None, :, None] * M_H + dm[None, None, :]
+        wt = (share * part)[:, None, None] * comb[:, :, None] * t.env[:, None, :]
+        keep = wt > 0
+        out_mz.append(mz[keep])
+        out_wt.append(wt[keep])
+    return np.concatenate(out_mz), np.concatenate(out_wt)
 
 
 def measured_cosine(m1, i1, m2, i2) -> float:
@@ -247,10 +274,9 @@ def library_spectra(lib, lib_ce, ik14: str, sign: float, prec: float, k: int = 3
 def adduct_of(prec: float, neutral: float) -> str:
     """The test adduct whose neutral mass matches the precursor (within 0.01 Da), else '?'.
     The query cache keeps only the polarity; all candidates share the truth's formula."""
-    from casmi.chem import TEST_ADDUCTS, neutral_mass
+    from casmi.chem import adduct_from_mass
 
-    hits = [a for a in TEST_ADDUCTS if abs(neutral_mass(prec, a) - neutral) < 0.01]
-    return hits[0] if hits else "adduct ?"
+    return adduct_from_mass(prec, neutral) or "adduct ?"
 
 
 def e_txt(ce) -> str:
@@ -282,7 +308,13 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
         for mz_, it_, prec_, sign_, ce_ in spectra:
             mz_, it_ = np.asarray(mz_, float), np.asarray(it_, float)
             z, v = curve_spectrum(
-                curve_net, s_, t, sign_, prec_, energy_per_dof(ce_, prec_, t.n_all)
+                curve_net,
+                s_,
+                t,
+                sign_,
+                prec_,
+                energy_per_dof(ce_, prec_, t.n_all),
+                adduct_of(prec_, neutral),
             )
             ob, pr = aligned(mz_, it_, z, v, prec_)
             per.append((z, v, log_likelihood(ob, pr), cosine(mz_, it_, z, v, prec_)))
@@ -346,7 +378,13 @@ def curve_ranked_case(a, sc, curve_net, qid, spectra, cl, is_answer, lib, lib_ce
         for m_, i_, e_, src in library_spectra(lib, lib_ce, ik, sign0, prec0):
             any_lib = True
             z, v = curve_spectrum(
-                curve_net, smi[ik], t, sign0, prec0, energy_per_dof(e_, prec0, t.n_all)
+                curve_net,
+                smi[ik],
+                t,
+                sign0,
+                prec0,
+                energy_per_dof(e_, prec0, t.n_all),
+                adduct_of(prec0, neutral),
             )
             parts.append(
                 f'<div class="meta">{html.escape(str(src))}, {e_txt(e_)} · cosine '

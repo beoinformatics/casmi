@@ -24,7 +24,12 @@ Output: artifacts/fragevents/
                           of the spectrum at the piece's ions: clean peaks fully, shared
                           peaks split equally among their contenders), comb_m3..comb_p3
                           (pieces with a clean peak: intensity shares at their H shifts -3..3,
-                          casmi.fragtable.clean_clusters; NaN otherwise)
+                          casmi.fragtable.clean_clusters; NaN otherwise), adduct, cat (adducts
+                          with a second ion carrier, casmi.fragtable.CARRIERS: share of the
+                          piece's clean intensity at the retained cation / anion; NaN otherwise)
+
+  --adducts "[M+Na]+,[M+K]+,[M+Cl]-" --prefix cat_   adds those spectra (user, 2026-11-22: use
+  the adduct); the default keeps the original selection (no Na/K, any other adduct).
 
   python scripts/build_fragment_events.py --structures 30000 --workers 3
 """
@@ -43,15 +48,23 @@ from build_fragment_table import init, select_jobs  # noqa: E402 (scripts/ on pa
 
 from casmi.bondtable import energy_per_dof
 from casmi.candidates.library import SpectralLibrary
-from casmi.fragtable import clean_clusters, identities, observe
+from casmi.fragtable import CARRIERS, clean_clusters, identities, observe
 from casmi.io import low_precision
 
 
-def select_multi_energy(structures: int, min_energies: int, max_spectra: int, seed: int):
+def select_multi_energy(
+    structures: int,
+    min_energies: int,
+    max_spectra: int,
+    seed: int,
+    adducts: list[str] | None = None,
+    molecules: str = "",
+):
     """Training molecules with usable single-energy spectra at >= ``min_energies`` distinct
     collision energies (same polarity and precursor), up to ``max_spectra`` of them each, one per
     energy (user, 2026-11-22: breakdown curves need real energy series). From the library
-    directly; no validation structures, no Na/K adducts."""
+    directly; no validation structures, no Na/K adducts (``adducts``: only these, instead;
+    ``molecules``: only molecules listed in that parquet)."""
     from casmi import io as cio
 
     lib = SpectralLibrary("artifacts/library")
@@ -62,7 +75,13 @@ def select_multi_energy(structures: int, min_energies: int, max_spectra: int, se
     q = pd.read_parquet("artifacts/spectrum_quality.parquet")
     val = set(pd.read_parquet("artifacts/splits/structures.parquet").ik14)
     ok = q.usable.to_numpy()[:n] & (q.ce_steps.to_numpy()[:n] == 1) & (m.ce.to_numpy() > 0)
-    ok &= ~m.adduct.isin(["[M+Na]+", "[M+K]+"]).to_numpy() & ~m.ik14.isin(val).to_numpy()
+    if adducts:
+        ok &= m.adduct.isin(adducts).to_numpy()
+    else:
+        ok &= ~m.adduct.isin(["[M+Na]+", "[M+K]+"]).to_numpy()
+    ok &= ~m.ik14.isin(val).to_numpy()
+    if molecules:
+        ok &= m.ik14.isin(set(pd.read_parquet(molecules).ik14)).to_numpy()
     m = m[ok].copy()
     m["prec2"] = m.precursor_mz.round(2)
     m["ce_r"] = m.ce.round(0)
@@ -85,6 +104,7 @@ def select_multi_energy(structures: int, min_energies: int, max_spectra: int, se
             "mode": m.ionization_mode.to_numpy(),
             "ce": m.ce.to_numpy(),
             "max_mz": m.precursor_mz.to_numpy(),
+            "adduct": m.adduct.to_numpy(),
         }
     )
     print(
@@ -107,21 +127,26 @@ def one_structure(job):
     atoms = [",".join(map(str, sorted(t.fr.atoms[t.keep[f]]))) for f in first]
     rng = np.random.default_rng(seed)
     rows = []
-    for row, mz, it, positive, prec, ce in spectra:
+    for row, mz, it, positive, prec, ce, adduct in spectra:
         if low_precision(mz):  # excluded (decision 2026-11-21)
             continue
         sign, pol = (1.0, "+") if positive else (-1.0, "-")
+        car = CARRIERS.get(adduct)  # None: the old rule (the signed proton)
         x = energy_per_dof(ce, prec, t.n_all)
         w = bft._SC.weights(t, smiles, x, sign, ce)
-        ob = observe(t.mass, lid, w, mz, np.asarray(it, float) ** 2, sign, prec)
+        I2 = np.asarray(it, float) ** 2
+        ob = observe(t.mass, lid, w, mz, I2, sign, prec, car)
         # comb targets: for pieces with a clean peak, the intensities at their 7 H shifts
         combs = {
             c.lid: c.v / c.v.sum()
-            for c in clean_clusters(t.mass, lid, mz, np.asarray(it, float) ** 2, sign, prec)
+            for c in clean_clusters(t.mass, lid, mz, I2, sign, prec, car)
             if c.v.sum() > 0
         }
         if ob is None:
             continue
+        ic = ob.int_car
+        two = ic is not None and ic.shape[1] > 1
+        tot_c = ic.sum(1) if two else None
         y = np.where(ob.status == 1, 1.0, 0.0)
         contenders: dict[tuple, set] = {}
         for p, _, loc, _, _ in ob.shared:
@@ -151,16 +176,18 @@ def one_structure(job):
         for k, wt in [(k, 1.0) for k in keep_pos] + [(k, wneg) for k in keep_neg]:
             j = int(ob.ids[k])
             comb = combs.get(j, np.full(7, np.nan))
+            cat = float(ic[k, 1:].sum() / tot_c[k]) if two and tot_c[k] > 0 else np.nan
             rows.append(
                 (ik14, row, pol, x, int(depth[j]), atoms[j], names[j], ob.w_share[k], y[k], wt)
                 + (float(share[k]),)
                 + tuple(float(v) for v in comb)
+                + (str(adduct), cat)
             )
     if not rows:
         return ik14, None
     cols = ["ik14", "row", "pol", "x", "depth", "atoms", "ident", "w_share", "y", "weight"]
     kcols = [f"comb_{k}" for k in ("m3", "m2", "m1", "0", "p1", "p2", "p3")]
-    return ik14, pd.DataFrame(rows, columns=[*cols, "share", *kcols])
+    return ik14, pd.DataFrame(rows, columns=[*cols, "share", *kcols, "adduct", "cat"])
 
 
 def main() -> None:
@@ -181,17 +208,28 @@ def main() -> None:
     ap.add_argument(
         "--recycle", type=int, default=250, help="tasks (of 4 molecules) per worker process"
     )
+    ap.add_argument("--adducts", default="", help="comma list: only spectra with these adducts")
+    ap.add_argument("--molecules", default="", help="only molecules of this molecules.parquet")
+    ap.add_argument("--prefix", default="", help="output file prefix (merge into another set)")
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
     out = Path(a.out)
     (out / "events").mkdir(parents=True, exist_ok=True)
     if a.multi_energy:
-        t = select_multi_energy(a.structures, a.multi_energy, a.max_spectra, a.seed)
+        t = select_multi_energy(
+            a.structures,
+            a.multi_energy,
+            a.max_spectra,
+            a.seed,
+            [x for x in a.adducts.split(",") if x] or None,
+            a.molecules,
+        )
     else:
         t = select_jobs(a.labels, a.structures, a.per_structure, a.seed)
     mol = t.drop_duplicates("ik14")[["ik14", "smiles"]]
-    mol.to_parquet(out / "molecules.parquet")
-    done = {x for f in (out / "events").glob("done_*.txt") for x in f.read_text().split()}
+    mol.to_parquet(out / f"{a.prefix}molecules.parquet")
+    pre = a.prefix
+    done = {x for f in (out / "events").glob(f"{pre}done_*.txt") for x in f.read_text().split()}
     t = t[~t.ik14.isin(done)]
     print(f"{t.ik14.nunique()} structures, {len(t)} spectra to do ({len(done)} done)", flush=True)
     lib = SpectralLibrary("artifacts/library")
@@ -199,20 +237,29 @@ def main() -> None:
     def jobs():
         for n, (ik, g) in enumerate(t.groupby("ik14", sort=False)):
             sp = []
-            for r, mode, ce, prec in zip(g.row, g["mode"], g.ce, g.max_mz, strict=True):
+            ads = g.adduct if "adduct" in g else [None] * len(g)
+            for r, mode, ce, prec, ad in zip(g.row, g["mode"], g.ce, g.max_mz, ads, strict=True):
                 mz, it = lib.spectrum(r)
                 sp.append(
-                    (int(r), np.array(mz, float), np.array(it, float), mode == "positive", prec, ce)
+                    (
+                        int(r),
+                        np.array(mz, float),
+                        np.array(it, float),
+                        mode == "positive",
+                        prec,
+                        ce,
+                        ad,
+                    )
                 )
             yield ik, g.smiles.iloc[0], sp, a.neg, a.min_neg, a.seed * 10**6 + n
 
-    n0 = len(list((out / "events").glob("done_*.txt")))
+    n0 = len(list((out / "events").glob(f"{pre}done_*.txt")))
     frames, fin, t0 = [], [], time.time()
 
     def flush(n):
         if frames:
-            pd.concat(frames).to_parquet(out / "events" / f"part_{n:05d}.parquet")
-        (out / "events" / f"done_{n:05d}.txt").write_text("\n".join(fin))
+            pd.concat(frames).to_parquet(out / "events" / f"{pre}part_{n:05d}.parquet")
+        (out / "events" / f"{pre}done_{n:05d}.txt").write_text("\n".join(fin))
 
     # fresh workers every N molecules: memory otherwise creeps up until swap (2026-11-22)
     with Pool(a.workers, initializer=init, initargs=(a.phys,), maxtasksperchild=a.recycle) as pool:

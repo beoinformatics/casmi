@@ -340,10 +340,70 @@ def readout_curve_comb_dense(net, hp, valid, adj, frag, ctx, logx, known):
     return ls, net.comb(torch.cat([base, ctx], 2))
 
 
+# adduct input (user, 2026-11-22): one-hot over the test adducts, appended to the context
+from casmi.chem import TEST_ADDUCTS  # noqa: E402
+
+N_ADDUCT = len(TEST_ADDUCTS)
+ADDUCT_CODE = {a: i for i, a in enumerate(TEST_ADDUCTS)}
+
+
+class CurveCombAdductAppearance(CurveCombAppearance):
+    """CurveCombAppearance that also sees the adduct (one-hot, appended to the context of both
+    heads) and has a third head, the carrier: per fragment, the logit that its ion keeps the
+    adduct's cation / anion (Na+, K+, Cl-; casmi.fragtable.CARRIERS) instead of the proton.
+    The carrier head is used only for adducts with two carriers."""
+
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+        super().__init__(d, layers, dropout)
+        n_in = 7 * d + N_CTX + N_ADDUCT
+        self.head[0] = nn.Linear(n_in, 2 * d)
+        self.comb[0] = nn.Linear(n_in, 2 * d)
+        self.carrier = nn.Sequential(nn.Linear(n_in, d), nn.GELU(), nn.Linear(d, 1))
+
+
+def adduct_onehot(codes) -> torch.Tensor:
+    """(...,) adduct codes (``ADDUCT_CODE``; -1 none) -> (..., N_ADDUCT) float one-hot."""
+    codes = torch.as_tensor(codes).long()
+    oh = torch.zeros(*codes.shape, N_ADDUCT, device=codes.device)
+    ok = codes >= 0
+    oh[ok] = torch.nn.functional.one_hot(codes[ok], N_ADDUCT).float()
+    return oh
+
+
+def readout_adduct_dense(net, hp, valid, adj, frag, ctx, logx, known):
+    """As readout_curve_comb_dense with ``ctx`` = context + adduct one-hot -> (log strength
+    (M, R), comb logits (M, R, 7), carrier logit (M, R))."""
+    f, cut, across, out = dense_masks(frag, valid, adj)
+    pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
+    cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    mean_f = pooled[0] / cnt[0]
+    base = torch.cat(
+        [
+            mean_f,
+            pooled[0] / 10.0,
+            pooled[1] / cnt[1],
+            pooled[2] / cnt[2],
+            pooled[3] / cnt[3],
+            mol,
+            mean_f - mol,
+        ],
+        2,
+    )
+    ctx_curve = ctx.clone()
+    ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
+    ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
+    full = torch.cat([base, ctx], 2)
+    return ls, net.comb(full), net.carrier(full)[..., 0]
+
+
 def load_curve_net(path, map_location="cpu") -> CurveCombAppearance:
-    """CurveCombAppearance from a trainer checkpoint, in eval mode; width/depth from the
-    checkpoint's ``arch`` (older checkpoints: the defaults, d 128, 4 layers)."""
+    """CurveCombAppearance (or the adduct variant) from a trainer checkpoint, in eval mode;
+    width/depth from the checkpoint's ``arch`` (older checkpoints: d 128, 4 layers)."""
     ck = torch.load(path, map_location=map_location, weights_only=False)
-    net = CurveCombAppearance(**ck.get("arch", {}))
+    arch = dict(ck.get("arch", {}))
+    cls = CurveCombAdductAppearance if arch.pop("adducts", False) else CurveCombAppearance
+    net = cls(**arch)
     net.load_state_dict(ck["state"])
     return net.eval()

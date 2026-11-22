@@ -29,8 +29,11 @@ from train_fragapp_fast import build_cache, held_out, load_graphs, unpack  # noq
 from casmi.models.ckpt import save_epoch  # noqa: E402
 from casmi.models.fragapp import (  # noqa: E402
     CurveAppearance,
+    CurveCombAdductAppearance,
     CurveCombAppearance,
+    adduct_onehot,
     pad_states,
+    readout_adduct_dense,
     readout_curve_comb_dense,
     readout_curve_dense,
 )
@@ -91,6 +94,14 @@ def main() -> None:
         "--core-atoms heavy atoms (user, 2026-11-22: learn the fundamentals first)",
     )
     ap.add_argument("--core-atoms", type=int, default=40)
+    ap.add_argument(
+        "--adducts",
+        action="store_true",
+        help="adduct input + carrier head (user, 2026-11-22); spectra of non-test adducts "
+        "(dimers ...) are dropped",
+    )
+    ap.add_argument("--adduct-table", default="artifacts/spectrum_adduct.parquet")
+    ap.add_argument("--carrier-weight", type=float, default=1.0, help="carrier head loss weight")
     ap.add_argument("--out", default="artifacts/models/fragcurve_v1/model.pt")
     a = ap.parse_args()
     torch.manual_seed(0)
@@ -116,6 +127,12 @@ def main() -> None:
     keep = q.usable.to_numpy()[spec]  # no low-precision or noise-dominated spectra
     if not a.all_energies:  # stepped-energy merges out: one unambiguous energy per spectrum
         keep &= q.ce_steps.to_numpy()[spec] <= 1
+    ADDC = None
+    if a.adducts:  # adduct code per row; non-test adducts (dimers, [M]+ ...) out
+        add_np = pd.read_parquet(a.adduct_table).adduct.to_numpy(np.int8)[spec]
+        print(f"adducts: {(add_np < 0).mean():.3f} of rows are not test adducts, dropped")
+        keep &= add_np >= 0
+        ADDC = T(np.maximum(add_np, 0).astype(np.int64))
     rows_of = [ix[keep[ix]] for ix in rows_of]
     print(
         f"quality filter (usable{'' if a.all_energies else ', single energy'}): "
@@ -136,7 +153,11 @@ def main() -> None:
     )
     use_comb = a.comb_weight > 0
     arch = {"d": a.width, "layers": a.layers}
-    net = (CurveCombAppearance(**arch) if use_comb else CurveAppearance(**arch)).to(dev)
+    if a.adducts:
+        net = CurveCombAdductAppearance(**arch).to(dev)
+        arch = {**arch, "adducts": True}  # load_curve_net picks the class from this
+    else:
+        net = (CurveCombAppearance(**arch) if use_comb else CurveAppearance(**arch)).to(dev)
     print(
         f"model: width {a.width}, {a.layers} layers, "
         f"{sum(p_.numel() for p_ in net.parameters()):,} parameters",
@@ -147,6 +168,12 @@ def main() -> None:
         missing, _ = net.load_state_dict(st, strict=False)  # loads onto net's device
         print(f"warm start from {a.init} (new: {sorted({k.split('.')[0] for k in missing})})")
     COMB = rz.get("comb")
+    CAT = rz.get("cat", np.full(len(mol), np.nan, np.float32))
+    if a.adducts:
+        has_cat = np.isfinite(CAT)
+        tr_rows_ = np.concatenate([rows_of[m] for m in tr_m])
+        cat_mean = float(np.clip(CAT[tr_rows_[has_cat[tr_rows_]]].mean(), 1e-3, 1 - 1e-3))
+        print(f"carrier targets on {has_cat.mean():.4f} of rows (mean kept {cat_mean:.3f})")
     if use_comb:
         has = np.isfinite(COMB).all(1)
         tr_rows = np.concatenate([rows_of[m] for m in tr_m])
@@ -177,6 +204,8 @@ def main() -> None:
                     ctx = ctx.clone()
                     ctx[T(h_), 3:5] = 0.0
                     logx, known = np.where(h_, 0.0, logx).astype(np.float32), known & ~h_
+            if ADDC is not None:
+                ctx = torch.cat([ctx, adduct_onehot(ADDC[ix])], 1)
             args = (
                 net,
                 hp[i : i + 1, :k],
@@ -187,12 +216,27 @@ def main() -> None:
                 T(logx)[None],
                 T(known)[None],
             )
-            if use_comb:
+            if ADDC is not None:
+                ls, cl, car = readout_adduct_dense(*args)
+                out.append((ix, ls[0], cl[0], car[0]))
+            elif use_comb:
                 ls, cl = readout_curve_comb_dense(*args)
-                out.append((ix, ls[0], cl[0]))
+                out.append((ix, ls[0], cl[0], None))
             else:
-                out.append((ix, readout_curve_dense(*args)[0], None))
+                out.append((ix, readout_curve_dense(*args)[0], None, None))
         return out
+
+    def carrier_loss(ix, car):
+        """BCE of the carrier head vs the observed share kept by the cation (sum, count)."""
+        if car is None:
+            return 0.0, 0
+        j = np.flatnonzero(np.isfinite(CAT[ix]))
+        if not len(j):
+            return 0.0, 0
+        t_ = T(CAT[ix[j]])
+        return torch.nn.functional.binary_cross_entropy_with_logits(
+            car[j], t_, reduction="sum"
+        ), len(j)
 
     def comb_loss(ix, cl):
         """Cross-entropy of observed vs predicted H-shift shares on clean pieces (sum, count)."""
@@ -315,7 +359,7 @@ def main() -> None:
         tot, n = 0.0, 0
         with torch.no_grad():
             for b in range(0, len(mols), 16):
-                for ix, ls, _ in molecule_logs(mols[b : b + 16]):
+                for ix, ls, _, _ in molecule_logs(mols[b : b + 16]):
                     ce, k = spectrum_loss(ix, ls)
                     tot += float(ce)
                     n += k
@@ -326,10 +370,19 @@ def main() -> None:
         net.eval()
         tot, n = 0.0, 0
         comb_tot, comb_n, comb_base = 0.0, 0, 0.0
+        car_tot, car_n, car_base = 0.0, 0, 0.0
         pairs, curves = [], []
         with torch.no_grad():
             for b in range(0, len(mols), 16):
-                for ix, ls, cl in molecule_logs(mols[b : b + 16]):
+                for ix, ls, cl, car in molecule_logs(mols[b : b + 16]):
+                    cr, kr = carrier_loss(ix, car)
+                    if kr:
+                        car_tot += float(cr)
+                        car_n += kr
+                        t_ = CAT[ix][np.isfinite(CAT[ix])]
+                        car_base += float(
+                            -(t_ * np.log(cat_mean) + (1 - t_) * np.log(1 - cat_mean)).sum()
+                        )
                     ce, k = spectrum_loss(ix, ls)
                     tot += float(ce)
                     n += k
@@ -341,7 +394,10 @@ def main() -> None:
                         comb_base += float(-(q * np.log(q_mean)).sum())
                     frag_energy_pairs(ix, ls, pairs, curves)
         comb = (comb_tot / comb_n, comb_base / comb_n) if comb_n else (np.nan, np.nan)
-        return tot / max(n, 1), energy_report(pairs, curves), comb
+        er = energy_report(pairs, curves)
+        if car_n:
+            er["carrier"] = (car_tot / car_n, car_base / car_n, car_n)
+        return tot / max(n, 1), er, comb
 
     rng = np.random.default_rng(0)
     n_spec = int(spec.max()) + 1
@@ -367,10 +423,15 @@ def main() -> None:
         hide["spec"] = rng.random(n_spec) < a.energy_dropout if a.energy_dropout > 0 else None
         for b in range(0, len(perm), a.mols):
             loss, k, closs, ck = 0.0, 0, 0.0, 0
+            rloss, rk = 0.0, 0
             batch = molecule_logs(perm[b : b + a.mols])
-            for ix, ls, cl in batch:
+            for ix, ls, cl, car in batch:
                 ce, kk = spectrum_loss(ix, ls)
                 cc, kc = comb_loss(ix, cl)
+                cr, kr = carrier_loss(ix, car)
+                if kr:  # per-molecule mean (molecules with many cation spectra do not dominate)
+                    rloss = rloss + cr / kr
+                    rk += 1
                 if a.mol_weight:  # per-molecule means, then the mean over molecules
                     loss = loss + ce / max(kk, 1)
                     if kc:
@@ -385,6 +446,8 @@ def main() -> None:
             loss = loss / max(k, 1)
             if ck:
                 loss = loss + a.comb_weight * closs / ck
+            if rk:
+                loss = loss + a.carrier_weight * rloss / rk
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -444,7 +507,14 @@ def main() -> None:
             + (f"  comb CE {cce:.4f} (constant {cbase:.4f})" if use_comb else "")
             + f"\n    training molecules scored the same way ({len(tr_eval)}): curve CE "
             f"{tr_ce:.4f}, comb CE {tr_cce:.4f}  (gap to held-out: {ce - tr_ce:+.4f}, "
-            f"{cce - tr_cce:+.4f})" + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
+            f"{cce - tr_cce:+.4f})"
+            + (
+                f"\n    carrier head (share kept by Na+/K+/Cl-), held-out BCE "
+                f"{er['carrier'][0]:.4f} (constant {er['carrier'][1]:.4f}, n={er['carrier'][2]})"
+                if "carrier" in er
+                else ""
+            )
+            + f"\n    held-out curve CE with energy hidden: {ce_hidden:.4f}"
             f" ({len(te_hide)} molecules)"
             + f"\n    per fragment, share change with energy, same direction: {dirs}"
             + f"\n    per fragment, rank correlation along energy (>= 3 energies): "

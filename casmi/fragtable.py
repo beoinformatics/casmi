@@ -43,6 +43,23 @@ from casmi.physics import D13C, DA, KS, LOW, PPM, FragTable, flat_mol, piece_str
 SITE_RADIUS = 2
 LOSS_MAX = 15  # heavy atoms: a larger complement means a small piece, whose identity recurs
 CONTROL = 0.05  # Da: ions shifted by this measure the chance-match rate
+
+# ion carriers per adduct (mass added to a neutral fragment to make its ion, m/z for z = 1):
+# the first is the proton (or its loss), further ones a retained cation / anion (user,
+# 2026-11-22: use the adduct). Dimers and other non-test adducts are not listed.
+M_NA_ION, M_K_ION, M_CL_ION = 22.989218, 38.963158, 34.969402
+CARRIERS = {
+    "[M+H]+": (M_PROTON,),
+    "[M+NH4]+": (M_PROTON,),
+    "[M-H2O+H]+": (M_PROTON,),
+    "[M-2H2O+H]+": (M_PROTON,),
+    "[M+Na]+": (M_PROTON, M_NA_ION),
+    "[M+K]+": (M_PROTON, M_K_ION),
+    "[M-H]-": (-M_PROTON,),
+    "[M-H2O-H]-": (-M_PROTON,),
+    "[M+CH2O2-H]-": (-M_PROTON,),
+    "[M+Cl]-": (-M_PROTON, M_CL_ION),
+}
 MIN_REL = 0.01  # peaks below this share of the base peak are ignored
 
 
@@ -113,6 +130,7 @@ class Observation:
     mult: np.ndarray  # (n,) fragment rows with this identity in range
     control: np.ndarray  # (n,) bool: a shifted (control) ion matches a peak
     shared: list  # (peak m/z, intensity share, local id, k, contender weight) per contender
+    int_car: np.ndarray | None = None  # (n, C) clean intensity share per ion carrier
 
 
 def _span(sorted_x: np.ndarray, p: float, tol: float) -> tuple[int, int]:
@@ -127,11 +145,19 @@ def observe(
     inten: np.ndarray,
     sign: float,
     prec: float,
+    carriers: tuple[float, ...] | None = None,
 ) -> Observation | None:
     """Classify one spectrum against one molecule's fragments.
 
     ``mass``: (K,) neutral fragment masses; ``lid``: (K,) local identity id per fragment;
-    ``w``: (K,) fragment weights; ``mz`` / ``inten``: peaks with linear intensities."""
+    ``w``: (K,) fragment weights; ``mz`` / ``inten``: peaks with linear intensities.
+    ``carriers``: ion offsets (``CARRIERS[adduct]``; default: the proton, signed): a piece
+    counts as seen at any of them, ``int_car`` keeps its clean intensity per carrier."""
+    carriers = (sign * M_PROTON,) if carriers is None else tuple(carriers)
+    n_car = len(carriers)
+    car = np.repeat(np.arange(n_car), len(mass))
+    mass = np.concatenate([np.asarray(mass, float) + c for c in carriers]) - sign * M_PROTON
+    lid, w = np.tile(lid, n_car), np.tile(np.asarray(w, float), n_car) / n_car
     mz, inten = np.asarray(mz, float), np.asarray(inten, float)
     if not len(mz) or inten.max() <= 0:
         return None
@@ -156,6 +182,8 @@ def observe(
     ions_s = ions[order]
     k_clean, k_shared = np.zeros((n, 7), np.int64), np.zeros((n, 7), np.int64)
     int_clean, int_shared = np.zeros(n), np.zeros(n)
+    int_car = np.zeros((n, n_car))
+    car_r = car[rows]
     has_iso = np.zeros(n, bool)
     wr = w[rows].astype(float)
     shared = []
@@ -172,6 +200,8 @@ def observe(
         if len(np.unique(loc)) == 1:
             k_clean[pairs[0, 0], pairs[0, 1]] += 1
             int_clean[pairs[0, 0]] += share[j]
+            cs = np.unique(car_r[hit // 7])
+            int_car[pairs[0, 0], cs] += share[j] / len(cs)
             continue
         for a, b in pairs:
             k_shared[a, b] += 1
@@ -198,6 +228,7 @@ def observe(
         mult=np.bincount(inv, minlength=n),
         control=ctl,
         shared=shared,
+        int_car=int_car,
     )
 
 
@@ -236,9 +267,16 @@ def clean_clusters(
     inten: np.ndarray,
     sign: float,
     prec: float,
+    carriers: tuple[float, ...] | None = None,
 ) -> list[Cluster]:
     """Per identity with a clean peak (rules of ``observe``), its strongest clean peak and the
-    intensities at all seven H shifts of that piece; linear intensities in."""
+    intensities at all seven H shifts of that piece, at the carrier of that peak (see
+    ``observe``); linear intensities in."""
+    carriers = (sign * M_PROTON,) if carriers is None else tuple(carriers)
+    n_car = len(carriers)
+    off = np.repeat(np.asarray(carriers, float), len(mass))
+    mass = np.tile(np.asarray(mass, float), n_car)
+    lid = np.tile(lid, n_car)
     mz, inten = np.asarray(mz, float), np.asarray(inten, float)
     if not len(mz) or inten.max() <= 0:
         return []
@@ -255,7 +293,7 @@ def clean_clusters(
         t = tol_of(x)
         return cw[np.searchsorted(mz, x + t, side="right")] - cw[np.searchsorted(mz, x - t)]
 
-    base = mass + sign * M_PROTON
+    base = mass + off
     rows = np.flatnonzero((base >= LOW) & (base < prec - 0.5))
     if not len(rows):
         return []
@@ -278,12 +316,13 @@ def clean_clusters(
             continue
         a, k = int(ids[0]), int(KS[hit[0] % 7])
         if a not in best or share[j] > best[a][0]:
-            best[a] = (share[j], k, float(mass[rows[hit[0] // 7]]))
+            r0 = rows[hit[0] // 7]
+            best[a] = (share[j], k, float(mass[r0]), float(off[r0]))
     out = []
-    for a, (sh, k, m0) in best.items():
-        pos = m0 + sign * M_PROTON + KS * M_H
+    for a, (sh, k, m0, c0) in best.items():
+        pos = m0 + c0 + KS * M_H
         v = at(pos)
-        main = m0 + sign * M_PROTON + k * M_H
+        main = m0 + c0 + k * M_H
         iso = at(np.array([main + D13C, main + 2 * D13C])) / max(sh, 1e-12)
         contam = 0
         for b, x in enumerate(pos):
