@@ -29,6 +29,7 @@ from train_fragapp_fast import build_cache, held_out, load_graphs, unpack  # noq
 from casmi.chem import TEST_ADDUCTS  # noqa: E402
 from casmi.models.ckpt import save_epoch  # noqa: E402
 from casmi.models.fragapp import (  # noqa: E402
+    N_INST,
     CurveAppearance,
     CurveCombAdductAppearance,
     CurveCombAppearance,
@@ -107,6 +108,22 @@ def main() -> None:
     ap.add_argument("--carrier-hidden", type=int, default=64, help="carrier head width (0: d)")
     ap.add_argument("--carrier-dropout", type=float, default=0.3)
     ap.add_argument(
+        "--comb-v2",
+        action="store_true",
+        help="comb head v2 (adduct models): cut-atom attention, allowed H shifts only, smaller",
+    )
+    ap.add_argument("--comb-hidden", type=int, default=128)
+    ap.add_argument(
+        "--instruments", action="store_true", help="instrument family one-hot (adduct models)"
+    )
+    ap.add_argument(
+        "--carrier-v2",
+        action="store_true",
+        help="carrier head attends over the fragment's N/O/S atoms (Na+ binding, OH/NH donors)",
+    )
+    ap.add_argument("--wd", type=float, default=1e-4, help="AdamW weight decay")
+    ap.add_argument("--comb-dropout", type=float, default=0.3)
+    ap.add_argument(
         "--cat-weight",
         type=float,
         default=1.0,
@@ -146,6 +163,14 @@ def main() -> None:
         print(f"adducts: {(add_np < 0).mean():.3f} of rows are not test adducts, dropped")
         keep &= add_np >= 0
         ADDC = T(np.maximum(add_np, 0).astype(np.int64))
+    INSTC = None
+    if a.instruments:  # instrument family code per row (casmi.models.fragapp.INST_CODE)
+        inst_np = pd.read_parquet(a.adduct_table).inst.to_numpy(np.int8)[spec]
+        INSTC = T(inst_np.astype(np.int64))
+        print(
+            "instrument families (rows):",
+            dict(zip(*np.unique(inst_np, return_counts=True), strict=True)),
+        )
     rows_of = [ix[keep[ix]] for ix in rows_of]
     CATW = None  # per spectrum id: --cat-weight for Na+/K+/Cl- spectra, else 1
     if a.cat_weight != 1.0 and GROUP is not None:
@@ -172,6 +197,12 @@ def main() -> None:
     arch = {"d": a.width, "layers": a.layers}
     if a.adducts:
         arch = {**arch, "carrier_hidden": a.carrier_hidden, "carrier_dropout": a.carrier_dropout}
+        if a.comb_v2:
+            arch.update(comb_v2=True, comb_hidden=a.comb_hidden, comb_dropout=a.comb_dropout)
+        if a.instruments:
+            arch["instruments"] = True
+        if a.carrier_v2:
+            arch["carrier_v2"] = True
         net = CurveCombAdductAppearance(**arch).to(dev)
         arch = {**arch, "adducts": True}  # load_curve_net picks the class from this
     else:
@@ -200,7 +231,7 @@ def main() -> None:
         tr_rows = np.concatenate([rows_of[m] for m in tr_m])
         q_mean = COMB[tr_rows[has[tr_rows]]].mean(0)
         print(f"comb targets on {has.mean():.3f} of rows", flush=True)
-    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
 
     hide = {"spec": None}  # bool per spectrum id: energy shown as unknown (dropout, eval)
@@ -227,6 +258,8 @@ def main() -> None:
                     logx, known = np.where(h_, 0.0, logx).astype(np.float32), known & ~h_
             if ADDC is not None:
                 ctx = torch.cat([ctx, adduct_onehot(ADDC[ix])], 1)
+            if INSTC is not None:
+                ctx = torch.cat([ctx, torch.nn.functional.one_hot(INSTC[ix], N_INST).float()], 1)
             args = (
                 net,
                 hp[i : i + 1, :k],
@@ -238,7 +271,7 @@ def main() -> None:
                 T(known)[None],
             )
             if ADDC is not None:
-                ls, cl, car = readout_adduct_dense(*args)
+                ls, cl, car = readout_adduct_dense(*args, afeat=G[m][0][None])
                 out.append((ix, ls[0], cl[0], car[0]))
             elif use_comb:
                 ls, cl = readout_curve_comb_dense(*args)
@@ -267,7 +300,14 @@ def main() -> None:
         if not len(j):
             return 0.0, 0
         q = T(COMB[ix[j]])
-        return -(q * torch.log_softmax(cl[j], -1)).sum(), len(j)
+        lj = cl[j]
+        ok = (
+            lj > -1e3
+        )  # comb v2: impossible shifts are masked; the target renormalised over the rest
+        q = q * ok
+        keep = q.sum(-1) > 0
+        q = q[keep] / q[keep].sum(-1, keepdim=True)
+        return -(q * torch.log_softmax(lj[keep], -1)).sum(), int(keep.sum())
 
     def spectrum_loss(ix, ls, per_spectrum: bool = False, spec_w=None):
         """Shared-budget cross-entropy, summed over the molecule's spectra; and their count

@@ -100,7 +100,9 @@ def matched(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 COMB_PRIOR = None  # ablation (curve_gate --comb-prior): this H-shift pattern for every fragment
 
 
-def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, adduct=None):
+def curve_spectrum(
+    net, smiles: str, t, sign: float, prec: float, x: float, adduct=None, instrument=None
+):
     """Synthetic spectrum from the curve + comb model: fragment shares from the breakdown curves
     at energy per mode ``x`` (one budget with the 'unexplained' slot), split over H shifts by the
     comb head and over isotopes by the fragment's formula. Adduct models (carrier head) also get
@@ -112,6 +114,8 @@ def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, addu
     from casmi.fragtable import CARRIERS
     from casmi.models.fragapp import (
         ADDUCT_CODE,
+        INST_CODE,
+        N_INST,
         adduct_onehot,
         context,
         mol_graph,
@@ -149,8 +153,12 @@ def curve_spectrum(net, smiles: str, t, sign: float, prec: float, x: float, addu
         p_keep = np.zeros(k)
         if adduct_model:
             code = ADDUCT_CODE.get(adduct, -1)
-            args[5] = torch.cat([ctx, adduct_onehot(torch.full((k,), code))], 1)[None]
-            ls, cl, car = readout_adduct_dense(*args)
+            parts = [ctx, adduct_onehot(torch.full((k,), code))]
+            if getattr(net, "instruments", False):  # unknown family -> "other"
+                ic = INST_CODE.get(instrument, INST_CODE["other"])
+                parts.append(torch.nn.functional.one_hot(torch.full((k,), ic), N_INST).float())
+            args[5] = torch.cat(parts, 1)[None]
+            ls, cl, car = readout_adduct_dense(*args, afeat=torch.from_numpy(atoms)[None])
             p_keep = torch.sigmoid(car[0]).numpy()
         else:
             ls, cl = readout_curve_comb_dense(*args)

@@ -345,6 +345,12 @@ from casmi.chem import TEST_ADDUCTS  # noqa: E402
 
 N_ADDUCT = len(TEST_ADDUCTS)
 ADDUCT_CODE = {a: i for i, a in enumerate(TEST_ADDUCTS)}
+# instrument input (user, 2026-11-22): the same nominal eV deposits different energies
+from casmi.models.featurize import INSTRUMENTS  # noqa: E402
+
+N_INST = len(INSTRUMENTS)
+INST_CODE = {f: i for i, f in enumerate(INSTRUMENTS)}
+HETERO = [ELEMS.index(e) for e in ("N", "O", "S")]
 
 
 class CurveCombAdductAppearance(CurveCombAppearance):
@@ -360,16 +366,48 @@ class CurveCombAdductAppearance(CurveCombAppearance):
         dropout: float = 0.1,
         carrier_hidden: int = 0,
         carrier_dropout: float = 0.0,
+        comb_v2: bool = False,
+        comb_hidden: int = 0,
+        comb_dropout: float = 0.1,
+        instruments: bool = False,
+        carrier_v2: bool = False,
     ):
         super().__init__(d, layers, dropout)
-        n_in = 7 * d + N_CTX + N_ADDUCT
+        self.instruments = instruments
+        n_in = 7 * d + N_CTX + N_ADDUCT + (N_INST if instruments else 0)
         self.head[0] = nn.Linear(n_in, 2 * d)
         self.comb[0] = nn.Linear(n_in, 2 * d)
+        self.comb_v2 = comb_v2
+        if comb_v2:
+            # comb head v2 (user, 2026-11-22: organ-pipe combs, early overfitting): attention over
+            # the cut atoms on both sides of the cut (which H can move), a smaller, dropout-
+            # regularised MLP, and only physically possible H shifts (masked in the readout)
+            ch = comb_hidden or d
+            self.comb_q = nn.Linear(d, d)
+            self.comb_k = nn.Linear(d, d)
+            self.comb_v = nn.Linear(d, d)
+            self.comb = nn.Sequential(
+                nn.Dropout(comb_dropout),
+                nn.Linear(n_in + 2 * d, ch),
+                nn.GELU(),
+                nn.Dropout(comb_dropout),
+                nn.Linear(ch, 7),
+            )
         # few targets (Na/K/Cl clean pieces only): a small, dropout-regularised head overfits
         # less (2026-11-22: the full-width head overfitted from epoch 8 on); 0 = width d
         ch = carrier_hidden or d
+        self.carrier_v2 = carrier_v2
+        if carrier_v2:
+            # carrier head v2 (user, 2026-11-22): attention over the fragment's N/O/S atoms, the
+            # lone-pair acceptors that bind Na+/K+ and the donors (OH, NH) - not only at the cut
+            self.car_q = nn.Linear(d, d)
+            self.car_k = nn.Linear(d, d)
+            self.car_v = nn.Linear(d, d)
         self.carrier = nn.Sequential(
-            nn.Dropout(carrier_dropout), nn.Linear(n_in, ch), nn.GELU(), nn.Linear(ch, 1)
+            nn.Dropout(carrier_dropout),
+            nn.Linear(n_in + (d if carrier_v2 else 0), ch),
+            nn.GELU(),
+            nn.Linear(ch, 1),
         )
 
 
@@ -382,9 +420,38 @@ def adduct_onehot(codes) -> torch.Tensor:
     return oh
 
 
-def readout_adduct_dense(net, hp, valid, adj, frag, ctx, logx, known):
-    """As readout_curve_comb_dense with ``ctx`` = context + adduct one-hot -> (log strength
-    (M, R), comb logits (M, R, 7), carrier logit (M, R))."""
+def cut_attention(net, q, hp, mask, prefix: str = "comb") -> torch.Tensor:
+    """Attention pooling of atom states ``hp`` (M, n, d) over the atoms in ``mask`` (M, R, n),
+    queried per fragment by ``q`` (M, R, d) with ``net.<prefix>_q/_k/_v``; fragments without
+    such atoms get zeros."""
+    k, v = getattr(net, f"{prefix}_k")(hp), getattr(net, f"{prefix}_v")(hp)
+    sc = torch.einsum("mrd,mnd->mrn", getattr(net, f"{prefix}_q")(q), k) / k.shape[-1] ** 0.5
+    sc = sc.masked_fill(mask <= 0, -1e4)
+    att = torch.softmax(sc, -1) * (mask > 0)
+    att = att / att.sum(-1, keepdim=True).clamp(min=1e-9)
+    return torch.einsum("mrn,mnd->mrd", att, v)
+
+
+def allowed_shifts(frag, cut, across, out, adj, hcnt) -> torch.Tensor:
+    """(M, R, 7) bool: H shift k = -3..3 possible for the fragment. -1..+1 always; beyond that
+    it can lose at most the H within 2 bonds of the cut on its own side and gain at most those
+    on the other side (capped at 3). Checked on 3,000 clean pieces (2026-11-22): blocks +-2/+-3
+    for 29-58 % of pieces and 6.3 % of the observed comb intensity (H on the cut atoms alone
+    would block 50 %: H also comes from further away)."""
+    near_in = ((cut + torch.bmm(cut, adj) * frag) > 0).float()  # cut atoms + their fragment nbrs
+    near_out = ((across + torch.bmm(across, adj) * out) > 0).float()
+    h_out = torch.einsum("mrn,mn->mr", near_in, hcnt).clamp(max=3)  # H the fragment can give
+    h_in = torch.einsum("mrn,mn->mr", near_out, hcnt).clamp(max=3)  # H it can take
+    ks = torch.arange(-3, 4, device=cut.device)
+    ok = (ks >= -h_out[..., None]) & (ks <= h_in[..., None])
+    return ok | (ks.abs() <= 1)
+
+
+def readout_adduct_dense(net, hp, valid, adj, frag, ctx, logx, known, afeat=None):
+    """As readout_curve_comb_dense with ``ctx`` = context + adduct one-hot (+ instrument
+    one-hot) -> (log strength (M, R), comb logits (M, R, 7), carrier logit (M, R)). Comb head v2
+    and carrier head v2 also need ``afeat`` (M, n, 6): the atom features of mol_graph (element,
+    aromatic, H count, ...); impossible H shifts get logit -1e4."""
     f, cut, across, out = dense_masks(frag, valid, adj)
     pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
     cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
@@ -407,7 +474,22 @@ def readout_adduct_dense(net, hp, valid, adj, frag, ctx, logx, known):
     ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
     ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
     full = torch.cat([base, ctx], 2)
-    return ls, net.comb(full), net.carrier(full)[..., 0]
+    if getattr(net, "comb_v2", False):
+        a_cut = cut_attention(net, mean_f, hp, cut)
+        a_across = cut_attention(net, mean_f, hp, across)
+        cl = net.comb(torch.cat([full, a_cut, a_across], 2))
+        if afeat is not None:
+            hcnt = afeat[..., 2].float()
+            cl = cl.masked_fill(~allowed_shifts(f, cut, across, out, adj, hcnt), -1e4)
+    else:
+        cl = net.comb(full)
+    if getattr(net, "carrier_v2", False):
+        het = torch.isin(afeat[..., 0], torch.tensor(HETERO, device=afeat.device)).float()
+        a_het = cut_attention(net, mean_f, hp, f * het[:, None, :], prefix="car")
+        car = net.carrier(torch.cat([full, a_het], 2))
+    else:
+        car = net.carrier(full)
+    return ls, cl, car[..., 0]
 
 
 def load_curve_net(path, map_location="cpu") -> CurveCombAppearance:

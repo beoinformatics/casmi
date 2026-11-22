@@ -39,9 +39,10 @@ from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
 from casmi.similarity import aligned, entropy_similarity, log_likelihood  # noqa: E402
 
 _SC = _Q = _NET = _TRUTH = None
+_INST: dict = {}  # qid -> instrument family per query spectrum (build_query_instruments.py)
 
 
-def init(phys, queries, model, truths, comb_prior=""):
+def init(phys, queries, model, truths, comb_prior="", instruments=""):
     global _SC, _Q, _NET, _TRUTH
     torch.set_num_threads(1)
     _SC = PhysicsScorer(
@@ -53,6 +54,8 @@ def init(phys, queries, model, truths, comb_prior=""):
     with open(queries, "rb") as f:
         _Q = pickle.load(f)
     _NET = load_curve_net(model)
+    global _INST
+    _INST = pickle.load(open(instruments, "rb")) if instruments else {}
     if comb_prior:  # ablation: one fixed H-shift pattern instead of the comb head
         import json
 
@@ -78,7 +81,9 @@ def syn_cos(a: dict, b: dict) -> float:
 def one_query(job):
     qid, max_heavy = job
     spectra, cands = _Q[qid]
-    spectra = [s for s in spectra if len(s[0]) and not low_precision(s[0])]
+    insts = _INST.get(qid) or [None] * len(spectra)  # aligned with the cache's spectrum order
+    keep_ = [i for i, s in enumerate(spectra) if len(s[0]) and not low_precision(s[0])]
+    spectra, insts = [spectra[i] for i in keep_], [insts[i] for i in keep_]
     if not spectra or any(
         (m := Chem.MolFromSmiles(s)) is not None and m.GetNumAtoms() > max_heavy for _, s in cands
     ):
@@ -99,7 +104,12 @@ def one_query(job):
             w = _SC.weights(t, smi, x, sign, ce)
             for kind, (z, v) in (
                 ("base", _SC.variants.sticks(t, sign, w, prec)),
-                ("curve", curve_spectrum(_NET, smi, t, sign, prec, x, adduct_from_mass(prec, mw))),
+                (
+                    "curve",
+                    curve_spectrum(
+                        _NET, smi, t, sign, prec, x, adduct_from_mass(prec, mw), insts[si]
+                    ),
+                ),
             ):
                 acc.setdefault(kind, []).append(cosine(mz, it, z, v, prec))
                 acc.setdefault(f"{kind}_rho", []).append(rankcorr(mz, it, z, v, prec))
@@ -126,6 +136,7 @@ def main():
     ap.add_argument("--max-heavy", type=int, default=60)
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--instruments", default="artifacts/cmp/count_query_instruments.pkl")
     ap.add_argument(
         "--comb-prior",
         default="",
@@ -143,7 +154,9 @@ def main():
     todo = [q for q in todo if q not in done][: a.limit or None]
     t0 = time.time()
     with Pool(
-        a.workers, initializer=init, initargs=(a.phys, a.queries, a.model, truths, a.comb_prior)
+        a.workers,
+        initializer=init,
+        initargs=(a.phys, a.queries, a.model, truths, a.comb_prior, a.instruments),
     ) as p:
         for n, res in enumerate(p.imap_unordered(one_query, [(q, a.max_heavy) for q in todo]), 1):
             rows += res
