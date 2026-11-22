@@ -34,6 +34,7 @@ from casmi.bondtable import energy_per_dof  # noqa: E402
 from casmi.io import low_precision  # noqa: E402
 from casmi.models.fragapp import CurveCombAppearance  # noqa: E402
 from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
+from casmi.similarity import aligned, entropy_similarity, log_likelihood  # noqa: E402
 
 _SC = _Q = _NET = _TRUTH = None
 
@@ -95,6 +96,9 @@ def one_query(job):
             ):
                 acc.setdefault(kind, []).append(cosine(mz, it, z, v, prec))
                 acc.setdefault(f"{kind}_rho", []).append(rankcorr(mz, it, z, v, prec))
+                ob, pr = aligned(mz, it, z, v, prec)
+                acc.setdefault(f"{kind}_ent", []).append(entropy_similarity(ob, pr))
+                acc.setdefault(f"{kind}_ll", []).append(log_likelihood(ob, pr))
                 if si == 0:
                     synth[(ik, kind)] = binned(z, v, prec)
         rows.append(row | {k: float(np.nanmean(v)) for k, v in acc.items()})
@@ -137,7 +141,18 @@ def main():
     print(f"done: {len(d)} candidates, {time.time() - t0:.0f} s")
     s = d[~d.skipped.astype(bool)].merge(w, on=["qid", "ik14"])
     print("\nper candidate, median over queries (truth vs other candidates):")
-    for col in ("base", "curve", "base_rho", "curve_rho", "base_sim_truth", "curve_sim_truth"):
+    for col in (
+        "base",
+        "curve",
+        "base_ent",
+        "curve_ent",
+        "base_ll",
+        "curve_ll",
+        "base_rho",
+        "curve_rho",
+        "base_sim_truth",
+        "curve_sim_truth",
+    ):
         tr = s[s.is_answer][col].median()
         de = s[~s.is_answer][col].median()
         print(f"  {col:16s} truth {tr:.3f}   decoys {de:.3f}")
