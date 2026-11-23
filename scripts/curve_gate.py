@@ -65,6 +65,43 @@ def init(phys, queries, model, truths, comb_prior="", instruments=""):
     _TRUTH = truths
 
 
+# quick kernel test (user, 2026-11-23): fixed alternatives to the likelihood, on the same
+# aligned peak pairs (ob = observed, pr = predicted; zeros where only one side has a peak)
+K4_M = np.array(  # rows: observed level, cols: predicted level (absent, <1 %, 1-10 %, >10 %)
+    [[0.0, 0.0, -0.5, -1.0], [0.0, 0.1, 0.1, 0.0], [-0.5, 0.2, 0.5, 0.5], [-1.0, 0.2, 0.7, 1.0]]
+)
+
+
+def _shares(x):
+    return x / x.sum() if x.sum() > 0 else np.zeros_like(x)
+
+
+def _qrank(x):
+    """within-spectrum quantile rank of each peak: 0 absent, 1 the base peak"""
+    r = np.zeros(len(x))
+    k = x > 0
+    if k.any():
+        o = np.argsort(np.argsort(x[k]))
+        r[k] = (o + 1) / k.sum()
+    return r
+
+
+def _level(x):
+    return np.digitize(x, [1e-12, 0.01, 0.10])
+
+
+def kernels(ob, pr) -> dict:
+    if ob.sum() <= 0:
+        return {f"k{i}": np.nan for i in range(1, 5)}
+    q, p = _shares(ob), _shares(pr)
+    q1 = np.where(q >= 0.01, q, 0.0)
+    k1 = float((_shares(q1) * np.log(np.maximum(p, 1e-3))).sum())
+    k2 = float((q * np.log(np.maximum(p, 1e-3))).sum() + (p * np.log(np.maximum(q, 1e-3))).sum())
+    k3 = float((_qrank(q) * _qrank(p)).sum() / max(len(q), 1))
+    k4 = float(K4_M[_level(q), _level(p)].sum())
+    return {"k1": k1, "k2": k2, "k3": k3, "k4": k4}
+
+
 def binned(z, v, prec):
     k = (z >= LOW) & (z < prec - 0.5)
     u, inv = np.unique(np.round(z[k], 2), return_inverse=True)
@@ -116,6 +153,9 @@ def one_query(job):
                 ob, pr = aligned(mz, it, z, v, prec)
                 acc.setdefault(f"{kind}_ent", []).append(entropy_similarity(ob, pr))
                 acc.setdefault(f"{kind}_ll", []).append(log_likelihood(ob, pr))
+                if kind == "curve":
+                    for kk, vv in kernels(ob, pr).items():
+                        acc.setdefault(kk, []).append(vv)
                 if si == 0:
                     synth[(ik, kind)] = binned(z, v, prec)
         row |= {k: float(np.nanmean(v)) for k, v in acc.items()}
