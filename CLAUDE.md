@@ -92,7 +92,7 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
   `NNN-name.md` before submitting, fill in the LB score and rank afterwards, and update the
   index table in `meta/submissions/README.md`.
 - Ask the user before uploading datasets or submitting. Each submission uses 1 of 5 per day.
-- Kaggle team name: **mzpeak** (solo).
+- Kaggle team name: **emsy** (solo; user bindewald).
 
 ## Facts established in Phase 0 (details in EXPERIMENTS.md)
 
