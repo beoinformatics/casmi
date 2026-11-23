@@ -39,11 +39,13 @@ from casmi.physics import LOW, PhysicsScorer, cosine  # noqa: E402
 from casmi.similarity import aligned, entropy_similarity, log_likelihood  # noqa: E402
 
 _SC = _Q = _NET = _TRUTH = None
+_KEEP_PAIRS = ""  # --keep-pairs DIR: each candidate's aligned peak pairs, one file per query
 _INST: dict = {}  # qid -> instrument family per query spectrum (build_query_instruments.py)
 
 
-def init(phys, queries, model, truths, comb_prior="", instruments=""):
-    global _SC, _Q, _NET, _TRUTH
+def init(phys, queries, model, truths, comb_prior="", instruments="", keep_pairs=""):
+    global _SC, _Q, _NET, _TRUTH, _KEEP_PAIRS
+    _KEEP_PAIRS = keep_pairs
     torch.set_num_threads(1)
     _SC = PhysicsScorer(
         f"{phys}/bond_barriers",
@@ -128,6 +130,7 @@ def one_query(job):
     synth = {}  # (candidate, kind) -> binned synthetic spectrum of the first spectrum
     mw = Descriptors.ExactMolWt(Chem.MolFromSmiles(cands[0][1]))  # same formula for all
     rows = []
+    all_pairs: dict = {}  # ik14 -> list over spectra of (2, n) arrays (obs, pred)
     for ik, smi in cands:
         row = {"qid": qid, "ik14": ik, "skipped": False}
         t = _SC.table(smi)
@@ -135,6 +138,7 @@ def one_query(job):
             rows.append(row)
             continue
         acc: dict[str, list] = {}
+        pairs: list = []
         for si, (mz, it, prec, sign, ce) in enumerate(spectra):
             mz, it = np.asarray(mz, float), np.asarray(it, float)
             x = energy_per_dof(ce, prec, t.n_all)
@@ -156,14 +160,33 @@ def one_query(job):
                 if kind == "curve":
                     for kk, vv in kernels(ob, pr).items():
                         acc.setdefault(kk, []).append(vv)
+                    if _KEEP_PAIRS:  # aligned peak pairs, for offline kernel tests
+                        # every observed peak; predicted-only peaks from share 1e-4 up, the
+                        # rest merged into one entry (keeps the files ~20x smaller)
+                        ps = pr / pr.sum() if pr.sum() > 0 else pr
+                        k = (ob > 0) | (ps >= 1e-4)
+                        o_, p_ = np.append(ob[k], 0.0), np.append(pr[k], pr[~k].sum())
+                        pairs.append(np.stack([o_, p_]).astype(np.float32))
                 if si == 0:
                     synth[(ik, kind)] = binned(z, v, prec)
         row |= {k: float(np.nanmean(v)) for k, v in acc.items()}
         # per spectrum, for hybrid scoring (a different model per adduct class)
+        if _KEEP_PAIRS:
+            all_pairs[ik] = pairs
         row["curve_ll_s"] = [float(v) for v in acc.get("curve_ll", [])]
         row["base_ll_s"] = [float(v) for v in acc.get("base_ll", [])]
         row["adduct_s"] = [adduct_from_mass(s[2], mw) or "" for s in spectra]
         rows.append(row)
+    if _KEEP_PAIRS:
+        with open(Path(_KEEP_PAIRS) / f"{qid}.pkl", "wb") as f:
+            pickle.dump(
+                {
+                    "spectra_ce": [s[4] for s in spectra],
+                    "adducts": [adduct_from_mass(s[2], mw) for s in spectra],
+                    "pairs": all_pairs,
+                },
+                f,
+            )
     truth = _TRUTH.get(qid)
     for row in rows:
         for kind in ("base", "curve"):
@@ -187,8 +210,15 @@ def main():
         default="",
         help="ablation: json with the constant H-shift pattern used instead of the comb head",
     )
+    ap.add_argument(
+        "--keep-pairs",
+        default="",
+        help="directory: store each candidate's aligned peak pairs (obs, pred) per spectrum",
+    )
     ap.add_argument("--out", default="artifacts/cmp/curve_gate.parquet")
     a = ap.parse_args()
+    if a.keep_pairs:
+        Path(a.keep_pairs).mkdir(parents=True, exist_ok=True)
     w = pd.read_parquet(a.scores, columns=["qid", "ik14", "is_answer"])
     truths = w[w.is_answer].groupby("qid").ik14.first().to_dict()
     with open(a.queries, "rb") as f:
@@ -201,7 +231,7 @@ def main():
     with Pool(
         a.workers,
         initializer=init,
-        initargs=(a.phys, a.queries, a.model, truths, a.comb_prior, a.instruments),
+        initargs=(a.phys, a.queries, a.model, truths, a.comb_prior, a.instruments, a.keep_pairs),
     ) as p:
         for n, res in enumerate(p.imap_unordered(one_query, [(q, a.max_heavy) for q in todo]), 1):
             rows += res
