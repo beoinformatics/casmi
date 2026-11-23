@@ -194,6 +194,11 @@ def main() -> None:
         action="store_true",
         help="feed each kept fragment's physics log-weight to the model (needs --frag-select)",
     )
+    ap.add_argument(
+        "--cut-pools",
+        action="store_true",
+        help="Dcut: also pool cut-site, across-cut and rest-of-molecule atoms per fragment",
+    )
     args = ap.parse_args()
     if args.frag_logw and not args.frag_select:
         ap.error("--frag-logw needs --frag-select")
@@ -219,6 +224,7 @@ def main() -> None:
         d2=args.d2,
         frag_select=args.frag_select,
         frag_logw=args.frag_logw,
+        cut_pools=args.cut_pools,
         d2_scale_init=args.d2_scale_init,
         d2_log_a=tuple(
             json.loads(Path(args.barriers + ".json").read_text())[k]["log_a"]

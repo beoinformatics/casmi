@@ -80,6 +80,11 @@ class PeakAtomConfig:
     # the kept fragments' physics log-weight (select_fragments) as a fragment input, so the model
     # sees which fragments are likely, not only which survive the cap (needs frag_select)
     frag_logw: bool = False
+    # Dcut (user, 2026-11-23): a fragment is a cleavage event, not only a piece. Besides the mean
+    # over its atoms, pool the atoms at the cut (inside, on a broken bond), the atoms just across
+    # the cut (outside, bonded to the fragment) and the rest of the molecule (the neutral loss);
+    # zero-initialised projection, so step 0 equals the model without it
+    cut_pools: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -437,6 +442,10 @@ class PeakAtomModel(nn.Module):
             self.flogw = nn.Linear(2, d)
             nn.init.zeros_(self.flogw.weight)
             nn.init.zeros_(self.flogw.bias)
+        if cfg.cut_pools:
+            self.fcut = nn.Linear(3 * d, d)
+            nn.init.zeros_(self.fcut.weight)
+            nn.init.zeros_(self.fcut.bias)
         self.cross = nn.ModuleList(
             CrossLayer(
                 d,
@@ -500,12 +509,31 @@ class PeakAtomModel(nn.Module):
             h = layer(h, adj) * amask.unsqueeze(-1)
         mem = mb["mem"].float()
         fs = (mem @ h.float()) / mem.sum(-1, keepdim=True).clamp(min=1)
+        if self.cfg.cut_pools:
+            fs = fs + self.fcut(self.cut_pools(mem, adj, amask, h.float()))
         fs = fs.to(h.dtype) + self.depth(mb["depth"].long().clamp(0, 2))
         fs = fs + self.fmass_in(self.fmass(mb["mass"].float()))
         if self.cfg.frag_logw:
             lw = mb["logw"].float().clamp(-30.0, 0.0)[..., None]
             fs = fs + self.flogw(torch.cat([lw / 10.0, torch.exp(lw)], -1)).to(fs.dtype)
         return fs
+
+    @staticmethod
+    def cut_masks(mem, adj, amask):
+        """Role masks per fragment, each (M, F, N) float: cut_in = fragment atoms with a bond to
+        an outside atom, cut_out = outside atoms bonded to the fragment, rest = all outside atoms.
+        Empty for the intact molecule. ``adj`` (M, T, N, N) from dense_adj."""
+        a = adj.sum(1).clamp(max=1.0)  # any bond type, (M, N, N), symmetric
+        out = (1.0 - mem) * amask[:, None, :].float()
+        cut_in = mem * ((out @ a) > 0).float()
+        cut_out = out * ((mem @ a) > 0).float()
+        return cut_in, cut_out, out
+
+    def cut_pools(self, mem, adj, amask, h):
+        """Mean atom state over each role mask, concatenated: (M, F, 3 d)."""
+        roles = self.cut_masks(mem, adj, amask)
+        pools = [(r @ h) / r.sum(-1, keepdim=True).clamp(min=1) for r in roles]
+        return torch.cat(pools, -1)
 
     def phi(self, mz, pol, mass, pmask, fmask):
         """Mass-match channels (M, P, F, N_PHI): peak m/z vs fragment ion m/z + k H."""

@@ -286,3 +286,25 @@ def test_frag_logw_feature_sorted_and_used(tmp_path):
     model.cfg = cfg
     model.fragments(tb).sum().backward()
     assert model.flogw.weight.grad.abs().sum() > 0
+
+
+def test_cut_pools_masks_zero_init_and_gradients():
+    smi = "CCOC(=O)c1ccccc1"  # ethyl benzoate; atoms 0 C, 1 C, 2 O, 3 C(=O), 4 O, 5-10 ring
+    t = mol_tensors(smi)
+    mb = _torch(collate_mols([t, None]))
+    adj = dense_adj(mb["edges"], mb["x"].shape[1])
+    cut_in, cut_out, rest = PeakAtomModel.cut_masks(mb["mem"].float(), adj, mb["amask"])
+    assert cut_in[0, 0].sum() == 0 and cut_out[0, 0].sum() == 0 and rest[0, 0].sum() == 0  # intact
+    benzoyl = [i for i in range(len(t["mass"])) if abs(t["mass"][i] - 105.034) < 1e-3][0]
+    assert cut_in[0, benzoyl].nonzero().ravel().tolist() == [3]  # carbonyl C at the cut
+    assert cut_out[0, benzoyl].nonzero().ravel().tolist() == [2]  # ester O across the cut
+    assert rest[0, benzoyl].nonzero().ravel().tolist() == [0, 1, 2]  # ethoxy = neutral loss
+    assert (cut_in[1] == 0).all() and (rest[1] == 0).all()  # padded molecule
+    cfg = PeakAtomConfig(gnn_layers=1, cross_layers=1, n_heads=4, cut_pools=True)
+    model = PeakAtomModel(MCFG, cfg).eval()
+    f = model.fragments(mb)
+    model.cfg = PCFG
+    torch.testing.assert_close(f, model.fragments(mb))  # zero init: no-op at start
+    model.cfg = cfg
+    model.fragments(mb).sum().backward()
+    assert model.fcut.weight.grad.abs().sum() > 0

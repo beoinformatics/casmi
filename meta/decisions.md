@@ -3,6 +3,34 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-23 — Dcut: fragments as cleavage events (cut-site pools in the peak-fragment model)
+
+**Evidence:** D represents each fragment as the mean GNN state of its atoms, so the model sees
+which piece survived but not where it broke. Isomers with shared fragment masses can then differ
+only through those averages. The fragment appearance model (`casmi/models/fragapp.py`), which
+pools the cut atoms, the atoms across the cut and the outside separately, gave a strong signal
+for which fragments appear (21 Nov). Same within-formula gate (364 queries), MRR, higher is
+better: D combined np 0.561 / nplib 0.643, Learned Physics 0.554 / 0.675, DreaMS adapter
+0.361 / 0.541. D and Learned Physics beat DreaMS in every polarity group with enough queries.
+
+**Decision (user, "a real conceptual enhancement"):** add `PeakAtomConfig.cut_pools`
+(`--cut-pools`). Per fragment, three more mean pools over the GNN atom states are concatenated
+and projected (zero-initialised) into the fragment state:
+- `cut_in`: fragment atoms on a broken bond;
+- `cut_out`: outside atoms bonded to the fragment (what kind of bond broke);
+- `rest`: the outside atoms (the neutral loss).
+
+The masks are derived in the model from the existing membership matrix and bonds, so the
+molstore and data pipeline are unchanged. Run `build/run_peakatom_Dcut.sh`: D's exact recipe
+(init mergedz_judge, 20k steps, `--reverse`) plus `--cut-pools`, so the original D run is the
+control. This replaces the first idea of warm-starting from D plus a continued-D control: one
+run instead of two, and no continued-training confound. About 2 h and $1.50 on an RTX PRO 4500.
+Judge alone, combined and in the shipped form with Learned Physics at W 1, on np and nplib.
+
+**What would change it:** Dcut flat or worse on np_holdout (the D vs v2 differences were about
++0.02, within one seed's noise, so a gain must hold on both splits). If it is flat, try pooling
+the cut bonds' features too before dropping the idea.
+
 ## 2026-11-22 — Raw PubChem downloads and old event sets deleted (Mac disk full)
 
 **Evidence:** the host Mac's disk (the project is a virtiofs mount of it; check with
