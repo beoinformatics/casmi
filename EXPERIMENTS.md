@@ -2029,3 +2029,51 @@ Same spectra, local sample, curve CE (lower is better):
 | adduct model, epoch 1 | 3.27 | 2.31 | 2.77 |
 
 Per-adduct CE is now logged every epoch.
+
+## 2026-11-23 — Dcut: cut-site pools per fragment (alone: gain on both splits; shipped with Learned Physics: flat)
+
+**Change:** `--cut-pools` (decision 2026-11-23). Each fragment state also gets the mean GNN state
+of three role masks: `cut_in` (fragment atoms on a broken bond), `cut_out` (outside atoms bonded
+to the fragment), `rest` (the neutral loss), projected through a zero-initialised Linear(3d → d).
+Otherwise D's recipe exactly (init mergedz_judge, 20k steps, batch 64, `--reverse`, seed 0), so
+the original D run is the control. Checkpoint `artifacts/models/peakatom_Dcut`, commit 5b387d5.
+RunPod RTX 4090, 0.25 s/step, 94 min in total, ~$1.40.
+
+**Training holdout** (same fixed batches as D; true structure vs its 15 hardest window decoys):
+Dcut led at every check. Cross-entropy (lower is better), D / Dcut: step 4k 0.298 / 0.266,
+10k 0.243 / 0.211, final 0.212 / **0.197**.
+
+**Within-formula gate** (`build/gate_Dcut.sh`, 424 queries; MRR 0–1, higher is better; brackets
+give the paired change vs D with a 95 % bootstrap interval):
+
+| | np | nplib | np CHO | nplib CHO |
+|---|---|---|---|---|
+| D alone | 0.565 | 0.620 | 0.339 | 0.503 |
+| D combined | 0.565 | 0.650 | 0.354 | 0.543 |
+| Dcut alone | 0.566 (+0.001; −0.048..+0.049) | **0.663** (+0.042; +0.012..+0.074) | 0.356 | 0.566 |
+| Dcut combined | **0.587** (+0.022; −0.002..+0.048) | **0.673** (+0.023; +0.002..+0.045) | 0.388 | 0.568 |
+
+Pipeline c2 (prior 0.1): np 0.691 / nplib 0.508 (D 0.687 / 0.481, Dphys 0.679 / 0.496).
+
+**Shipped form with Learned Physics** (width 256 epoch 9, likelihood, W 1; the 364 curve-gate
+queries; brackets give the change vs z(D) + z(Dphys) + 1 · z(LP), 95 % paired bootstrap):
+
+| ensemble | np | nplib |
+|---|---|---|
+| 024: D + Dphys + 0.5 Simple Physics | 0.607 (−0.039) | 0.677 (−0.048) |
+| D + Dphys + 1 LP (reference) | 0.646 | 0.725 |
+| Dcut + Dphys + 1 LP | 0.637 (−0.009; −0.026..+0.004) | 0.722 (−0.003) |
+| Dcut + 1 LP | **0.656** (+0.009; −0.016..+0.034) | 0.723 (−0.002) |
+| D + Dphys + Dcut + 1 LP | 0.638 (−0.008) | **0.727** (+0.002) |
+| Dcut + Dphys + 0.5 LP | 0.626 (−0.020; −0.041..−0.002) | 0.730 (+0.005) |
+
+**Reading:**
+- Dcut is the best peak-fragment model so far and the first since D to improve nplib alone
+  significantly (+0.042). Combined it gains on both splits (+0.022 np, +0.023 nplib), and the
+  CHO-only queries gain most (np combined 0.354 → 0.388).
+- Next to Learned Physics the gain disappears: every ensemble with Dcut is within ±0.01 of
+  D + Dphys + LP. Learned Physics already carries what the cut sites add; both describe which
+  bonds break.
+- Dcut + LP alone (no Dphys) equals the three-model ensemble with one model fewer: a simpler
+  shipped form, not a better one.
+- Kept as the peak-fragment model of record. No submission on these numbers alone.
