@@ -492,12 +492,81 @@ def readout_adduct_dense(net, hp, valid, adj, frag, ctx, logx, known, afeat=None
     return ls, cl, car[..., 0]
 
 
+class CurveCombV2Appearance(CurveCombAppearance):
+    """v6 (user, 2026-11-23): CurveCombAppearance (no adduct input, no carrier) with the comb
+    head v2 of the adduct models (cut-atom attention, allowed H shifts, small dropout MLP) and,
+    for the comb only, the instrument one-hot. Trunk and curve head are those of the plain model
+    (same shapes), so a plain checkpoint warm-starts them and they can stay frozen."""
+
+    def __init__(
+        self,
+        d: int = 128,
+        layers: int = 4,
+        dropout: float = 0.1,
+        comb_hidden: int = 0,
+        comb_dropout: float = 0.3,
+        instruments: bool = False,
+    ):
+        super().__init__(d, layers, dropout)
+        self.instruments = instruments
+        self.comb_v2 = True
+        n_in = 7 * d + N_CTX + (N_INST if instruments else 0)
+        ch = comb_hidden or d
+        self.comb_q = nn.Linear(d, d)
+        self.comb_k = nn.Linear(d, d)
+        self.comb_v = nn.Linear(d, d)
+        self.comb = nn.Sequential(
+            nn.Dropout(comb_dropout),
+            nn.Linear(n_in + 2 * d, ch),
+            nn.GELU(),
+            nn.Dropout(comb_dropout),
+            nn.Linear(ch, 7),
+        )
+
+
+def readout_comb_v2_dense(net, hp, valid, adj, frag, ctx, logx, known, afeat=None):
+    """CurveCombV2Appearance: ``ctx`` = context (+ instrument one-hot, comb only) ->
+    (log strength (M, R), comb logits (M, R, 7)); impossible H shifts get logit -1e4 when the
+    atom features ``afeat`` (M, n, 6) are given. The curve is computed exactly as in
+    readout_curve_comb_dense (same features, context without the instrument)."""
+    f, cut, across, out = dense_masks(frag, valid, adj)
+    pooled = [torch.einsum("mrn,mnd->mrd", m, hp) for m in (f, cut, across, out)]
+    cnt = [m.sum(2, keepdim=True).clamp(min=1) for m in (f, cut, across, out)]
+    mol = ((hp * valid[..., None]).sum(1) / valid.sum(1, keepdim=True))[:, None]
+    mol = mol.expand(-1, frag.shape[1], -1)
+    mean_f = pooled[0] / cnt[0]
+    base = torch.cat(
+        [
+            mean_f,
+            pooled[0] / 10.0,
+            pooled[1] / cnt[1],
+            pooled[2] / cnt[2],
+            pooled[3] / cnt[3],
+            mol,
+            mean_f - mol,
+        ],
+        2,
+    )
+    ctx_curve = ctx[..., :N_CTX].clone()
+    ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
+    ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
+    a_cut = cut_attention(net, mean_f, hp, cut)
+    a_across = cut_attention(net, mean_f, hp, across)
+    cl = net.comb(torch.cat([base, ctx, a_cut, a_across], 2))
+    if afeat is not None:
+        cl = cl.masked_fill(~allowed_shifts(f, cut, across, out, adj, afeat[..., 2].float()), -1e4)
+    return ls, cl
+
+
 def load_curve_net(path, map_location="cpu") -> CurveCombAppearance:
-    """CurveCombAppearance (or the adduct variant) from a trainer checkpoint, in eval mode;
-    width/depth from the checkpoint's ``arch`` (older checkpoints: d 128, 4 layers)."""
+    """CurveCombAppearance (or the adduct / comb-v2 variant) from a trainer checkpoint, in eval
+    mode; width/depth from the checkpoint's ``arch`` (older checkpoints: d 128, 4 layers)."""
     ck = torch.load(path, map_location=map_location, weights_only=False)
     arch = dict(ck.get("arch", {}))
-    cls = CurveCombAdductAppearance if arch.pop("adducts", False) else CurveCombAppearance
+    if arch.pop("comb2", False):
+        cls = CurveCombV2Appearance
+    else:
+        cls = CurveCombAdductAppearance if arch.pop("adducts", False) else CurveCombAppearance
     net = cls(**arch)
     net.load_state_dict(remap_carrier_keys(ck["state"]))
     return net.eval()

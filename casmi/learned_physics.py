@@ -43,6 +43,7 @@ def curve_spectrum(
         context,
         mol_graph,
         readout_adduct_dense,
+        readout_comb_v2_dense,
         readout_curve_comb_dense,
     )
     from casmi.physics import D13C, KS
@@ -83,6 +84,12 @@ def curve_spectrum(
             args[5] = torch.cat(parts, 1)[None]
             ls, cl, car = readout_adduct_dense(*args, afeat=torch.from_numpy(atoms)[None])
             p_keep = torch.sigmoid(car[0]).numpy()
+        elif getattr(net, "comb_v2", False):  # v6: plain curve, comb v2 (+ instrument)
+            if getattr(net, "instruments", False):
+                ic = INST_CODE.get(instrument, INST_CODE["other"])
+                oh = torch.nn.functional.one_hot(torch.full((k,), ic), N_INST).float()
+                args[5] = torch.cat([ctx, oh], 1)[None]
+            ls, cl = readout_comb_v2_dense(*args, afeat=torch.from_numpy(atoms)[None])
         else:
             ls, cl = readout_curve_comb_dense(*args)
         logits = torch.cat([ls[0], net.other.reshape(1)])

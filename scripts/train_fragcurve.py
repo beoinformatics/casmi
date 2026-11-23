@@ -33,9 +33,11 @@ from casmi.models.fragapp import (  # noqa: E402
     CurveAppearance,
     CurveCombAdductAppearance,
     CurveCombAppearance,
+    CurveCombV2Appearance,
     adduct_onehot,
     pad_states,
     readout_adduct_dense,
+    readout_comb_v2_dense,
     readout_curve_comb_dense,
     readout_curve_dense,
     remap_carrier_keys,
@@ -124,6 +126,16 @@ def main() -> None:
     ap.add_argument("--wd", type=float, default=1e-4, help="AdamW weight decay")
     ap.add_argument("--comb-dropout", type=float, default=0.3)
     ap.add_argument(
+        "--comb2",
+        action="store_true",
+        help="v6: the plain model (no adducts) with comb head v2 (and --instruments for the comb)",
+    )
+    ap.add_argument(
+        "--freeze-curve",
+        action="store_true",
+        help="train only the comb head: trunk, curve head and 'other' slot frozen (from --init)",
+    )
+    ap.add_argument(
         "--cat-weight",
         type=float,
         default=1.0,
@@ -205,6 +217,12 @@ def main() -> None:
             arch["carrier_v2"] = True
         net = CurveCombAdductAppearance(**arch).to(dev)
         arch = {**arch, "adducts": True}  # load_curve_net picks the class from this
+    elif a.comb2:
+        arch.update(comb_hidden=a.comb_hidden, comb_dropout=a.comb_dropout)
+        if a.instruments:
+            arch["instruments"] = True
+        net = CurveCombV2Appearance(**arch).to(dev)
+        arch = {**arch, "comb2": True}  # load_curve_net picks the class from this
     else:
         net = (CurveCombAppearance(**arch) if use_comb else CurveAppearance(**arch)).to(dev)
     print(
@@ -214,9 +232,9 @@ def main() -> None:
     )
     if a.init:
         st = remap_carrier_keys(torch.load(a.init, map_location=dev, weights_only=False)["state"])
-        if a.adducts:  # a carrier head of another shape starts fresh
-            own = net.state_dict()
-            st = {k: v for k, v in st.items() if k not in own or own[k].shape == v.shape}
+        # heads of another shape (carrier, comb v2) start fresh
+        own = net.state_dict()
+        st = {k: v for k, v in st.items() if k not in own or own[k].shape == v.shape}
         missing, _ = net.load_state_dict(st, strict=False)  # loads onto net's device
         print(f"warm start from {a.init} (new: {sorted({k.split('.')[0] for k in missing})})")
     COMB = rz.get("comb")
@@ -231,7 +249,18 @@ def main() -> None:
         tr_rows = np.concatenate([rows_of[m] for m in tr_m])
         q_mean = COMB[tr_rows[has[tr_rows]]].mean(0)
         print(f"comb targets on {has.mean():.3f} of rows", flush=True)
-    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.wd)
+    frozen = []
+    if a.freeze_curve:  # only the comb head (comb, comb_q/k/v) learns
+        assert a.init, "--freeze-curve needs --init"
+        for name, p_ in net.named_parameters():
+            if not name.startswith("comb"):
+                p_.requires_grad_(False)
+        frozen = [m for n_, m in net.named_children() if not n_.startswith("comb")]
+        n_tr = sum(p_.numel() for p_ in net.parameters() if p_.requires_grad)
+        print(f"frozen trunk + curve head: {n_tr:,} trainable parameters (comb head)")
+    opt = torch.optim.AdamW(
+        [p_ for p_ in net.parameters() if p_.requires_grad], lr=a.lr, weight_decay=a.wd
+    )
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
 
     hide = {"spec": None}  # bool per spectrum id: energy shown as unknown (dropout, eval)
@@ -273,6 +302,9 @@ def main() -> None:
             if ADDC is not None:
                 ls, cl, car = readout_adduct_dense(*args, afeat=G[m][0][None])
                 out.append((ix, ls[0], cl[0], car[0]))
+            elif a.comb2:
+                ls, cl = readout_comb_v2_dense(*args, afeat=G[m][0][None])
+                out.append((ix, ls[0], cl[0], None))
             elif use_comb:
                 ls, cl = readout_curve_comb_dense(*args)
                 out.append((ix, ls[0], cl[0], None))
@@ -492,6 +524,8 @@ def main() -> None:
     head_stale = {"curve": 0, "comb": 0, "carrier": 0}  # per head: epochs past its best
     for ep in range(a.epochs):
         net.train()
+        for m_ in frozen:  # no dropout noise in the frozen trunk / curve head
+            m_.eval()
         perm = rng.permutation(core_m if ep < a.curriculum else tr_m)
         tot, n, t0 = 0.0, 0, time.time()
         hide["spec"] = rng.random(n_spec) < a.energy_dropout if a.energy_dropout > 0 else None
