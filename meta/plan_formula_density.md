@@ -1,5 +1,36 @@
 # Fragment-formula density model (plan, 2026-11-20)
 
+## Addendum 2026-11-24: the language view (user)
+
+Given the spectrum and precursor, the molecular formula S and the ion formulas F1, F2, F3 of
+the three largest peaks are usually unambiguous, so the task becomes: which molecules are most
+compatible with (S, F1, F2, F3)? The spectrum largely disappears, and it becomes closer to a
+language problem.
+
+**Premise checked** (392 gate queries, 4,536 top-3 peaks, true S; distinct ion compositions
+within 10 ppm, counting [f+H]+ and the isobaric radical (f+H)•+ once):
+
+| peak m/z | 1 composition | 2 | 3 | 4+ |
+|---|---|---|---|---|
+| < 150 | 0.82 | 0.14 | 0.03 | 0.01 |
+| 150–300 | 0.67 | 0.21 | 0.09 | 0.04 |
+| 300–500 | 0.51 | 0.23 | 0.12 | 0.14 |
+| > 500 | 0.17 | 0.29 | 0.26 | 0.28 |
+
+89 % of top-3 peaks have a sub-formula of S. Of those, 63 % (61 % of their intensity) have
+exactly one. Mostly true below 300 Da; above 500 Da several compositions fit.
+
+**Consequence for the model:** the forward direction is a "captioning" model. Molecule (+ energy
+and adduct) → a ranked list of ion formulas, or equivalently neutral losses S − Fi (H2O, CO,
+CO2, hexose …, a chemical vocabulary). Candidates are scored by the likelihood of the observed
+caption, P(F1 > F2 > F3 | molecule), which is a Plackett–Luce likelihood over the lattice
+softmax of the revision below. That replaces the factor-of-3 tolerance with a principled loss
+on the top-3 order. Ambiguous peaks are summed over their 2–4 compositions (marginal
+likelihood). It is trained on truths only, so there are no decoys and no shortcut.
+Ceiling with measured spectra: top-3 positions only 0.793, with sizes 0.927
+(`scripts/topk_ceiling.py`); the ranked caption lies between the two. The inverse direction
+(formulas → molecule, MSNovelist-like generation) belongs to class 3, not to ranking.
+
 ## Revision 2026-11-24: drop the connectivity restriction; formula tokens attend to atoms
 
 **Why (user, 2026-11-24):** fragments are "lego chemistry". Cutting bonds and keeping connected
