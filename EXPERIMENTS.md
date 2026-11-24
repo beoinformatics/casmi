@@ -2225,3 +2225,29 @@ pipeline is older than today's, but the candidate windows are the same.
 Reading: a perfect formula decision is worth at most +0.04 (nothing on np, +0.06 on nplib).
 A formula-level background term would capture only part of that. Isomer ranking is worth +0.29
 and stays the main lever. Formula-level background is closed for now.
+
+## 2026-11-24 — The reduced problem: formula given, top-k peaks only
+
+User framing: with the formula known, find the isomer that reproduces the largest 3 peaks (their
+positions and relative sizes). `scripts/topk_peaks.py`, w256 stored peak pairs, 364 gate
+queries, median 22 isomers; ties are broken at random (expected reciprocal rank).
+Within-formula MRR (0–1, higher is better; random 0.292):
+
+| peaks used | pos: all / np / nplib | rel: all / np / nplib |
+|---|---|---|
+| top 1 | 0.517 / 0.452 / 0.549 | 0.292 (= random, by construction) |
+| top 2 | 0.566 / 0.504 / 0.596 | 0.317 / 0.236 / 0.357 |
+| top 3 | **0.576** / 0.520 / 0.603 | 0.346 / 0.246 / 0.395 |
+| top 5 | 0.593 / 0.524 / 0.626 | 0.403 / 0.335 / 0.436 |
+| top 10 | 0.610 / 0.541 / 0.644 | 0.432 / 0.362 / 0.466 |
+| all (today's score) | 0.619 / 0.551 / 0.653 | 0.500 / 0.456 / 0.522 |
+
+`pos` = measured share × log predicted share of the whole spectrum, over the top k peaks
+(rewards putting intensity at those positions); `rel` = predicted shares renormalised over the
+top k (relative sizes only).
+
+- The top 3 peaks carry 93 % of today's MRR (0.576 of 0.619; np 0.520 of 0.551). The reduction
+  holds.
+- Almost all of it is position: whether and how much the candidate predicts at those m/z. The
+  relative sizes among the top 3, as w256 predicts them, are near random (0.346 vs 0.292). So
+  either the size ratios carry little information or the model predicts them poorly.
