@@ -53,8 +53,8 @@ def load_model(path: str) -> WordModel:
 def score(a) -> None:
     torch.set_num_threads(a.threads)
     model = load_model(a.model)
-    Q = pickle.load(open("artifacts/cmp/count_queries.pkl", "rb"))
-    inst = pickle.load(open("artifacts/cmp/count_query_instruments.pkl", "rb"))
+    Q = pickle.load(open(a.queries, "rb"))
+    inst = pickle.load(open(a.instruments, "rb"))
     rows, t0 = [], time.time()
     items_q = list(Q.items())[: a.limit or None]
     for n, (qid, (spectra, cands)) in enumerate(items_q, 1):
@@ -187,6 +187,10 @@ def main() -> None:
     ap.add_argument("--max-words", type=int, default=1024)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="smoke: first N queries")
+    # the gate by default; the gate-identical dev set: artifacts/cmp/dev_np_tune_{queries.pkl,
+    # instruments.pkl,var.parquet} (scripts/build_dev_set.py)
+    ap.add_argument("--queries", default="artifacts/cmp/count_queries.pkl")
+    ap.add_argument("--instruments", default="artifacts/cmp/count_query_instruments.pkl")
     a = ap.parse_args()
     score(a) if a.cmd == "score" else report(a)
 
