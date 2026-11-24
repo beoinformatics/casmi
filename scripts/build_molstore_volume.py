@@ -47,12 +47,19 @@ def main() -> None:
     t0 = time.time()
     Path(a.out).mkdir(parents=True, exist_ok=True)
     dest = Path(a.dest)
-    have = (
-        sorted(p.name for p in dest.glob("chunk_*") if (p / "done").exists())
-        if dest.exists()
-        else []
-    )
-    print(f"{len(have)} chunks already on the volume", flush=True)
+    # partial copies (a source pod ended mid-transfer, 2026-11-24): a chunk folder may hold the
+    # done marker without all its arrays (rsync copies alphabetically). Remove such folders so
+    # they are rebuilt instead of skipped.
+    import shutil
+
+    need = ARRAYS - {"logw"}
+    removed = 0
+    for c in sorted(dest.glob("chunk_*")) if dest.exists() else []:
+        if not (c / "done").exists() or not need <= {p.stem for p in c.glob("*.npy")}:
+            shutil.rmtree(c)
+            removed += 1
+    have = sorted(p.name for p in dest.glob("chunk_*")) if dest.exists() else []
+    print(f"{len(have)} complete chunks on the volume; removed {removed} incomplete", flush=True)
     build(a.db, str(dest), a.workers, 512, select=a.select, depth=2, heavy_first=True)
 
     def incomplete():
