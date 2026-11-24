@@ -112,13 +112,13 @@ def main() -> None:
 
     # import check first: a missing module shows up in seconds, not after the data module
     run(
-        f"PYTHONPATH={src} {sys.executable} -c 'import src.spec2mol_main, "
+        f"PYTHONPATH={src}:{src}/src {sys.executable} -c 'import src.spec2mol_main, "
         'src.diffusion_model_spec2mol, src.datasets.spec2mol_dataset; print("imports ok")\'',
         cwd=src,
     )
     ckpt = WORK / "checkpoints" / a.ckpt
     run(
-        f"PYTHONPATH={src} {sys.executable} src/spec2mol_main.py dataset=msg "
+        f"PYTHONPATH={src}:{src}/src {sys.executable} src/spec2mol_main.py dataset=msg "
         f"general.test_only={ckpt} "
         f"general.wandb=disabled general.name=casmi_pilot "
         f"general.test_samples_to_generate={a.samples} general.val_samples_to_generate=1",
