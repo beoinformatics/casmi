@@ -3,6 +3,25 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-24 — Development is measured without the documentation prior
+
+**Evidence:** on np_holdout c2 the PMID prior alone scores 0.81 and the model alone 0.30
+(17 Nov diagnostic), while the prior alone is worth about 0.10 on the public LB (001). Our np
+validation compounds are famous (~220 public spectra each), so every pipeline number that
+includes the prior (c1s 0.90, c2 0.71 on np_tune today) is inflated for the LB and hides the
+methodology. The within-formula gate is prior-free and tracks the LB (about 0.95 over 018-025);
+the gate-identical dev set reproduces the gate's np split within 0.02 for D, Dcut, LP and their
+combinations.
+
+**Decision (user):** while we develop methodology, every evaluation runs with
+`prior_weight 0`. Where the prior is needed (a submission decision), validation runs with
+`doc_neutral: true`: a held-out truth's documentation counts (n_pmid, n_sid, n_syn) are set to
+its window's median, so it looks like an average documented candidate, not a famous one.
+Submissions keep `prior_weight 0.1` (LB-validated in 004) until an LB probe says otherwise.
+
+**What would change it:** an LB probe showing that doc-neutral validation mispredicts the LB, or
+that the submission does better with a different prior weight.
+
 ## 2026-11-24 — External model approved: DiffMS (structure generation for class 3)
 
 **Evidence:** class 3 (not in PubChem / COCONUT) is near zero for every approach, and only a

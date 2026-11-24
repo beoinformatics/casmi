@@ -263,6 +263,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "physics_fragcorr_variant",
             "physics_fragcorr_beta",
             "learned_physics",
+            "formula_word",
         )
         if k in cfg
     }
@@ -374,6 +375,17 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             **_profile_kw(art, phys),
         )
         print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
+    if lcfg.physics2_weight > 0 and phys.get("formula_word"):
+        # formula-word model (casmi.formula_word_scorer) as a second rescore term on the same
+        # top candidates; with physics_weight 0 it is the only rescore ("FW alone")
+        from casmi.formula_word_scorer import FormulaWordScorer
+
+        learned.physics2 = FormulaWordScorer(str(art / phys["formula_word"]))
+        print(
+            f"second rescore: formula-word {phys['formula_word']}, weight "
+            f"{lcfg.physics2_weight}, top {lcfg.physics_top}",
+            flush=True,
+        )
     if kind == "learned":
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker

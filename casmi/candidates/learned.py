@@ -61,6 +61,14 @@ class LearnedConfig:
     # over those candidates (= the gated equal-weight z-sum "sim + cos_vAll" within a formula)
     physics_weight: float = 0.0
     physics_top: int = 64
+    # second rescore term (e.g. the formula-word model next to Learned Physics), same top set
+    # (chosen before either rescore), same z-sum rule; attached as LearnedRanker.physics2
+    physics2_weight: float = 0.0
+    # validation only (c2/c3, the held-out truths of mask_spectral_std): the truth's
+    # documentation counts (n_pmid, n_sid, n_syn) are set to its window's median, so a famous
+    # validation compound (np splits: ~220 public spectra each) looks like an average candidate
+    # (user, 2026-11-24: the prior otherwise decides np-split validation, 0.81 vs LB ~0.10)
+    doc_neutral: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -209,6 +217,7 @@ class LearnedRanker:
         self.device = torch.device(device)
         self.fwd, self.frag = fwd, frag
         self.physics = None  # casmi.physics.PhysicsScorer (attach_physics)
+        self.physics2 = None  # second rescore scorer (cfg physics2_weight)
         # second scoring model (pipeline cfg "model2"): its window score is combined with the
         # first's by an equal-weight z-sum, rescaled to the first model's mean / std (so the
         # prior and physics weights keep their units); see combine_scores
@@ -290,24 +299,31 @@ class LearnedRanker:
             sim = model.cross_rerank(sim, win.smiles.to_numpy())
         return sim, sim_tt
 
-    def physics_rescore(self, sim, smiles, spectra, precursor_mz, adducts, ces):
-        """Add the physics score to the top cfg.physics_top candidates (see LearnedConfig)."""
+    def physics_rescore(
+        self, sim, smiles, spectra, precursor_mz, adducts, ces, scorer=None, weight=None, top=None
+    ):
+        """Add the physics score to the top cfg.physics_top candidates (see LearnedConfig).
+        ``scorer``/``weight`` default to self.physics / cfg.physics_weight; ``top`` (indices)
+        fixes the rescored set, so a second term rescores the same candidates."""
         cfg = self.cfg
+        scorer = self.physics if scorer is None else scorer
+        weight = cfg.physics_weight if weight is None else weight
         sim = np.asarray(sim, dtype=float).copy()
-        top = np.argsort(-sim, kind="stable")[: cfg.physics_top]
+        if top is None:
+            top = np.argsort(-sim, kind="stable")[: cfg.physics_top]
         ces = list(ces) if ces is not None else [None] * len(spectra)
         specs = []
         for (mz, it), p, a, c in zip(spectra, precursor_mz, adducts, ces, strict=True):
             e = _ce_float(c)
             sign = 1.0 if str(a).endswith("+") else -1.0
             specs.append((mz, it, float(p), sign, e if e > 0 else np.nan))
-        ph = np.array([self.physics.score(s, specs) for s in smiles[top]])
+        ph = np.array([scorer.score(s, specs) for s in smiles[top]])
         phys = np.full(len(sim), np.nan)
         phys[top] = ph
         ok = np.isfinite(ph)
         if ok.sum() > 1 and np.nanstd(ph) > 0:
             z = np.where(ok, (ph - np.nanmean(ph)) / np.nanstd(ph), 0.0)
-            sim[top] = sim[top] + cfg.physics_weight * sim[top].std() * z
+            sim[top] = sim[top] + weight * sim[top].std() * z
         return sim, phys
 
     @torch.no_grad()
@@ -354,6 +370,14 @@ class LearnedRanker:
                 win = win.assign(
                     **{c: np.where(mk, 0, win[c].to_numpy()) for c in SPECTRAL_FLAGS if c in win}
                 )
+                if cfg.doc_neutral and mk.any() and (~mk).any():
+                    win = win.assign(
+                        **{
+                            c: np.where(mk, np.median(win[c].to_numpy(float)[~mk]), win[c])
+                            for c in ("n_pmid", "n_sid", "n_syn")
+                            if c in win
+                        }
+                    )
             if len(win):
                 bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
                 args = (bits, win, spectra, precursor_mz, adducts, modes, ces, instruments)
@@ -363,10 +387,17 @@ class LearnedRanker:
                     sim2, _ = self.model_scores(self.second, *args)
                     sim = combine_scores(sim, sim2)
                 phys = np.full(len(sim), np.nan)
+                top = np.argsort(-np.asarray(sim, float), kind="stable")[: cfg.physics_top]
+                pargs = (win.smiles.to_numpy(), spectra, precursor_mz, adducts, ces)
+                sim0 = np.asarray(sim, float)
                 if self.physics is not None and cfg.physics_weight > 0 and len(sim) > 1:
-                    sim, phys = self.physics_rescore(
-                        sim, win.smiles.to_numpy(), spectra, precursor_mz, adducts, ces
+                    sim, phys = self.physics_rescore(sim, *pargs, top=top)
+                if self.physics2 is not None and cfg.physics2_weight > 0 and len(sim) > 1:
+                    # z-sum with the pre-rescore std, as if both terms were added at once
+                    s2, _ = self.physics_rescore(
+                        sim0, *pargs, scorer=self.physics2, weight=cfg.physics2_weight, top=top
                     )
+                    sim = np.asarray(sim, float) + (s2 - sim0)
                 if self.diag and self.subform is None:  # model score alone (channel diagnostics)
                     self.diag_win = pd.DataFrame(
                         {
