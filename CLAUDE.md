@@ -49,6 +49,18 @@ python scripts/check_db.py --ppm 5 10        # Phase 2 exit check: recall, candi
   `kaggle kernels pull metric/casmi-mean-reciprocal-rank -p data/external/official_metric`; it
   isn't vendored. `tests/test_metric_parity.py` runs it against `casmi/metric.py`.
 
+## Shell rules (enforced by a hook)
+
+- **Never `pkill` (any form), `pgrep -f` / `pgrep --full`, or `killall`.** Pattern kills match the
+  command line of the shell that runs them whenever that command line also names the target (it
+  nearly always does), so they kill their own shell (exit 144, nothing after them runs) or the
+  wrong process. This happened half a dozen times a day (user, 2026-11-24).
+  `.claude/hooks/block_pkill.sh` (PreToolUse, Bash) refuses such commands.
+- Kill by pid instead. Long-running jobs write a pid file (`echo $! > build/X.pid`), and you kill
+  them with `kill $(cat build/X.pid)`. Otherwise list pids with
+  `ps -eo pid,args | grep "[p]attern" | awk '{print $1}'` in a command that does not also contain the
+  plain pattern, and kill those pids. The same applies inside `ssh` commands to pods.
+
 ## Validation (Phase 1)
 
 - Splits live in `casmi/splits.py`, approved 2026-11-14. **Ask before changing them.**
