@@ -129,6 +129,12 @@ def main() -> None:
     rng = np.random.default_rng(a.seed)
     perm = rng.permutation(len(rows))
     rows, struct = rows[perm], struct[perm]
+    # different energies first (v2, breakdown curves): rank each spectrum within its
+    # (structure, rounded CE) group, so the first picks per structure cover distinct energies
+    ce_r = np.nan_to_num(np.round(ci.ce.to_numpy(float)[rows]), nan=-1)
+    dup = pd.DataFrame({"s": struct, "e": ce_r}).groupby(["s", "e"]).cumcount().to_numpy()
+    order = np.argsort(dup, kind="stable")
+    rows, struct = rows[order], struct[order]
     pick = pd.Series(np.arange(len(rows))).groupby(struct).head(a.per_struct).to_numpy()
     pick = np.sort(pick[: a.max_spectra])
     rows, struct = rows[pick], struct[pick]

@@ -54,7 +54,10 @@ def held_out(struct: int) -> bool:
 class Spectra(Dataset):
     """Training spectra of the chosen structures; examples built on the fly in workers."""
 
-    def __init__(self, root: Path, structs: pd.DataFrame, test: bool, max_words: int, limit=0):
+    def __init__(
+        self, root: Path, structs: pd.DataFrame, test: bool, max_words: int, limit=0,
+        curve: bool = False, energy_dropout: float = 0.0,
+    ):  # fmt: skip
         parts = [dict(np.load(f)) for f in sorted(glob.glob(str(root / "train_*.npz")))]
         d = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
         keep = np.array([held_out(s) == test for s in d["struct"]])
@@ -62,6 +65,7 @@ class Spectra(Dataset):
         if limit:
             self.d = {k: v[:limit] for k, v in self.d.items()}
         self.st, self.max_words = structs, max_words
+        self.curve, self.energy_dropout = curve, energy_dropout
 
     def __len__(self):
         return len(self.d["row"])
@@ -70,10 +74,13 @@ class Spectra(Dataset):
         d = self.d
         s = self.st.loc[int(d["struct"][i])]
         n = int(d["n_peaks"][i])
+        ce = float(d["ce"][i])
+        if self.energy_dropout and np.random.random() < self.energy_dropout:
+            ce = -1.0  # shown without its energy: the h_unknown path learns a fallback
         return spectrum_example(
             s.smiles, s.formula, d["mz"][i, :n], d["share"][i, :n], float(d["prec"][i]),
-            TEST_ADDUCTS[int(d["adduct"][i])], float(d["ce"][i]), int(d["instrument"][i]),
-            bool(d["positive"][i]), self.max_words,
+            TEST_ADDUCTS[int(d["adduct"][i])], ce, int(d["instrument"][i]),
+            bool(d["positive"][i]), self.max_words, curve=self.curve,
         )  # fmt: skip
 
 
@@ -86,10 +93,21 @@ def to_dev(b: dict, dev) -> dict:
     return {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in b.items()}
 
 
-def np_tune_set(root: Path, structs: pd.DataFrame, db: str, n_iso: int, per_struct: int, seed=0):
-    """[(truth struct id, [(smiles, formula, is_truth)], [spectrum indices])], spectra dict."""
+def np_tune_set(
+    root: Path, structs: pd.DataFrame, db: str, n_iso: int, per_struct: int, seed=0,
+    keep=("in_train", "in_coconut"), timstof_only: bool = False, hide_ce: bool = False,
+):  # fmt: skip
+    """[(truth struct id, [(smiles, formula, is_truth)], [spectrum indices])], spectra dict.
+    Isomers come from the same pool as the pipeline's candidates (``db_keep``: training
+    molecules and COCONUT; the gate's decoys are 100 % from it). Drawing from the whole DB
+    (51 % from the pool) made the set easier than the gate (2026-11-24: formula-word 0.703 on
+    it vs 0.502 on np_holdout)."""
     t = dict(np.load(root / "np_tune.npz"))
-    cand = pd.read_parquet(db, columns=["ik14", "smiles", "formula"])
+    if hide_ce:  # as most nplib gate spectra: collision energy unknown
+        t["ce"] = np.full_like(t["ce"], -1.0)
+    cand = pd.read_parquet(db, columns=["ik14", "smiles", "formula", *keep])
+    if keep:
+        cand = cand[cand[list(keep)].any(axis=1)]
     by_formula = cand.groupby("formula")
     rng = np.random.default_rng(seed)
     out = []
@@ -100,6 +118,10 @@ def np_tune_set(root: Path, structs: pd.DataFrame, db: str, n_iso: int, per_stru
         tims = idx[t["instrument"][idx] == TIMSTOF]
         rest = idx[t["instrument"][idx] != TIMSTOF]
         pick = np.concatenate([tims, rng.permutation(rest)])[:per_struct]
+        if timstof_only:  # as the gate's np_holdout queries (all Enveda timsTOF)
+            pick = tims[:per_struct]
+            if not len(pick):
+                continue
         if s.formula not in by_formula.groups:
             continue
         iso = by_formula.get_group(s.formula)
@@ -115,7 +137,7 @@ def np_tune_set(root: Path, structs: pd.DataFrame, db: str, n_iso: int, per_stru
 
 
 @torch.no_grad()
-def eval_np_tune(model, tune, t, dev, max_words):
+def eval_np_tune(model, tune, t, dev, max_words, hide_ce: bool = False):
     model.eval()
     rr, ll_all, ll_tims = [], [], []
     for _sid, cands, pick in tune:
@@ -129,10 +151,11 @@ def eval_np_tune(model, tune, t, dev, max_words):
                     t["share"][j, : int(t["n_peaks"][j])],
                     float(t["prec"][j]),
                     TEST_ADDUCTS[int(t["adduct"][j])],
-                    float(t["ce"][j]),
+                    -1.0 if hide_ce else float(t["ce"][j]),
                     int(t["instrument"][j]),
                     bool(t["positive"][j]),
                     max_words,
+                    curve=model.cfg.curve,
                 )  # fmt: skip
                 for j in pick
             ]
@@ -191,6 +214,8 @@ def main() -> None:
     ap.add_argument("--w-h", type=float, default=1.0)
     ap.add_argument("--max-words", type=int, default=1024)
     ap.add_argument("--cross-layers", type=int, default=2)
+    ap.add_argument("--curve", action="store_true", help="v2: breakdown curve per word")
+    ap.add_argument("--energy-dropout", type=float, default=0.0, help="share shown without CE")
     ap.add_argument("--eval-every", type=int, default=2000, help="steps")
     ap.add_argument("--n-iso", type=int, default=19, help="np_tune: isomers per truth")
     ap.add_argument("--tune-spectra", type=int, default=4, help="np_tune: spectra per truth")
@@ -207,8 +232,8 @@ def main() -> None:
     dev = torch.device(a.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     root = Path(a.data)
     structs = pd.read_parquet(root / "structures.parquet").set_index("struct")
-    train = Spectra(root, structs, False, a.max_words, a.limit)
-    test = Spectra(root, structs, True, a.max_words, a.limit // 10 if a.limit else 0)
+    train = Spectra(root, structs, False, a.max_words, a.limit, a.curve, a.energy_dropout)
+    test = Spectra(root, structs, True, a.max_words, a.limit // 10 if a.limit else 0, a.curve)
     tune, tdat = np_tune_set(root, structs, a.db, a.n_iso, a.tune_spectra)
     tune = tune[: a.tune_limit or None]
     print(
@@ -216,7 +241,7 @@ def main() -> None:
         f"{len(tune)} truths x <= {a.n_iso} isomers x <= {a.tune_spectra} spectra",
         flush=True,
     )
-    cfg = WordConfig(cross_layers=a.cross_layers, max_words=a.max_words)
+    cfg = WordConfig(cross_layers=a.cross_layers, max_words=a.max_words, curve=a.curve)
     model = WordModel(cfg).to(dev)
     if a.init_gnn:
         ck = torch.load(a.init_gnn, map_location="cpu", weights_only=False)

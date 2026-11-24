@@ -24,6 +24,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from casmi.bondtable import energy_per_dof
 from casmi.chem import TEST_ADDUCTS
 from casmi.formula_words import M_H, Vocab, annotate, dbe, vocabulary
 from casmi.models.featurize import INSTRUMENTS
@@ -44,6 +45,10 @@ class WordConfig:
     heads: int = 8
     dropout: float = 0.1
     max_words: int = 1024  # training cap per spectrum (lightest neutral losses first)
+    # v2 (user, 2026-11-24): breakdown curve per word over log energy per vibrational mode, as
+    # Learned Physics: log strength = h - ((log x - mu) / w)^2, h_unknown without an energy.
+    # Energy then acts only through the curve (and a small input to the H head).
+    curve: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -79,11 +84,15 @@ def word_features(v: Vocab) -> np.ndarray:
     ).astype(np.float32)
 
 
-def context(ce: float, adduct: str, instrument: int, positive: bool) -> np.ndarray:
+def context(
+    ce: float, adduct: str, instrument: int, positive: bool, energy: bool = True
+) -> np.ndarray:
+    """``energy`` False (curve models): the energy columns stay 0; it acts through the curve."""
     known = np.isfinite(ce) and ce > 0
     v = np.zeros(N_CTX, np.float32)
-    v[0] = np.log(ce) / 4.0 if known else 0.0
-    v[1] = float(known)
+    if energy:
+        v[0] = np.log(ce) / 4.0 if known else 0.0
+        v[1] = float(known)
     v[2 + TEST_ADDUCTS.index(adduct)] = 1.0
     v[2 + len(TEST_ADDUCTS) + int(instrument)] = 1.0
     v[-1] = float(positive)
@@ -92,13 +101,21 @@ def context(ce: float, adduct: str, instrument: int, positive: bool) -> np.ndarr
 
 def spectrum_example(
     smiles: str, formula: str, mz, share, prec: float, adduct: str, ce: float, instrument: int,
-    positive: bool, max_words: int = 1024, graph=None,
+    positive: bool, max_words: int = 1024, graph=None, curve: bool = False,
 ) -> dict | None:  # fmt: skip
     """Everything the model needs for one (candidate, spectrum) pair, or None (unusable).
     ``share``: the measured peaks' shares (renormalised here over the given peaks)."""
     g = graph if graph is not None else mol_graph(smiles)
     if g is None:
         return None
+    x = np.nan
+    if np.isfinite(ce) and ce > 0:
+        from rdkit import Chem
+
+        m = Chem.MolFromSmiles(smiles)
+        if m is not None:  # all atoms incl. H, as Learned Physics (FragTable.n_all)
+            n_all = m.GetNumAtoms() + sum(a.GetTotalNumHs() for a in m.GetAtoms())
+            x = energy_per_dof(ce, prec, n_all)
     try:
         v = vocabulary(formula, prec, adduct, max_words=max_words)
     except ValueError:
@@ -126,7 +143,9 @@ def spectrum_example(
         "alt_w": w.astype(np.float32),
         "q": q.astype(np.float32),
         "unexpl_peak": (a.n_alt == 0),
-        "ctx": context(ce, adduct, instrument, positive),
+        "ctx": context(ce, adduct, instrument, positive, energy=not curve),
+        "logx": np.float32(np.log(x) if np.isfinite(x) and x > 0 else 0.0),
+        "known": bool(np.isfinite(x) and x > 0),
     }
 
 
@@ -155,6 +174,8 @@ def collate(items: list[dict]) -> dict:
         "q": torch.zeros(b, p),
         "unexpl_peak": torch.zeros(b, p, dtype=torch.bool),
         "ctx": torch.as_tensor(np.stack([it["ctx"] for it in items])),
+        "logx": torch.as_tensor(np.array([it["logx"] for it in items], np.float32)),
+        "known": torch.as_tensor(np.array([it["known"] for it in items], bool)),
     }
     alts = []
     for i, it in enumerate(items):
@@ -214,7 +235,11 @@ class WordModel(nn.Module):
             CrossBlock(d, cfg.heads, cfg.dropout) for _ in range(cfg.cross_layers)
         )
         self.norm = nn.LayerNorm(d)
-        self.inten = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+        self.inten = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 4 if cfg.curve else 1))
+        if cfg.curve:  # h, mu, log w, h_unknown; start as Learned Physics' curve head
+            with torch.no_grad():
+                self.inten[-1].bias.copy_(torch.tensor([0.0, 2.5, 0.3, -0.5]))
+            self.e_h = nn.Linear(2, d)  # energy into the H head (combs shift with energy)
         self.hhead = nn.Sequential(
             nn.Linear(d, d), nn.GELU(), nn.Linear(d, 3)
         )  # mu, log sigma, parity
@@ -246,12 +271,21 @@ class WordModel(nn.Module):
         for blk in self.cross:
             w = blk(w, hp, amask)
         w = self.norm(w)
-        logit = self.inten(w).squeeze(-1).masked_fill(~b["wmask"], -1e4)
+        if self.cfg.curve:
+            h_, mu, logw, h_unk = self.inten(w).unbind(-1)
+            lx, kn = b["logx"][:, None], b["known"][:, None]
+            lk = h_ - ((lx - mu) / torch.exp(logw).clamp(min=0.05)) ** 2
+            logit = torch.where(kn, lk, h_unk).masked_fill(~b["wmask"], -1e4)
+            ein = torch.stack([b["logx"] * b["known"].float(), b["known"].float()], -1)
+            w_h = w + self.e_h(ein)[:, None]
+        else:
+            logit = self.inten(w).squeeze(-1).masked_fill(~b["wmask"], -1e4)
+            w_h = w
         u = self.unexpl(ctx).squeeze(-1)
         logz = torch.logsumexp(torch.cat([logit, u[:, None]], 1), 1)
         log_pw = logit - logz[:, None]  # (B, K)
         log_pu = u - logz  # (B,)
-        hp_ = self.hhead(w)  # (B, K, 3)
+        hp_ = self.hhead(w_h)  # (B, K, 3)
         return log_pw, log_pu, hp_
 
     @staticmethod
