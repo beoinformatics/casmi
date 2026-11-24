@@ -2178,3 +2178,32 @@ by the peak's share of its spectrum's measured intensity. Gap = truth − best-s
   close to the depth-2 coverage check (0.518 explained). That term makes up about 3.1 of the
   5.37 nats, so fidelity is limited mostly by missing fragment ions, not by how intensity is
   shared among the predicted ones.
+
+## 2026-11-24 — Depth 3 as a background density (null)
+
+`scripts/depth3_background.py` (user idea: depth 3 only as an ensemble statement, never as
+weighted fragments). Score per measured peak: max((1 − w) p_LP + w b, floor). p_LP is w256 at
+depth 2 (stored gate pairs). b is the normalised density of the ion masses that the candidate's
+depth-3-only fragments reach (one unit per fragment, H-shift prior, no physics; median 4,958
+fragments per candidate), or the interval version (uniform over the depth-3 ions' m/z range).
+Top 10 per query re-ranked, 364 gate queries, 12 min with 3 workers.
+
+Within-formula MRR, Learned Physics alone (0–1, higher is better); change vs w = 0 at the same
+floor, 95 % bootstrap:
+
+| floor | w 0 (all / np / nplib) | best w, change | w 0.3, change |
+|---|---|---|---|
+| 1e-3 (today) | 0.623 / 0.551 / 0.658 | d 0.03: +0.001 (+0.000..+0.002) | −0.003 (−0.013..+0.008) |
+| 1e-4 | 0.613 / 0.558 / 0.640 | d 0.01: +0.001 (−0.001..+0.003) | −0.004 (−0.017..+0.011) |
+| 1e-5 | 0.606 / 0.555 / 0.632 | d 0.01: −0.001 (−0.007..+0.004) | −0.010 (−0.029..+0.007) |
+
+The interval version matches the density version (all within ±0.002).
+
+Why it is null: large peaks (> 10 % of the spectrum) without a depth-2 prediction carry 0.142
+of the intensity for the truth and 0.159 for the best wrong isomer. Depth 3 covers about half of
+it for both (0.071 vs 0.084), and the rest, unexplained even at depth 3, is the same for both
+(0.071 vs 0.075). The peaks no cleavage explains are shared by all isomers of the formula
+(rearrangement ions, H shifts beyond ±3, or ions outside the fragment model), so they cancel in
+the ranking. Lower floors make the score harsher on these shared misses and slightly worse on
+nplib. Depth 3 adds no ranking signal in either form. Next: identify what the shared unexplained
+large peaks are.
