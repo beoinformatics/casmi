@@ -39,3 +39,5 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 026b | 2026-11-24 | [026b-formula-word-alone](026b-formula-word-alone.md) | within-formula ~0.49 / np 0.520 / nplib 0.473 (FW alone) | 0.28 | −0.05 vs 025; above the 0.25 prediction | formula-word model alone orders the top 64 of D + Dphys, prior 0 | scored |
 | 026b | 2026-11-24 | [026b-formula-word-alone](026b-formula-word-alone.md) | gate FW alone np 0.520 / nplib 0.473 (expected LB 0.25) | 0.280 | -0.050 vs 025; = 018 (D alone) | formula-word orders the top 64 of D + Dphys; prior 0 | scored |
 | 026a | 2026-11-24 | [026a-prior-off](026a-prior-off.md) | doc-neutral validation: prior costs 0.03-0.09 | 0.328 | -0.002 vs 025 (prior neutral) | 025 with prior_weight 0 | scored |
+| 026a | 2026-11-24 | [026a-prior-off](026a-prior-off.md) | = 025 (doc-neutral) | 0.328 | −0.002 vs 025 (noise) | 025 with prior 0.1 → 0 | scored |
+| 026c | 2026-11-24 | [026c-plus-formula-word](026c-plus-formula-word.md) | gate: + FW np -0.018 / nplib -0.025 | **0.351** | +0.023 vs 026a; best own | 026a + formula-word rescore (weight 1) | scored |
