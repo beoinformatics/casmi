@@ -84,6 +84,7 @@ class Pod:
         data_center: str = "",
         min_vcpu: int = 8,
         min_mem_gb: int = 30,
+        cpu: str = "",
     ) -> None:
         """``volume_id``: RunPod network volume mounted at /workspace (persistent; needs the
         volume's data center and the secure cloud)."""
@@ -93,12 +94,15 @@ class Pod:
             extra = {"network_volume_id": volume_id, "volume_mount_path": "/workspace"}
         if data_center:
             extra["data_center_id"] = data_center
-        for g in gpus:
+        # cpu: a CPU instance id (e.g. cpu5c-32-64): one attempt, no GPU (user, 2026-11-24:
+        # CPU-only work such as building the depth-2 molstore on the network volume)
+        for g in [None] if cpu else gpus:
             try:
                 pod = runpod.create_pod(
                     name="casmi-train",
                     image_name=image,
                     gpu_type_id=g,
+                    **({"instance_id": cpu, "gpu_count": 0} if cpu else {}),
                     cloud_type=cloud,
                     ports="22/tcp",
                     container_disk_in_gb=disk_gb,
@@ -111,7 +115,8 @@ class Pod:
                 log(f"{g}: {str(e)[:200]}")
                 continue
             self.id = pod["id"]
-            log(f"created pod {self.id} on {g} ({pod.get('cost', '?')} $/h)")
+            cost = pod.get("cost", pod.get("costPerHr", "?"))
+            log(f"created pod {self.id} on {g or cpu} ({cost} $/h)")
             return
         raise RuntimeError("no GPU available from the list")
 
@@ -256,6 +261,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", action="store_true", help="create, ssh, nvidia-smi, terminate")
     ap.add_argument("--gpus", default=",".join(GPUS))
+    ap.add_argument("--cpu", default="", help="CPU instance id instead of a GPU (cpu5c-32-64)")
     ap.add_argument("--cloud", default="COMMUNITY", choices=["COMMUNITY", "SECURE", "ALL"])
     ap.add_argument("--image", default=IMAGE)
     ap.add_argument("--disk-gb", type=int, default=40)
@@ -353,6 +359,7 @@ def main() -> None:
                     args.data_center,
                     args.min_vcpu,
                     args.min_mem_gb,
+                    args.cpu,
                 )
                 try:
                     pod.wait_ssh()

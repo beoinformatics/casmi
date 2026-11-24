@@ -225,6 +225,7 @@ def main() -> None:
         help="Dcut: also pool cut-site, across-cut and rest-of-molecule atoms per fragment",
     )
     ap.add_argument("--frag-depth", type=int, default=1, choices=(1, 2), help="cleavage depth")
+    ap.add_argument("--molstore-from", default="", help="copy a prebuilt store from here first")
     ap.add_argument("--max-frags", type=int, default=128, help="fragment slots incl. the molecule")
     ap.add_argument(
         "--frag-att", action="store_true", help="cut-atom attention for fragment states"
@@ -296,6 +297,13 @@ def main() -> None:
     fp = np.load(args.fp, mmap_mode="r")
     sampler = PeakAtomSampler(lib, fp, args.index, scfg)
     sampler.merge_cfg = mcfg
+    if args.molstore_from and not (Path(args.molstore) / "info.json").exists():
+        # a store built once on the network volume (user, 2026-11-24): copy it to local disk
+        # (memmapped random reads from the network file system would starve the loaders)
+        t_cp = time.time()
+        Path(args.molstore).mkdir(parents=True, exist_ok=True)
+        subprocess.run(f"cp -r {args.molstore_from}/. {args.molstore}/", shell=True, check=True)
+        print(f"molstore copied from {args.molstore_from} in {time.time() - t_cp:.0f}s", flush=True)
     if args.molstore and not (Path(args.molstore) / "info.json").exists():
         from casmi.models.molstore import build
 

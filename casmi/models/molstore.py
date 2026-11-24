@@ -104,8 +104,12 @@ def build(
     limit: int = 0,
     select=None,
     depth: int = 1,
+    heavy_first: bool = False,
 ) -> None:
-    """``select``: bond-barrier path prefix for physics-ranked fragments (peakatom.mol_tensors)."""
+    """``select``: bond-barrier path prefix for physics-ranked fragments (peakatom.mol_tensors).
+    ``heavy_first``: the DB is sorted by mass, so the last chunks (heaviest molecules) take far
+    longest at depth 2; start them first (user, 2026-11-24: other chunks may arrive by upload
+    meanwhile; finished chunks are skipped)."""
     global _SMILES
     import pyarrow.parquet as pq
 
@@ -116,6 +120,8 @@ def build(
         (k, lo, min(lo + CHUNK, n), out, max_frags, select, depth)
         for k, lo in enumerate(range(0, n, CHUNK))
     ]
+    if heavy_first:
+        jobs = jobs[::-1]
     t0, done = time.time(), 0
     with Pool(workers or os.cpu_count()) as pool:  # fork: workers inherit _SMILES
         for _ in pool.imap_unordered(_worker, jobs):
@@ -207,8 +213,15 @@ def main() -> None:
     ap.add_argument("--out", default="artifacts/molstore")
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--limit", type=int, default=0, help="first N rows only (tests)")
+    ap.add_argument("--max-frags", type=int, default=128)
+    ap.add_argument("--depth", type=int, default=1, choices=(1, 2))
+    ap.add_argument("--select", default="", help="bond-barrier prefix: physics-weight selection")
+    ap.add_argument("--heavy-first", action="store_true")
     a = ap.parse_args()
-    build(a.db, a.out, a.workers, limit=a.limit)
+    build(
+        a.db, a.out, a.workers, a.max_frags, limit=a.limit, select=a.select or None,
+        depth=a.depth, heavy_first=a.heavy_first,
+    )  # fmt: skip
 
 
 if __name__ == "__main__":
