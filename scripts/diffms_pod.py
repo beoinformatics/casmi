@@ -117,15 +117,14 @@ def main() -> None:
         cwd=src,
     )
     ckpt = WORK / "checkpoints" / a.ckpt
+    # test only with the published weights (plain state dict): our driver, not spec2mol_main
     run(
-        f"PYTHONPATH={src}:{src}/src {sys.executable} src/spec2mol_main.py dataset=msg "
-        f"general.test_only={ckpt} "
-        f"general.wandb=disabled general.name=casmi_pilot "
-        f"general.test_samples_to_generate={a.samples} general.val_samples_to_generate=1",
+        f"PYTHONPATH={src}:{src}/src {sys.executable} {repo}/scripts/diffms_driver.py "
+        f"{src} {ckpt} {a.samples}",
         cwd=src,
     )
 
-    preds = sorted(glob.glob(str(src / "outputs/*/*/preds/*_pred_*.pkl")))
+    preds = sorted(glob.glob(str(src / "outputs/casmi/run/preds/*_pred_*.pkl")))
     print(f"{len(preds)} prediction files; {time.time() - t0:.0f} s", flush=True)
     from rdkit import Chem
 
