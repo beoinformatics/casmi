@@ -1,5 +1,49 @@
 # Fragment-formula density model (plan, 2026-11-20)
 
+## Revision 2026-11-24: drop the connectivity restriction; formula tokens attend to atoms
+
+**Why (user, 2026-11-24):** fragments are "lego chemistry". Cutting bonds and keeping connected
+atom sets cannot represent rearrangements, migrating groups or ions whose atoms are not a
+connected piece of the molecule. The 20 Nov plan restricted the support to the formulas of
+connected subgraphs, so it was lego chemistry too. User analogy: predicting ligands without
+an explicit protein structure (sequence models vs docking).
+
+**Evidence** (`scripts/top3_coverage.py`, 392 gate queries, 1,511 spectra, true structures).
+Share of the top-3 peak intensity with any explanation (higher = more covered):
+
+| representation | all | np | nplib |
+|---|---|---|---|
+| any sub-formula of the precursor (10 ppm) | 0.909 | 0.970 | 0.875 |
+| chance control (peaks +0.4 Da) | 0.009 | 0.001 | 0.013 |
+| depth-2 fragments, ±3 H, isotopes | 0.774 | 0.852 | 0.730 |
+| depth-1 fragments | 0.504 | 0.556 | 0.475 |
+| Learned Physics w256 predicts ≥ 0.1 % there | 0.640 | 0.760 | 0.570 |
+
+The formula lattice reaches 13 points more of the top-peak intensity than any depth-2 fragment
+table (15 on nplib). That is the lego ceiling. Learned Physics loses another 13 points against
+its own table, which is the target of the top-peak runs. Formula coverage is the same for all
+isomers of a formula, so it is headroom, not a discriminator by itself.
+
+**Revised model:**
+- Output: a softmax over the precursor's sub-formulas in the m/z range (as [f + H]+ / [f − H]−
+  and the adduct's other ion types), with no connectivity condition, plus an "unexplained"
+  slot. A few thousand points for a C20H28O6 natural product.
+- Isomers share the lattice and differ only in intensities. Each formula token (Fourier features
+  of composition and mass, the neutral loss, ion type, energy and adduct conditioning)
+  cross-attends to the GNN atom states: "which part of this molecule becomes this ion?". A
+  rearranged ion is attention over non-contiguous atoms. No enumeration, no cut sites.
+- Training: the objective of 24 Nov (`scripts/train_toppeak.py`). Spectrum cross-entropy over
+  the lattice plus the top-peak term (no penalty within a factor of 3 on each spectrum's
+  3 largest peaks), no decoys. Observed targets from `casmi/annotate.py`, with intensity split
+  among the 2–4 formulas that fit a peak above ~300 Da.
+- Risk (as before): isomers differing only in substituent position give nearly the same
+  formula intensities. The ceiling with measured spectra (0.93 within-formula from the top 3,
+  `scripts/topk_ceiling.py`) says the information exists at formula resolution, because m/z at
+  10 ppm amounts to a formula. Learnability is the open question.
+- Order: build after the gate results of the four top-peak / attention runs (24 Nov), so the
+  objective is validated before a new model is built on it.
+
+
 ## Idea (user analogy, 2026-11-20)
 
 Explicit fragment enumeration is like chasing every orbital: single cleavages give ~100

@@ -2393,3 +2393,26 @@ rows predicted at ≥ 1/3 of their observed share, higher is better):
 (2.788 differs from the 2.707 in earlier logs: this trainer holds out molecules and filters by
 spectrum quality; only the change counts.) Decision: within-formula gate vs w256 for the LP runs,
 vs Dcut for the Dcut runs, both splits, and the decoy-type split.
+
+## 2026-11-24 — Top-3 coverage: formula lattice vs fragment tables
+
+`scripts/top3_coverage.py` (user question: fragments are "lego chemistry", blind to
+rearrangements). For the true structure of 392 gate queries (1,511 spectra), the share of the
+intensity of each spectrum's 3 largest peaks (0.53 of the spectrum) with any explanation; higher
+means more covered:
+
+| representation | all | np | nplib |
+|---|---|---|---|
+| any sub-formula of the precursor (`casmi/annotate.py`, 10 ppm) | **0.909** | 0.970 | 0.875 |
+| chance control (peaks shifted +0.4 Da) | 0.009 | 0.001 | 0.013 |
+| depth ≤ 2 fragment ions (±3 H, isotopes) | 0.774 | 0.852 | 0.730 |
+| depth ≤ 1 fragment ions | 0.504 | 0.556 | 0.475 |
+| Learned Physics w256 predicts ≥ 0.1 % of the spectrum there | 0.640 | 0.760 | 0.570 |
+
+- Formulas reach 13 points more than depth-2 fragments (nplib 15): the lego ceiling, ions that
+  no bond-cut piece with ±3 H explains.
+- Learned Physics loses 13 points against its own fragment table: true fragments it gives almost
+  no intensity (the target of the top-peak runs).
+- Depth 1 (the Dcut table today) covers half. Depth 2 gets three quarters (Dcut-d2 runs).
+- Formula coverage is identical across a formula's isomers: headroom, not a discriminator.
+  Plan revised: `meta/plan_formula_density.md` (2026-11-24 section).
