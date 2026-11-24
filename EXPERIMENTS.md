@@ -2125,8 +2125,10 @@ one spectrum row.
 - Reading: the ranking loss learned a shortcut. In training the truths are library molecules
   and the decoys are mostly COCONUT-only, and the loss is largest exactly where validation decoys
   are COCONUT-only. It also gave up spectrum fidelity, which is what carries over to new
-  molecules. **Rejected.** No v7b with a smaller ranking weight: the working principle (user,
-  2026-11-24) is to optimise spectrum fidelity and use MRR as the check, not as the loss.
+  molecules. **Rejected.** This rules out a *free* ranking loss, not ranking under a fidelity
+  constraint (user, 2026-11-24: v7 left the ridge; it doesn't show there is no ridge). Next
+  candidate: ranking loss with held-out spectrum cross-entropy pinned near w256's, and decoys
+  that are training molecules with their own measured spectra, so the decoys are anchored too.
 
 **Fidelity vs MRR across checkpoints** (11 Learned Physics gate runs on the 136 queries they all
 share; the truth's mean log-likelihood of its observed spectrum, higher is better; MRR alone,
@@ -2151,3 +2153,28 @@ v7) but not among the good models: between −5.40 and −5.27 MRR is flat at 0.
 better fidelity with lower MRR. The truth's likelihood can also rise when predictions get
 broader, which raises the decoys' likelihood too. Truth fidelity is a necessary condition, not
 yet a selection metric among good models.
+
+## 2026-11-24 — Where the ranking signal sits: log-likelihood gap by peak intensity band
+
+`scripts/peak_bands.py`, on the w256 gate's stored peak pairs (326 queries). Per measured peak,
+the contribution to the log-likelihood (measured share × log predicted share, floor 1e-3), split
+by the peak's share of its spectrum's measured intensity. Gap = truth − best-scoring isomer
+(higher favours the truth). Averages are per spectrum, then per query.
+
+| band | peaks / spectrum | share of intensity | truth log-lik | gap | intensity at floor: truth / isomer |
+|---|---|---|---|---|---|
+| large > 10 % | 1.8 | 0.461 | −2.12 | **+0.108** | 0.149 / 0.172 |
+| mid 1–10 % | 14.0 | 0.387 | −2.27 | +0.008 | 0.201 / 0.206 |
+| small 0.1–1 % | 37.5 | 0.146 | −0.94 | +0.002 | 0.101 / 0.104 |
+| noise < 0.1 % | 9.6 | 0.006 | −0.04 | 0.000 | 0.004 / 0.004 |
+
+- Near-noise peaks carry almost no weight (−0.04 of −5.37) and no gap: there is nothing to
+  trade there in this likelihood.
+- The gap comes almost entirely from the ~2 largest peaks per spectrum (0.108 of 0.117). When
+  the truth is not ranked first (173 queries) it loses there (−0.197): the isomer's fragments
+  explain a big peak the truth's don't (intensity at floor 0.166 vs 0.142).
+- np_holdout has no gap at all (−0.018 in total; large +0.010, mid −0.027); nplib +0.191.
+- 45 % of the measured intensity sits at the floor for the truth (no predicted share ≥ 0.1 %),
+  close to the depth-2 coverage check (0.518 explained). That term makes up about 3.1 of the
+  5.37 nats, so fidelity is limited mostly by missing fragment ions, not by how intensity is
+  shared among the predicted ones.
