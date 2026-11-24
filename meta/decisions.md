@@ -3,6 +3,27 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-24 — External model approved: DiffMS (structure generation for class 3)
+
+**Evidence:** class 3 (not in PubChem / COCONUT) is near zero for every approach, and only a
+generator can propose a structure that is in no reference. DiffMS (Bohde et al., ICML 2025,
+github.com/coleygroup/DiffMS) has a transformer encoder over peak formulae and neutral losses and
+a graph-diffusion decoder constrained to the heavy-atom composition of a known formula, with
+pre-trained checkpoints on Zenodo. Licence: MIT (checked in the repository's LICENSE). Training
+data: decoder pre-training on HMDB, EPA DSSTox, COCONUT (2025-03) and MOSES structures; encoder
+(MIST) on CANOPUS (NPLIB1) and MassSpecGym spectra. All public.
+
+**Decision (user, 2026-11-24, after a search for public decoders):** adopt DiffMS as the class-3
+candidate generator; rank its samples with our forward models. Fallback if it does not
+integrate: IBM SMI-TED (Apache-2.0) as a frozen SMILES decoder.
+
+**Caveat:** our validation truths overlap DiffMS's training data (COCONUT; MassSpecGym holds
+89 % of the Enveda structures), so class-3 numbers on our splits are optimistic. Report them on
+truths outside its training sets.
+
+**What would change it:** runtime beyond the Kaggle budget, or no gain over zero on the
+non-overlapping truths.
+
 ## 2026-11-24 — Build the formula-word model (heavy-atom compositions as words)
 
 **Evidence:** sub-formulas of the precursor explain 0.909 of the top-3 peak intensity,
