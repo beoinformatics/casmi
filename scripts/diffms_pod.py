@@ -62,6 +62,11 @@ def main() -> None:
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     repo = Path.cwd()
+    # system libraries RDKit's drawing module needs (DiffMS imports it); absent in the pod image
+    run(
+        "apt-get install -y -qq libxrender1 libxext6 libsm6 libgl1 > /dev/null 2>&1 || "
+        "(apt-get update -qq > /dev/null && apt-get install -y -qq libxrender1 libxext6 libsm6 libgl1 > /dev/null)"
+    )
     run(f"{sys.executable} -m pip install -q " + " ".join(f"'{d}'" for d in DEPS))
 
     WORK.mkdir(parents=True, exist_ok=True)
@@ -105,6 +110,12 @@ def main() -> None:
         shutil.copy(f, msg / "spec_files")
     print(f"labels {len(labels):,}, split {split.split.value_counts().to_dict()}", flush=True)
 
+    # import check first: a missing module shows up in seconds, not after the data module
+    run(
+        f"PYTHONPATH={src} {sys.executable} -c 'import src.spec2mol_main, "
+        'src.diffusion_model_spec2mol, src.datasets.spec2mol_dataset; print("imports ok")\'',
+        cwd=src,
+    )
     ckpt = WORK / "checkpoints" / a.ckpt
     run(
         f"PYTHONPATH={src} {sys.executable} src/spec2mol_main.py dataset=msg "
