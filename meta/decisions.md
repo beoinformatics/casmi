@@ -3,6 +3,21 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-24 — Build the formula-word model (heavy-atom compositions as words)
+
+**Evidence:** sub-formulas of the precursor explain 0.909 of the top-3 peak intensity,
+against 0.774 for depth-2 fragments (the "lego" ceiling: rearrangements). With measured spectra
+the top 3 peaks rank isomers at 0.927, and 63 % of the top-3 ion formulas are unique given S.
+As words, heavy-atom compositions number a median of 248 per molecule.
+
+**Decision (user):** build it as in `meta/plan_formula_words.md`. Per-candidate vocabulary of
+compositions; word tokens attend to the GNN atom states; intensity softmax plus H softmax;
+trained on true structures only (cross-entropy, no decoys); checkpoints judged on np_tune as
+well as on held-out training molecules.
+
+**What would change it:** the stage-1 checks failing (annotation coverage well below 0.9 on
+training spectra), or a first model that cannot beat w256 within-formula on np_tune.
+
 ## 2026-11-24 — Four parallel runs: top-peak objective and atom attention, on both base models
 
 **Evidence:** see the three entries below. The ranking signal lives in the 1–2 largest peaks,
