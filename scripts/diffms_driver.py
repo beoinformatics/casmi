@@ -8,7 +8,10 @@ the model, loads the weights with DiffMS's own load_weights (refusing to continu
 parameters are missing), and runs only trainer.test(): the test step samples
 ``general.test_samples_to_generate`` molecules per spectrum into preds/*.pkl.
 
-    python diffms_driver.py <DiffMS dir> <checkpoint> <n samples>
+    python diffms_driver.py <DiffMS dir> <checkpoint> <n samples> [hydra overrides ...]
+
+The MSG checkpoint needs the 'Large Model Default (MSG)' encoder sizes of
+configs/model/model_default.yaml: model.encoder_hidden_dim=512 model.encoder_magma_modulo=2048.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import torch
 
 def main() -> None:
     root, ckpt, n = Path(sys.argv[1]).resolve(), sys.argv[2], int(sys.argv[3])
+    extra_overrides = sys.argv[4:]  # e.g. the MSG model's encoder sizes
     run = root / "outputs" / "casmi" / "run"  # dataset paths in the configs are ../../../data/...
     run.mkdir(parents=True, exist_ok=True)
     os.chdir(run)
@@ -39,6 +43,7 @@ def main() -> None:
                 "general.name=casmi_pilot",
                 f"general.test_samples_to_generate={n}",
                 "general.val_samples_to_generate=1",
+                *extra_overrides,
             ],
         )
     from rdkit import RDLogger

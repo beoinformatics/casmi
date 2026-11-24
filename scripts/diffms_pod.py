@@ -30,6 +30,8 @@ from pathlib import Path
 import pandas as pd
 
 WORK = Path("/tmp/diffms")
+# encoder sizes of the MSG model (configs/model/model_default.yaml: "Large Model Default (MSG)")
+MSG_SIZES = "model.encoder_hidden_dim=512 model.encoder_magma_modulo=2048"
 MSG_URL = "https://zenodo.org/records/23542112/files/msg_preprocessed.tar.gz?download=1"
 DEPS = [
     "torch_geometric",
@@ -120,7 +122,7 @@ def main() -> None:
     # test only with the published weights (plain state dict): our driver, not spec2mol_main
     run(
         f"PYTHONPATH={src}:{src}/src {sys.executable} {repo}/scripts/diffms_driver.py "
-        f"{src} {ckpt} {a.samples}",
+        f"{src} {ckpt} {a.samples} {MSG_SIZES if 'msg' in a.ckpt else ''}",
         cwd=src,
     )
 

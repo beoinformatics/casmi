@@ -56,7 +56,8 @@ def score(a) -> None:
     Q = pickle.load(open("artifacts/cmp/count_queries.pkl", "rb"))
     inst = pickle.load(open("artifacts/cmp/count_query_instruments.pkl", "rb"))
     rows, t0 = [], time.time()
-    for n, (qid, (spectra, cands)) in enumerate(Q.items(), 1):
+    items_q = list(Q.items())[: a.limit or None]
+    for n, (qid, (spectra, cands)) in enumerate(items_q, 1):
         fams = inst.get(qid) or ["other"] * len(spectra)
         m0 = Chem.MolFromSmiles(cands[0][1])
         mw = Descriptors.ExactMolWt(m0) if m0 is not None else None
@@ -94,7 +95,7 @@ def score(a) -> None:
                 ll = np.nan
             rows.append({"qid": qid, "ik14": ik, "fw_ll": ll})
         if n % 25 == 0:
-            print(f"{n}/{len(Q)} queries, {time.time() - t0:.0f} s", flush=True)
+            print(f"{n}/{len(items_q)} queries, {time.time() - t0:.0f} s", flush=True)
     out = Path(f"build/fw_gate_{a.tag}.parquet")
     pd.DataFrame(rows).to_parquet(out, index=False)
     print(f"-> {out} ({time.time() - t0:.0f} s)")
@@ -185,6 +186,7 @@ def main() -> None:
     ap.add_argument("--tag", default="v1")
     ap.add_argument("--max-words", type=int, default=1024)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--limit", type=int, default=0, help="smoke: first N queries")
     a = ap.parse_args()
     score(a) if a.cmd == "score" else report(a)
 
