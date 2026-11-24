@@ -238,6 +238,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         "diversity",
         "physics_weight",
         "physics_top",
+        "physics2_weight",
     )
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
     # two-tier candidates (casmi.candidates.tiered): cfg "tier2_db" = artifacts subdirectory of
