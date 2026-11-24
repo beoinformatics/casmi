@@ -96,13 +96,14 @@ class Pod:
             extra["data_center_id"] = data_center
         # cpu: a CPU instance id (e.g. cpu5c-32-64): one attempt, no GPU (user, 2026-11-24:
         # CPU-only work such as building the depth-2 molstore on the network volume)
-        for g in [None] if cpu else gpus:
+        # cpu may list several instance ids (comma-separated), tried in order like the GPU list
+        for g in cpu.split(",") if cpu else gpus:
             try:
                 pod = runpod.create_pod(
                     name="casmi-train",
                     image_name=image,
-                    gpu_type_id=g,
-                    **({"instance_id": cpu, "gpu_count": 0} if cpu else {}),
+                    gpu_type_id=None if cpu else g,
+                    **({"instance_id": g, "gpu_count": 0} if cpu else {}),
                     cloud_type=cloud,
                     ports="22/tcp",
                     container_disk_in_gb=disk_gb,
@@ -116,7 +117,7 @@ class Pod:
                 continue
             self.id = pod["id"]
             cost = pod.get("cost", pod.get("costPerHr", "?"))
-            log(f"created pod {self.id} on {g or cpu} ({cost} $/h)")
+            log(f"created pod {self.id} on {g} ({cost} $/h)")
             return
         raise RuntimeError("no GPU available from the list")
 
