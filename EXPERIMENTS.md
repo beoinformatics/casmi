@@ -2077,3 +2077,77 @@ queries; brackets give the change vs z(D) + z(Dphys) + 1 · z(LP), 95 % paired b
 - Dcut + LP alone (no Dphys) equals the three-model ensemble with one model fewer: a simpler
   shipped form, not a better one.
 - Kept as the peak-fragment model of record. No submission on these numbers alone.
+
+## 2026-11-23 (evening) — v6, depth-3 cuts, ICEBERG comparison, v7 ranking fine-tune (all rejected); fidelity vs MRR
+
+Recorded on 2026-11-24 after the devcontainer crashed (probably out of memory) at about 23:10
+CET while the v7 gate was running. Numbers come from the partial outputs on disk.
+
+**v6** (w256 epoch 9 with its graph network and Fragment Intensity part frozen, plus a new Peak
+Shape head with attention on the cut, blocked impossible H shifts, an instrument input and more
+dropout; 8 epochs, RTX PRO 4500, ~$4.10). Held-out Peak Shape cross-entropy improved from 0.850
+after epoch 1 to 0.769 at epoch 8 (lower is better). The gate was paused at 150 of 398 queries,
+at the user's request. Within-formula MRR, Learned Physics alone (0–1, higher is better), at 114
+queries: v6 0.634 vs w256 0.649 (−0.014; −0.046..+0.019). The truth's spectrum is reproduced
+slightly *worse* on validation molecules: log-likelihood −5.421 vs −5.380 (higher is better). Not
+better, so w256 stays.
+
+**Depth-3 cuts** (`scripts/depth_coverage.py`, `scripts/depth3_rerank.py`). A third cutting step
+explains more observed intensity: 0.518 → 0.611 of the intensity for the true structure (60
+queries, ±3 H). The wrong isomers gain almost as much (0.490 → 0.583). Re-ranking the top 10
+with Simple Physics at depth 3, the change vs depth 2 in MRR is −0.002 / −0.005 / +0.000 at
+weights 0.5 / 1 / 2, all intervals across 0. Dropped; we keep one depth-2 model.
+
+**ICEBERG comparison** (`scripts/iceberg_gate.py`; stopped at 120 of 291 queries, 87 of them
+scored). Within-formula MRR: Learned Physics 0.555, ICEBERG 0.690, fused 0.678. On the molecules
+ICEBERG never saw in training (n = 21): ours 0.629, ICEBERG 0.664 (+0.035; −0.06..+0.13), fused
+0.730. ICEBERG's lead comes mostly from molecules in its training set (MassSpecGym).
+
+**v7: w256 epoch 9 fine-tuned for isomer ranking** (`scripts/train_rank.py`, decoys from
+`scripts/build_decoy_events.py`: 4 same-formula decoys from the candidate DB for each of 20k
+training molecules, scored on the truth's spectra; loss = curve cross-entropy + comb
+cross-entropy + 1 × ranking loss; 6 epochs, RTX 5090, ~45 min). The `train_fragapp_fast.py`
+cache now has the molecule in its dedup key, because a decoy set scores several molecules on
+one spectrum row.
+- Training holdout (2,030 queries, truth vs 4 decoys; MRR, higher is better): 0.630 → 0.812 at
+  epoch 5, with the truth first in 39 % → 67 % of queries. Curve cross-entropy got worse, 2.707 →
+  3.034 (lower is better).
+- Within-formula gate (296 of 364 queries; change vs w256 with 95 % bootstrap interval):
+
+| | n | Learned Physics alone | shipped (D + Dphys + 1 LP) |
+|---|---|---|---|
+| all | 296 | 0.579 vs 0.627 (−0.048; −0.075..−0.021) | 0.666 vs 0.695 (−0.029; −0.050..−0.008) |
+| np_holdout | 91 | −0.053 | −0.031 |
+| nplib_holdout | 205 | −0.046 | −0.028 |
+| decoys mostly training molecules | 132 | −0.037 (−0.078..+0.002) | −0.019 |
+| decoys mostly COCONUT-only | 133 | −0.071 (−0.115..−0.029) | −0.046 |
+
+- Reading: the ranking loss learned a shortcut. In training the truths are library molecules
+  and the decoys are mostly COCONUT-only, and the loss is largest exactly where validation decoys
+  are COCONUT-only. It also gave up spectrum fidelity, which is what carries over to new
+  molecules. **Rejected.** No v7b with a smaller ranking weight: the working principle (user,
+  2026-11-24) is to optimise spectrum fidelity and use MRR as the check, not as the loss.
+
+**Fidelity vs MRR across checkpoints** (11 Learned Physics gate runs on the 136 queries they all
+share; the truth's mean log-likelihood of its observed spectrum, higher is better; MRR alone,
+higher is better):
+
+| model | truth log-likelihood | MRR |
+|---|---|---|
+| full_snap | −6.006 | 0.446 |
+| ep25_combprior | −5.622 | 0.583 |
+| v7 | −5.478 | 0.568 |
+| v6 | −5.402 | 0.613 |
+| adduct ep9 | −5.375 | 0.595 |
+| ep16 | −5.373 | 0.597 |
+| w256 ep9 | −5.364 | 0.617 |
+| v3 ep3 | −5.338 | 0.616 |
+| ep25 (width 128) | −5.316 | 0.620 |
+| v5 | −5.295 | 0.587 |
+| v4s | −5.271 | 0.617 |
+
+Spearman 0.71 across models. Fidelity predicts MRR well at the bad end (full_snap, combprior,
+v7) but not among the good models: between −5.40 and −5.27 MRR is flat at 0.61–0.62, and v5 has
+better fidelity with lower MRR. The truth's likelihood can also rise when predictions get
+broader, which raises the decoys' likelihood too. Truth fidelity is a necessary condition, not
+yet a selection metric among good models.

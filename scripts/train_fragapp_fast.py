@@ -132,7 +132,11 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
         n += k
         del d
     out = {k_: v[:n] for k_, v in out.items()}
-    key = np.stack([out["row"].astype(np.uint64), out["bits"][:, 0], out["bits"][:, 1]], 1)
+    # molecule in the key: decoy sets score several isomers on one spectrum row (same atom
+    # indices, different molecules); for ordinary sets a row has one molecule, so no change
+    key = np.stack(
+        [out["mol"].astype(np.uint64), out["row"].astype(np.uint64), out["bits"][:, 0], out["bits"][:, 1]], 1
+    )
     _, first = np.unique(key, axis=0, return_index=True)
     first.sort()
     for k_ in list(out):  # one array at a time
