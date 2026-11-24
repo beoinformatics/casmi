@@ -153,7 +153,7 @@ def main() -> None:
     r["unseen"] = ~r.seen_msg & ~r.in_coconut
     print(f"unseen truths among eligible: {int(r.unseen.sum())} of {len(r)}", flush=True)
     parts = []
-    for flag, g in r.groupby("unseen"):
+    for _flag, g in r.groupby("unseen"):
         parts.append(g.iloc[rng.permutation(len(g))[: a.n // 2]])
     pick = pd.concat(parts).reset_index(drop=True)
     pick["spec"] = [f"casmi{i:04d}" for i in range(len(pick))]

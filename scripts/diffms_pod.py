@@ -69,12 +69,12 @@ def main() -> None:
     if not src.exists():
         shutil.copytree(repo / "data/external/diffms_src/DiffMS", src)
     if not (WORK / "checkpoints").exists():
-        run(f"tar -xzf {repo}/data/external/diffms_ckpt/diffms_checkpoints.tar.gz -C {WORK}")
+        run(f"tar --no-same-owner -xzf {repo}/data/external/diffms_ckpt/diffms_checkpoints.tar.gz -C {WORK}")
     msg = src / "data" / "msg"
     if not (msg / "labels.tsv").exists():
         (src / "data").mkdir(exist_ok=True)
         run(f"wget -q -O {WORK}/msg.tar.gz '{MSG_URL}'")
-        run(f"tar -xzf {WORK}/msg.tar.gz -C {src / 'data'}")
+        run(f"tar --no-same-owner -xzf {WORK}/msg.tar.gz -C {src / 'data'}")
         cand = [p for p in (src / "data").iterdir() if p.is_dir() and p.name != "msg"]
         if not msg.exists() and cand:
             cand[0].rename(msg)
