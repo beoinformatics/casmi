@@ -69,7 +69,9 @@ def main() -> None:
     if not src.exists():
         shutil.copytree(repo / "data/external/diffms_src/DiffMS", src)
     if not (WORK / "checkpoints").exists():
-        run(f"tar --no-same-owner -xzf {repo}/data/external/diffms_ckpt/diffms_checkpoints.tar.gz -C {WORK}")
+        run(
+            f"tar --no-same-owner -xzf {repo}/data/external/diffms_ckpt/diffms_checkpoints.tar.gz -C {WORK}"
+        )
     msg = src / "data" / "msg"
     if not (msg / "labels.tsv").exists():
         (src / "data").mkdir(exist_ok=True)
@@ -98,11 +100,15 @@ def main() -> None:
     sub.mkdir(parents=True, exist_ok=True)
     for f in glob.glob(str(pilot / "subformulae/default_subformulae/*.json")):
         shutil.copy(f, sub)
+    # the loader only takes spectra with a .ms file in spec_files/
+    for f in glob.glob(str(pilot / "spec_files/*.ms")):
+        shutil.copy(f, msg / "spec_files")
     print(f"labels {len(labels):,}, split {split.split.value_counts().to_dict()}", flush=True)
 
     ckpt = WORK / "checkpoints" / a.ckpt
     run(
-        f"{sys.executable} src/spec2mol_main.py dataset=msg general.test_only={ckpt} "
+        f"PYTHONPATH={src} {sys.executable} src/spec2mol_main.py dataset=msg "
+        f"general.test_only={ckpt} "
         f"general.wandb=disabled general.name=casmi_pilot "
         f"general.test_samples_to_generate={a.samples} general.val_samples_to_generate=1",
         cwd=src,

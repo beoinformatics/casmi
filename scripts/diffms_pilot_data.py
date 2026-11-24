@@ -134,7 +134,11 @@ def main() -> None:
                 continue
             d, share = subform(s, mz, it, prec, ad)
             if d["output_tbl"] is not None and (best is None or share > best[1]):
-                best = (d, share, si)
+                ww = np.asarray(it, float) ** 2
+                pk = list(
+                    zip(np.asarray(mz, float).tolist(), (ww / ww.max()).tolist(), strict=True)
+                )
+                best = (d, share, si, pk, float(prec))
         if best is None:
             continue
         fams = inst.get(qid) or []
@@ -142,7 +146,7 @@ def main() -> None:
         rows.append(
             {"qid": qid, "split": tr.split, "smiles": smi, "formula": s, "ik14": tr.ik14,
              "inchikey": Chem.MolToInchiKey(m), "instrument": INSTR.get(fam, "Unknown (LCMS)"),
-             "d": best[0], "share": best[1], "seen_msg": bool(seen.get(qid, False)),
+             "d": best[0], "share": best[1], "peaks": best[3], "prec": best[4], "seen_msg": bool(seen.get(qid, False)),
              "in_coconut": bool(db.in_coconut.get(tr.ik14, False)),
              "in_train": bool(db.in_train.get(tr.ik14, False))}
         )  # fmt: skip
@@ -157,8 +161,18 @@ def main() -> None:
         parts.append(g.iloc[rng.permutation(len(g))[: a.n // 2]])
     pick = pd.concat(parts).reset_index(drop=True)
     pick["spec"] = [f"casmi{i:04d}" for i in range(len(pick))]
-    for spec, d in zip(pick.spec, pick.d, strict=True):
-        (out / "subformulae" / "default_subformulae" / f"{spec}.json").write_text(json.dumps(d))
+    (out / "spec_files").mkdir(exist_ok=True)
+    for r_ in pick.itertuples():
+        (out / "subformulae" / "default_subformulae" / f"{r_.spec}.json").write_text(
+            json.dumps(r_.d)
+        )
+        # minimal MIST .ms file: DiffMS's loader lists spectra by these files
+        peaks = "\n".join(f"{m:.5f} {i:.5f}" for m, i in r_.peaks)
+        (out / "spec_files" / f"{r_.spec}.ms").write_text(
+            f">compound {r_.spec}\n>formula {r_.formula}\n>parentmass {r_.prec:.5f}\n"
+            f">ionization {r_.d['cand_ion']}\n>instrumentation {r_.instrument}\n\n"
+            f">ms2peaks\n{peaks}\n"
+        )
     pick[["spec", "formula", "smiles", "inchikey", "instrument"]].to_csv(
         out / "labels.tsv", sep="\t", index=False
     )
