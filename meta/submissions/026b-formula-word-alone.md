@@ -1,7 +1,7 @@
 # 026b · formula-word alone (top 64 of D + Dphys), prior 0
 
 - **Date:** 2026-11-24
-- **Status:** running
+- **Status:** scored
 - **Git commit:** see `git log` (branch `phase-3-baseline`), after "pipeline: pass physics2_weight"
 - **Kaggle dataset:** `casmi26-models` (+ formulaword_v1), `casmi26-code` (+ casmi/formula_word_scorer.py)
 - **Config:** `build/cfg_026b.json` = 025 without Learned Physics, `prior_weight 0`,
@@ -27,5 +27,7 @@ gate underrates formula-word on the hidden test.
 
 ## Kaggle result
 
-- **Public LB:**
+- **Public LB:** 0.28 (expected about 0.25; 025: 0.330). Above the prediction, but below the
+  ~0.30 threshold, and within noise of it (SE ~0.035). FW alone holds its own; gate's
+  underrating of FW on the hidden test is at most mild.
 - **Notebook runtime:**
