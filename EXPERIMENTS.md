@@ -2251,3 +2251,32 @@ top k (relative sizes only).
 - Almost all of it is position: whether and how much the candidate predicts at those m/z. The
   relative sizes among the top 3, as w256 predicts them, are near random (0.346 vs 0.292). So
   either the size ratios carry little information or the model predicts them poorly.
+
+## 2026-11-24 — Ceiling of the reduced problem: measured spectra in place of predictions
+
+`scripts/topk_ceiling.py` (user question: the upper limit of top-k ranking within the formula
+under perfect spectrum prediction). Each candidate's own measured library spectra (same polarity
+and precursor) stand in for a perfect prediction. Only the query spectra themselves (exact
+copies, 1,016) are removed from the truth's references; isomers keep all theirs. Equal tries:
+each candidate's best match among R randomly drawn references (5 draws averaged). Picking the
+reference with the closest collision energy failed: the energies are not comparable across
+libraries (e.g. the truth's 0.897-cosine reference was never chosen). 140 gate queries where the
+truth and at least one isomer have such spectra; median 6 candidates; random 0.418.
+
+Within-formula MRR (0–1, higher is better), all / np / nplib:
+
+| prediction | top 1 | top 3 | top 10 | all peaks | rel. sizes top 3 |
+|---|---|---|---|---|---|
+| measured, R = 1 | 0.812 | 0.835 | 0.831 | 0.817 | 0.424 |
+| measured, R = 3 | 0.869 | 0.880 | 0.871 | 0.872 | 0.538 |
+| measured, R = 10 | 0.894 | **0.927** / 0.919 / 0.941 | 0.910 | 0.900 | 0.698 |
+| Learned Physics w256, all peaks | | | | **0.755** / 0.765 / 0.736 | |
+
+- With realistic spectra, the top 3 peaks are enough: 0.927, as good as or better than the
+  whole spectrum (0.900). Further peaks add instrument and energy noise rather than
+  information.
+- The relative sizes do carry information (0.698 for top 3 with measured spectra vs 0.346 with
+  w256 predictions on the full gate). The model predicts them poorly.
+- The gap to the ceiling on this subset: 0.755 → ~0.93. Caveats: well-studied isomers only,
+  6 candidates instead of 22, and best-of-R rises with R (more references come closer to the
+  query's own conditions).
