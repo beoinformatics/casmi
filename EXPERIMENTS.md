@@ -2416,3 +2416,55 @@ means more covered:
 - Depth 1 (the Dcut table today) covers half. Depth 2 gets three quarters (Dcut-d2 runs).
 - Formula coverage is identical across a formula's isomers: headroom, not a discriminator.
   Plan revised: `meta/plan_formula_density.md` (2026-11-24 section).
+
+## 2026-11-24 (afternoon) — Gate-identical dev set, prior off, per-class runs, plausibility, DiffMS ranking
+
+**Dev set** (`scripts/build_dev_set.py`, np_tune, same construction as the gate): 125 queries,
+8,200 within-formula candidates, 583 timsTOF spectra. Within-formula MRR (0-1, higher is better),
+equal-weight z-sums, no documentation prior:
+
+| Combination | dev np_tune cls2 wf | gate np_holdout cls2 wf | gate nplib cls2 wf |
+|---|---|---|---|
+| D | 0.558 | 0.541 | 0.587 |
+| Dcut | 0.581 | 0.565 | 0.616 |
+| LP (w256) | 0.542 | 0.535 | 0.619 |
+| FW v1 | 0.561 | 0.520 | 0.473 |
+| FW v2 final | 0.635 | 0.521 | 0.462 |
+| D + LP | 0.652 | 0.636 | 0.685 |
+| Dcut + LP | 0.658 | 0.649 | 0.678 |
+| D + LP + S | 0.684 | 0.642 | 0.677 |
+| D + LP + FW + S | 0.674 | 0.640 | 0.667 |
+
+Dev reproduces gate np within 0.02 for D, Dcut, LP and combinations (Dcut - D: +0.024 on both);
+FW v2 is the outlier (dev +0.10 above gate np, ~2 SE). At ~120 queries a model difference has a
+95 % interval of about +-0.065. The top combinations lie within 0.01 of each other; the core is a
+peak-fragment model (D or Dcut) + LP.
+
+**Documentation prior** (window MRR@25, model D, c2, all formulas): prior alone 0.801 / 0.828 /
+0.266 (np_tune / np_holdout / nplib cls2); doc-neutral (truth's n_pmid = window median) 0.137 /
+0.166 / 0.174 (LB prior alone 0.10, 001). D + 0.1 prior doc-neutral is 0.03-0.09 below D alone;
+a tie band (prior decides within k sd of the best model score) is the better form but still
+below D alone when doc-neutral. Decision: development without the prior (meta/decisions.md).
+
+**Per-class pipeline, prior 0** (model D, MRR@25): cls1 0.820 / 0.794 / 0.795, cls2 0.509 /
+0.515 / 0.510, cls3 0.016 / 0.015 / 0.001 (np_tune / np_holdout / nplib). In cls2, 17-29 % of
+queries carry a wrong library hit >= 0.7 (MRR 0.22-0.32 there vs 0.55-0.63 without); best cosine
+separates cls1 from cls2 with AUC 0.80-0.86, and under a 15-30 % cls1 mix the hit threshold is
+flat between 0.6 and 0.8 (+-0.005 vs 0.7): no threshold lever.
+
+**Structure plausibility S** (RDKit Contrib NP-likeness and SA score,
+`scripts/structure_prior_scores.py`; S = log P(natural OR synthesizable), product of the two
+implausibilities): D + 1.0 S gives +0.03 on np_tune / np_holdout cls2, -0.013 on nplib. Truths
+are more NP-like than their windows on the np splits (64th percentile), not on nplib (49th);
+SA carries no signal. As a hard filter in the DB it is useless (wrong DB candidates are as
+plausible as the truths).
+
+**DiffMS pilot** (40 queries x 100 samples, 2.2 h on a GPU): truth among the samples 3 of 20 seen,
+1 of 20 unseen; formula-correct 19-33 % of samples. Hard filter P >= 0.7 (keeps 93 / 88 / 77 % of
+validation truths) removes 40 % of wrong formula-correct samples and keeps all 4 true ones. Then
+ranked by FW / LP / FW + LP (`scripts/diffms_rank_pilot.py`): the unseen hit (casmi0028) is
+rank 1 of 32 by FW and FW + LP (LP 5, random 16.5); top-1 Tanimoto on unseen queries FW 0.285,
+LP 0.247, mean 0.246. Four hits: an anecdote; the bottleneck is generation.
+
+**Submissions 026a/b/c** (prior 0; meta/submissions/026*.md): ablation chain 025 -> 026a
+(prior 0) -> 026c (+ FW); 026b = FW alone. Pipeline FW scorer parity with the gate: exact.

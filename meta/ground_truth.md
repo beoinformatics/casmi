@@ -23,6 +23,8 @@ Each statement names its yardstick. A number without a yardstick is not evidence
 | 6 | A bigger DB does not help. | 007: 90 M PubChem, LB 0.225 vs 0.243 | 2026-11-16 |
 | 7 | Validation numbers with the prior say nothing about the LB. | prior alone: np_holdout pipeline 0.83, LB 0.10 (001) | 2026-11-24 |
 | 8 | DiffMS generates the truth rarely and slowly. | pilot: truth in samples 1 of 20 unseen, 3 of 20 seen; 3.3 min per molecule on GPU | 2026-11-24 |
+| 9 | Formula-word is the best judge of structures outside any DB. | DiffMS pilot after a P >= 0.7 plausibility filter: the unseen hit is rank 1 of 32 by FW (LP 5); top-1 Tanimoto unseen FW 0.285 vs LP 0.247 (4 hits, anecdotal) | 2026-11-24 |
+| 10 | Without the prior, cls2 is about 0.51 on all three splits; wrong library hits cost about 0.05 there, and the hit threshold is no lever. | per-class run, prior 0 | 2026-11-24 |
 
 ## Open (only the LB can answer)
 
