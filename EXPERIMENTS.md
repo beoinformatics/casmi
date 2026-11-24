@@ -2280,3 +2280,22 @@ Within-formula MRR (0–1, higher is better), all / np / nplib:
 - The gap to the ceiling on this subset: 0.755 → ~0.93. Caveats: well-studied isomers only,
   6 candidates instead of 22, and best-of-R rises with R (more references come closer to the
   query's own conditions).
+
+**Positions right, sizes wrong** (same 140 queries, R = 10). The reference spectra keep their
+peak positions while their intensities are corrupted. Within-formula MRR, all / np / nplib:
+
+| reference sizes | top 1 | top 3 | all peaks |
+|---|---|---|---|
+| as measured | 0.894 | 0.927 / 0.919 / 0.941 | 0.900 |
+| × log-normal σ 0.5 (typical factor 1.6) | 0.892 | 0.914 | 0.895 |
+| × log-normal σ 1 (typical factor 2.7) | 0.892 | 0.899 / 0.875 / 0.941 | 0.891 |
+| × log-normal σ 2 (typical factor 7) | 0.886 | 0.898 | 0.889 |
+| shuffled among the reference's peaks | 0.837 | 0.835 | 0.838 |
+| positions only (ion present ≥ 0.1 %, sizes ignored) | 0.712 | 0.793 | 0.852 |
+| Learned Physics w256 | | | 0.755 |
+
+- Size errors up to a factor of ~3 cost little (top 3: 0.927 → 0.899). Fully random sizes still
+  give 0.835. Positions carry most of the signal, and sizes refine it.
+- Learned Physics (0.755) is below even "positions right, sizes shuffled" (0.835). So the model
+  also gets positions wrong: true fragments are missing or get almost no intensity (see the 45 %
+  of measured intensity at the floor, peak-band analysis above).

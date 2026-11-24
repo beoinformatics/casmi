@@ -32,6 +32,7 @@ from casmi.physics import DA, LOW, PPM  # noqa: E402
 EPS = 1e-3
 R = int(__import__("os").environ.get("D3C_R", "0"))
 DRAWS = 5
+NOISE = __import__("os").environ.get("D3C_NOISE", "")
 rng = np.random.default_rng(0)
 COS_GUARD = bool(int(__import__("os").environ.get("D3C_COS", "0")))
 K = [1, 2, 3, 5, 10, 1000]
@@ -41,6 +42,10 @@ def shares_at(qmz, rmz, rit, prec):
     """Reference intensity share within tolerance of each query peak (intensities are sqrt)."""
     ok = (rmz >= LOW) & (rmz < prec - 0.5)
     rmz, w = rmz[ok], rit[ok] ** 2
+    if NOISE == "shuffle":  # positions kept, sizes permuted among the reference's peaks
+        w = rng.permutation(w)
+    elif NOISE:  # positions kept, sizes multiplied by log-normal noise
+        w = w * np.exp(rng.normal(0, float(NOISE), len(w)))
     if w.sum() <= 0:
         return np.zeros(len(qmz))
     o = np.argsort(rmz)
@@ -50,7 +55,10 @@ def shares_at(qmz, rmz, rit, prec):
 
 
 def cos(amz, ait, bmz, bit):
+    global NOISE
+    keep, NOISE = NOISE, ""
     p = shares_at(amz, bmz, bit, 1e9)
+    NOISE = keep
     a = ait**2 / (ait**2).sum()
     return float((np.sqrt(a) * np.sqrt(p)).sum())
 
@@ -64,6 +72,7 @@ def topk_scores(q, p):
         out[("pos", k)] = float((qq * np.log(np.maximum(p[i], EPS))).sum())
         pr = p[i] / p[i].sum() if p[i].sum() > 0 else np.full(len(i), 1 / len(i))
         out[("rel", k)] = float((qq * np.log(np.maximum(pr, EPS))).sum())
+        out[("pres", k)] = float((qq * (p[i] >= EPS)).sum())  # positions only: is there an ion?
     return out
 
 
@@ -156,11 +165,11 @@ def main():
     print(f"{len(x)} queries with the truth and >= 1 isomer in the library (median {x.n.median():.0f} "
           f"candidates); duplicates of query spectra dropped: truth {dropped[1]}, isomers {dropped[0]}")
     print("within-formula MRR (0-1, higher is better); measured reference spectra as the prediction")
-    cols = ["random"] + [c for c in x.columns if c.startswith(("pos", "rel"))] + ["LP_all"]
+    cols = ["random"] + [c for c in x.columns if c.startswith(("pos", "rel", "pres"))] + ["LP_all"]
     t = pd.concat([x[cols].mean().rename("all")] + [v[cols].mean().rename(n) for n, v in x.groupby("split")], axis=1)
     t.loc["n queries"] = [len(x)] + [len(v) for _, v in x.groupby("split")]
     print(t.round(3).to_string())
-    x.to_parquet(f"build/topk_ceiling_cos{int(COS_GUARD)}_r{R}.parquet")
+    x.to_parquet(f"build/topk_ceiling_cos{int(COS_GUARD)}_r{R}_n{NOISE or 0}.parquet")
 
 
 if __name__ == "__main__":
