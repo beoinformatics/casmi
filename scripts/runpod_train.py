@@ -106,8 +106,8 @@ class Pod:
                     cloud_type=cloud,
                     ports="22/tcp",
                     container_disk_in_gb=disk_gb,
-                    min_vcpu_count=min_vcpu,
-                    min_memory_in_gb=min_mem_gb,
+                    # the CPU path (REST v2) rejects these filters; the instance id fixes the size
+                    **({} if cpu else {"min_vcpu_count": min_vcpu, "min_memory_in_gb": min_mem_gb}),
                     env={"PUBLIC_KEY": pub, "JUPYTER_DISABLE_AUTH": "false"},
                     **extra,
                 )
