@@ -76,9 +76,11 @@ class PeakAtomSampler(ContrastiveSampler):
         if store:  # precomputed tensors for every DB row (casmi/models/molstore.py), ~30 us each
             from casmi.models.molstore import MolStore
 
-            self.molcache = MolStore(store, fallback=smiles, select=sel)
+            self.molcache = MolStore(
+                store, fallback=smiles, select=sel, depth=pcfg.frag_depth, max_frags=pcfg.max_frags
+            )
         else:
-            self.molcache = MolCache(smiles, 30_000, pcfg.max_frags, sel)  # ~6 KB each
+            self.molcache = MolCache(smiles, 30_000, pcfg.max_frags, sel, pcfg.frag_depth)
 
     def batch(self, holdout: bool = False) -> dict:
         b = self.batch_merged(holdout)
@@ -108,6 +110,29 @@ def _with_params(self, row: int, m):
 
 
 PeakAtomSampler.with_params = _with_params
+
+
+def top_peak_term(model, b, c: int, k: int):
+    """For the true candidate (column 0 of each example): its query's k largest peaks that an
+    ion of one of its fragments matches should not go to 'unexplained' in the last cross layer.
+    -> (loss = intensity-weighted mean of -log(1 - u), mean u on those peaks, share of the top-k
+    peaks with a match). Selection and matches come from the data; u is differentiable."""
+    u = model.cross[-1].last_unexpl.float()
+    bsz = u.shape[0] // c
+    u = u.view(bsz, c, -1)[:, 0]
+    match = model.last_match.view(bsz, c, -1)[:, 0]
+    w = b["tokens"][..., 1].float() * b["mask"].float()  # peak intensities, padding 0
+    kk = min(k, w.shape[1])
+    idx = w.topk(kk, dim=1).indices
+    wt = torch.gather(w, 1, idx)
+    real = wt > 0
+    mt = torch.gather(match, 1, idx) & real
+    ut = torch.gather(u, 1, idx)
+    q = wt * mt.float()
+    loss = (q * -torch.log((1 - ut).clamp(min=1e-4))).sum() / q.sum().clamp(min=1e-9)
+    u_mean = float((ut.detach() * mt).sum() / mt.sum().clamp(min=1))
+    cov = float(mt.sum() / real.sum().clamp(min=1))
+    return loss, u_mean, cov
 
 
 def pair_scores(model, b, emb, z, tok, cls, n_cross: int, train: bool):
@@ -199,6 +224,19 @@ def main() -> None:
         action="store_true",
         help="Dcut: also pool cut-site, across-cut and rest-of-molecule atoms per fragment",
     )
+    ap.add_argument("--frag-depth", type=int, default=1, choices=(1, 2), help="cleavage depth")
+    ap.add_argument("--max-frags", type=int, default=128, help="fragment slots incl. the molecule")
+    ap.add_argument(
+        "--frag-att", action="store_true", help="cut-atom attention for fragment states"
+    )
+    ap.add_argument(
+        "--w-top",
+        type=float,
+        default=0.0,
+        help="top-peak term: the true candidate's top-k peaks with a matching fragment ion should "
+        "not be assigned to 'unexplained' (last cross layer)",
+    )
+    ap.add_argument("--top-k", type=int, default=3)
     args = ap.parse_args()
     if args.frag_logw and not args.frag_select:
         ap.error("--frag-logw needs --frag-select")
@@ -225,6 +263,9 @@ def main() -> None:
         frag_select=args.frag_select,
         frag_logw=args.frag_logw,
         cut_pools=args.cut_pools,
+        frag_depth=args.frag_depth,
+        frag_att=args.frag_att,
+        max_frags=args.max_frags,
         d2_scale_init=args.d2_scale_init,
         d2_log_a=tuple(
             json.loads(Path(args.barriers + ".json").read_text())[k]["log_a"]
@@ -260,7 +301,7 @@ def main() -> None:
 
         t_ms = time.time()
         sel = args.barriers if args.frag_select else None
-        build(args.db, args.molstore, max_frags=pcfg.max_frags, select=sel)
+        build(args.db, args.molstore, max_frags=pcfg.max_frags, select=sel, depth=pcfg.frag_depth)
         print(f"molstore built in {time.time() - t_ms:.0f}s", flush=True)
     sampler.setup(SmilesStore(args.db), pcfg, args.molstore, args.barriers)
     print(f"data ready in {time.time() - t0:.0f}s; device {device}", flush=True)
@@ -327,12 +368,16 @@ def main() -> None:
         top2 = (s2.argmax(1) == 0).float().mean()
         topx = (tot.argmax(1) == 0).float().mean()
         loss = lo["loss"] + args.w_cross * l_x
+        l_top, u_top, cov = top_peak_term(model, b, tot.shape[1], args.top_k)
+        if args.w_top > 0:
+            loss = loss + args.w_top * l_top
         if args.d2 and args.w_fwd > 0:  # forward signal: the true candidate's spectrum fit
             cos = model.last_cos.view(tot.shape)[:, 0]
             cmax = float(model.last_cos.detach().max())
             if cmax > 1.01:  # a cosine above 1 is a scoring bug, not a fit
                 raise RuntimeError(f"D2 cosine {cmax:.3f} > 1")
             loss = loss + args.w_fwd * (1 - cos).mean()
+        step_losses.last_top = (float(l_top), u_top, cov)
         return loss, l_x, top2, topx
 
     # fixed holdout batches (same molecules, decoys and spectra at every check and in every run
@@ -346,13 +391,24 @@ def main() -> None:
     @torch.no_grad()
     def evaluate():
         model.eval()
-        r = {"holdout_cross_ce": [], "holdout_top1_twotower": [], "holdout_top1_pf": []}
+        r = {
+            "holdout_cross_ce": [],
+            "holdout_top1_twotower": [],
+            "holdout_top1_pf": [],
+            "holdout_top_term": [],
+            "holdout_top_unexplained": [],
+            "holdout_top_matched": [],
+        }
         for eb in eval_set:
             b = to_torch(eb, device)
             _, l_x, t2, tx = step_losses(b, False)
             r["holdout_cross_ce"].append(l_x.item())
             r["holdout_top1_twotower"].append(t2.item())
             r["holdout_top1_pf"].append(tx.item())
+            lt, ut, cv = step_losses.last_top
+            r["holdout_top_term"].append(lt)
+            r["holdout_top_unexplained"].append(ut)
+            r["holdout_top_matched"].append(cv)
         model.train()
         return {k: float(np.mean(v)) for k, v in r.items()}
 

@@ -85,13 +85,20 @@ class PeakAtomConfig:
     # the cut (outside, bonded to the fragment) and the rest of the molecule (the neutral loss);
     # zero-initialised projection, so step 0 equals the model without it
     cut_pools: bool = False
+    # cleavage depth of the fragment set (user, 2026-11-24): 45 % of the intensity of the top-3
+    # peaks is explained by depth-2 pieces only; with depth 2, use frag_select and ~512 slots
+    frag_depth: int = 1
+    # attention over the atoms at the cut (cut_in) and across it (cut_out), queried by the
+    # fragment's mean state, added to the fragment state through a zero-initialised projection
+    # (user, 2026-11-24; the same idea as Learned Physics int_att)
+    frag_att: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 # ---- molecule tensors (numpy; data workers and inference) -------------------------------------
-_FCFG = FragmentConfig(max_depth=1)
+_FCFG = {1: FragmentConfig(max_depth=1), 2: FragmentConfig(max_depth=2)}
 
 
 _BAR: dict = {}
@@ -134,7 +141,7 @@ def select_fragments(m, fr, bar, max_frags: int, with_logw: bool = False):
     return idx
 
 
-def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
+def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None, depth: int = 1):
     """Heavy-atom graph + single-cleavage fragments, or None (unparsable / > 80 heavy atoms).
     Returns dict: x (n, N_ATOM_FEAT) float32, edges (E, 3) int16 [u, v, bond type],
     mem (F, n) bool fragment membership, mass (F,) float64 neutral (own H), depth (F,) int8.
@@ -143,7 +150,7 @@ def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
     (select_fragments)."""
     g = mol_graph(smiles)
     m = Chem.MolFromSmiles(smiles) if g is not None else None
-    fr = enumerate_fragments(m, _FCFG) if m is not None else None
+    fr = enumerate_fragments(m, _FCFG[depth]) if m is not None else None
     if fr is None:
         return None
     x, adj = g
@@ -173,15 +180,16 @@ def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None):
 class MolCache:
     """LRU cache of mol_tensors by key (DB row)."""
 
-    def __init__(self, smiles_of, size: int = 200_000, max_frags: int = 128, select=None):
+    def __init__(self, smiles_of, size: int = 200_000, max_frags: int = 128, select=None, depth=1):
         self.smiles_of, self.size, self.max_frags, self.select = smiles_of, size, max_frags, select
+        self.depth = depth
         self.d: OrderedDict = OrderedDict()
 
     def get(self, key: int):
         if key in self.d:
             self.d.move_to_end(key)
             return self.d[key]
-        v = mol_tensors(self.smiles_of(key), self.max_frags, self.select)
+        v = mol_tensors(self.smiles_of(key), self.max_frags, self.select, self.depth)
         self.d[key] = v
         if len(self.d) > self.size:
             self.d.popitem(last=False)
@@ -373,6 +381,7 @@ class CrossLayer(nn.Module):
             a = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(self.dh) + bias.float()
             lcap = self.capacity(self.nk(f)) if self.cap_head is not None else None
             a = self.assign(a.masked_fill(~km[:, None, None, :], -1e4), pmask, lcap)
+            self.last_unexpl = a[..., 0].mean(1)  # (M, P): share assigned to 'unexplained'
             a = self.drop(a)
             o = (a @ v.float()).transpose(1, 2).reshape(m, np_, d)
             ph = torch.einsum("mhpf,mpfc->mphc", a, phi0.float()).reshape(m, np_, -1)
@@ -446,6 +455,11 @@ class PeakAtomModel(nn.Module):
             self.fcut = nn.Linear(3 * d, d)
             nn.init.zeros_(self.fcut.weight)
             nn.init.zeros_(self.fcut.bias)
+        if cfg.frag_att:
+            self.fatt_q, self.fatt_k, self.fatt_v = (nn.Linear(d, d, bias=False) for _ in range(3))
+            self.fatt = nn.Linear(2 * d, d)
+            nn.init.zeros_(self.fatt.weight)
+            nn.init.zeros_(self.fatt.bias)
         self.cross = nn.ModuleList(
             CrossLayer(
                 d,
@@ -511,6 +525,8 @@ class PeakAtomModel(nn.Module):
         fs = (mem @ h.float()) / mem.sum(-1, keepdim=True).clamp(min=1)
         if self.cfg.cut_pools:
             fs = fs + self.fcut(self.cut_pools(mem, adj, amask, h.float()))
+        if self.cfg.frag_att:
+            fs = fs + self.fatt(self.cut_attention(fs, mem, adj, amask, h.float()))
         fs = fs.to(h.dtype) + self.depth(mb["depth"].long().clamp(0, 2))
         fs = fs + self.fmass_in(self.fmass(mb["mass"].float()))
         if self.cfg.frag_logw:
@@ -528,6 +544,19 @@ class PeakAtomModel(nn.Module):
         cut_in = mem * ((out @ a) > 0).float()
         cut_out = out * ((mem @ a) > 0).float()
         return cut_in, cut_out, out
+
+    def cut_attention(self, fs, mem, adj, amask, h):
+        """Attention pooling of atom states over cut_in and cut_out, queried by the fragment
+        state: (M, F, 2 d); fragments without such atoms (the intact molecule) get zeros."""
+        cut_in, cut_out, _ = self.cut_masks(mem, adj, amask)
+        q, k, v = self.fatt_q(fs), self.fatt_k(h), self.fatt_v(h)
+        sc = torch.einsum("mfd,mnd->mfn", q, k) / math.sqrt(k.shape[-1])
+        outs = []
+        for r in (cut_in, cut_out):
+            a = torch.softmax(sc.masked_fill(r <= 0, -1e4), -1) * (r > 0)
+            a = a / a.sum(-1, keepdim=True).clamp(min=1e-9)
+            outs.append(torch.einsum("mfn,mnd->mfd", a, v))
+        return torch.cat(outs, -1)
 
     def cut_pools(self, mem, adj, amask, h):
         """Mean atom state over each role mask, concatenated: (M, F, 3 d)."""
@@ -612,6 +641,7 @@ class PeakAtomModel(nn.Module):
         phi = self.phi(peak_mz, peak_pol, mb["mass"], pmask, fmask)
         if ab == "phi_zero":  # no mass matches: fragments by structure only
             phi = torch.zeros_like(phi)
+        self.last_match = phi.amax((2, 3)) > 0.5  # (M, P): an ion of some fragment matches
         p = tok
         for i, layer in enumerate(self.cross):
             if self.cfg.reverse:
@@ -692,7 +722,9 @@ class PeakAtomModel(nn.Module):
         for s0 in range(0, len(top), chunk):
             idx = top[s0 : s0 + chunk]
             sel = self.barrier_path() if self.cfg.frag_select else None
-            mols = [mol_tensors(smiles[i], self.cfg.max_frags, sel) for i in idx]
+            mols = [
+                mol_tensors(smiles[i], self.cfg.max_frags, sel, self.cfg.frag_depth) for i in idx
+            ]
             if self.cfg.d2:
                 bar = self.d2_table()
                 mols = [
