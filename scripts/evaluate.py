@@ -195,9 +195,7 @@ class Baseline:
         st = load_structures(library, tuple(library_extra))
         cdb = CandidateDB(db)
         if db_keep:
-            print(
-                f"candidate pool {list(db_keep)}: {cdb.restrict(list(db_keep)):,} rows"
-            )
+            print(f"candidate pool {list(db_keep)}: {cdb.restrict(list(db_keep)):,} rows")
         self.ranker = BaselineRanker(self.lib, cdb, st, BaselineConfig(**cfg))
 
     def external_std(self, std_ik14s: set[str], db_path: str = "") -> set[str]:
@@ -282,6 +280,10 @@ class Learned(Baseline):
         subform_model = cfg.pop("subform_model", "")
         model2 = cfg.pop("model2", "")  # second scoring model (equal-weight z-sum)
         cfg_diag = cfg.pop("diag_windows", "")  # parquet path: full scored windows (diagnostics)
+        # parquet path: per-query library-search record (best cosine, hits, whether the top hit
+        # is the truth) for class-detection diagnostics (2026-11-24)
+        self.qinfo_path = cfg.pop("query_info", "")
+        self.qinfo_rows = []
         # diag: classic greedy fragment assignment (MetFrag-style) for every window candidate
         diag_frag = cfg.pop("diag_frag", False)
         if "rerank_adducts" in cfg:
@@ -355,6 +357,28 @@ class Learned(Baseline):
             if len(self.diag_rows) % 25 == 0:  # interim results: <path>.partial.parquet
                 part = Path(self.diag_path).with_suffix(".partial.parquet")
                 pd.concat(self.diag_rows, ignore_index=True).to_parquet(part, index=False)
+        if self.qinfo_path:
+            answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
+            top = info.get("lib_top", [])
+            ranks = [i for i, smi in enumerate(out, 1) if chem.inchikey14(smi) in answer]
+            self.qinfo_rows.append(
+                {
+                    "qid": q.qid,
+                    "split": q.split,
+                    "cond": self._cond,
+                    "n_spectra": len(q.rows),
+                    "n_hits": info.get("n_hits", 0),
+                    "n_lib": info.get("n_lib", 0),
+                    "best_cos": info.get("best_cos", float("nan")),
+                    "top_is_answer": bool(top) and top[0][0] in answer,
+                    # truth's own library score (NaN if it has no usable reference spectra)
+                    "answer_cos": next((c for k, c in top if k in answer), float("nan")),
+                    "rank": ranks[0] if ranks else 0,
+                }
+            )
+            if len(self.qinfo_rows) % 25 == 0:
+                part = Path(self.qinfo_path).with_suffix(".partial.parquet")
+                pd.DataFrame(self.qinfo_rows).to_parquet(part, index=False)
         if self.dump_path and "top" in info:
             answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
             for r, (smi, sc, ik) in enumerate(info["top"], 1):
@@ -364,6 +388,8 @@ class Learned(Baseline):
         return out
 
     def write_dump(self) -> None:
+        if getattr(self, "qinfo_path", "") and self.qinfo_rows:
+            pd.DataFrame(self.qinfo_rows).to_parquet(self.qinfo_path, index=False)
         if getattr(self, "diag_path", "") and self.diag_rows:
             pd.concat(self.diag_rows, ignore_index=True).to_parquet(self.diag_path, index=False)
         if self.dump_path and self.dump_rows:

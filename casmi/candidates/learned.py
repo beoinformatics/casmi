@@ -323,6 +323,8 @@ class LearnedRanker:
             "n_lib": len(scores),
             "best_cos": float(scores.iloc[0]) if len(scores) else float("nan"),
             "hit_src": "",
+            # top library structures (metric IK14, mean best cosine): class detection diagnostics
+            "lib_top": [(k, float(v)) for k, v in scores.head(3).items()],
             "n_window": 0,
             "top_score": float("nan"),
             "score_gap": float("nan"),
