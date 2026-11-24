@@ -2148,7 +2148,8 @@ higher is better):
 | v5 | −5.295 | 0.587 |
 | v4s | −5.271 | 0.617 |
 
-Spearman 0.71 across models. Fidelity predicts MRR well at the bad end (full_snap, combprior,
+Spearman 0.73 across the 11 runs (`scripts/fidelity_vs_mrr.py`; 0.71 in the first count, which listed
+some runs twice through their partial files). Fidelity predicts MRR well at the bad end (full_snap, combprior,
 v7) but not among the good models: between −5.40 and −5.27 MRR is flat at 0.61–0.62, and v5 has
 better fidelity with lower MRR. The truth's likelihood can also rise when predictions get
 broader, which raises the decoys' likelihood too. Truth fidelity is a necessary condition, not
@@ -2299,3 +2300,96 @@ peak positions while their intensities are corrupted. Within-formula MRR, all / 
 - Learned Physics (0.755) is below even "positions right, sizes shuffled" (0.835). So the model
   also gets positions wrong: true fragments are missing or get almost no intensity (see the 45 %
   of measured intensity at the floor, peak-band analysis above).
+
+## 2026-11-24 — Where attention sits (LP vs Dcut), and a shortcut check for Dcut
+
+**Architecture facts** (checked in code and checkpoints, user question):
+
+| model | atom states → fragment state | attention |
+|---|---|---|
+| Learned Physics (w256, shipped) | GIN, then mean pools over fragment, cut atoms, atoms across the cut, rest | none (modules: atom/bond embeddings, GIN, head, comb head) |
+| Dcut | GIN, mean over the fragment + (Dcut) mean pools over cut_in / cut_out / rest | peaks → fragments (cross-attention) and fragments → peaks (`--reverse`) |
+| v6 (not shipped) | as LP | over the cut atoms, in the Peak Shape (comb) head only |
+
+Dcut's cut pools carry nearly the information LP had from the start, which fits Dcut's gain
+vanishing next to LP (Dcut + LP = D + Dphys + LP). Atom attention in the *intensity* head was
+untested before 24 Nov.
+
+**Shortcut check** (as for v7: does a decoy-trained model rank library-like structures up?).
+Within-formula MRR alone (0–1, higher is better), 326 gate queries:
+
+| | D | Dcut | LP (w256) |
+|---|---|---|---|
+| all | 0.571 | 0.598 | 0.589 |
+| np_holdout (115) | 0.541 | 0.565 | 0.535 |
+| nplib_holdout (211) | 0.587 | 0.616 | 0.619 |
+| decoys mostly training molecules (> 0.14) | 0.633 | 0.659 | 0.665 |
+| decoys mostly COCONUT-only | 0.508 | 0.536 | 0.514 |
+
+Dcut's gain over D is the same for both decoy types (+0.026 / +0.028): no shortcut signature.
+
+## 2026-11-24 — Depth-2 fragment slots for the peak-fragment model
+
+`scripts/frag_cap_coverage.py`, 250 training molecules (median 24 heavy atoms), the 4,083
+fragment events that explain their spectra's top-3 rows.
+
+- Fragments per molecule: depth ≤ 1 median 85 (p90 113); depth ≤ 2 median 825 (p90 1,353,
+  max 12,295). Enumeration time (300 DB molecules): 1.5 ms at depth 1, 50 ms at depth 2.
+- In the training events, the top-3 rows' intensity is 55 % depth 1, 45 % depth 2.
+
+Share of top-3 intensity whose fragment survives the cap (higher is better):
+
+| slots | by physics weight | enumeration order |
+|---|---|---|
+| today: depth 1, first 128 | | 0.52 |
+| 128 | 0.74 | 0.60 |
+| 256 | 0.84 | 0.74 |
+| 512 | **0.95** | 0.92 |
+| 1024 | 0.99 | 0.97 |
+
+Choice: depth 2, 512 slots by physics weight. Test molecules are larger, so their counts will be
+higher, but the weight order cuts the least probable fragments first.
+
+## 2026-11-24 — Dcut: the top-peak term would be inactive
+
+`scripts/dcut_unexplained.py`, trained Dcut, six holdout batches: 72 % of the true candidate's
+top-3 peaks have a depth-1 fragment-ion match (±3 H, 10 ppm), and the last cross layer assigns
+**0.5 %** of them to 'unexplained' (all peaks 0.8 %; 0.2 % at initialisation, since the attention
+bias starts on mass matches). The assignment already does what the term would teach. So the
+term (`--w-top`, implemented) is left off in the Dcut runs, and only the fragment set changes.
+
+## 2026-11-24 — Four parallel runs: top-peak objective and atom attention (in progress)
+
+User design (2026-11-24): both base models, with and without atom attention, on parallel pods
+(same cost, less waiting). All at $0.72/h (RTX PRO 4500); estimated ~$9 in total.
+
+| run | base | change | control | log |
+|---|---|---|---|---|
+| top3 | LP w256 ep9 | + top-peak term (`train_toppeak.py`) | w256 | `build/pod_top3.log` |
+| top3att | LP w256 ep9 | + top-peak term + cut-atom attention in the intensity head (`int_att`, zero-init) | top3 | `build/pod_top3att.log` |
+| Dcut-d2 | Dcut recipe | depth 2, physics-weight selection, 512 slots | Dcut | `build/peakatom_Dcut_d2.log` |
+| Dcut-d2att | Dcut recipe | as Dcut-d2 + cut-atom attention for fragment states (`frag_att`, zero-init) | Dcut-d2 | `build/peakatom_Dcut_d2att.log` |
+
+**Top-peak term** (LP): for each training spectrum's 3 largest rows of clean pieces,
+q · softplus(β (log(q/3) − log p)) / β, β = 4: smooth, ~0 within a factor of 3 of the observed
+share (the tolerance the ceiling test showed is harmless). Top-k selection and the piece-peak
+assignment come from the data. Shared peaks (split equally among contenders in the events) are
+left to the cross-entropy: 34 % of top-3 rows are clean pieces (2.26 M rows, 770 k clean).
+Constraint: held-out curve cross-entropy ≤ start + 0.02; above it the term's weight halves. Best
+checkpoint: highest hit rate within the constraint.
+
+**Checks before launch:** int_att at init gives w256's outputs exactly (difference 0.0;
+3.18 M → 4.30 M parameters); CPU smoke tests of both trainers, and the gate loader reads the new
+checkpoints.
+
+Held-out molecules (curve cross-entropy lower is better; top-3 hit rate = share of clean top-3
+rows predicted at ≥ 1/3 of their observed share, higher is better):
+
+| | curve CE | top-3 hit rate |
+|---|---|---|
+| w256 (start of top3 and top3att) | 2.788 | 0.657 |
+| top3, epoch 1 | 2.740 | 0.713 |
+
+(2.788 differs from the 2.707 in earlier logs: this trainer holds out molecules and filters by
+spectrum quality; only the change counts.) Decision: within-formula gate vs w256 for the LP runs,
+vs Dcut for the Dcut runs, both splits, and the decoy-type split.

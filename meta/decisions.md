@@ -3,6 +3,72 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-24 — Four parallel runs: top-peak objective and atom attention, on both base models
+
+**Evidence:** see the three entries below. The ranking signal lives in the 1–2 largest peaks,
+positions matter more than sizes, and the model's main error is giving true fragments almost no
+intensity. Dcut lacks depth-2 fragments for 45 % of the top-peak intensity. Atom attention had
+only been tried in the Peak Shape head (v6), never where intensity is decided.
+
+**Decision (user):** a 2 × 2 on parallel pods (same cost, less waiting): Learned Physics with the
+top-peak term, with and without cut-atom attention in the intensity head (`top3`, `top3att`);
+Dcut with depth-2 fragments (512 slots by physics weight), with and without cut-atom attention
+for the fragment states (`Dcut-d2`, `Dcut-d2att`). Each attention variant is zero-initialised, so
+its control is the run without it. The Dcut runs leave the top-peak term off: the trained Dcut
+assigns only 0.5 % of its matched top peaks to 'unexplained', so the term would be inactive.
+About $9 in total (balance topped up to $24).
+
+**What would change it:** a gate result flat on np_holdout for both LP runs would send the
+objective back to design (shared peaks, the 66 % of top-3 rows it does not reach yet). Attention
+is kept only if it beats its control on both splits.
+
+## 2026-11-24 — Training objective: spectrum fidelity, focused on the largest peaks
+
+**Evidence:** v7 (truth vs isomer ranking loss) raised train-query MRR from 0.63 to 0.81 and
+lost on the gate (−0.048 alone, −0.029 shipped), most where the decoys were COCONUT-only, while
+its spectrum cross-entropy rose from 2.71 to 3.03. Across 11 Learned Physics runs, the truth's
+spectrum fidelity predicts gate MRR (Spearman 0.73), but not among the good models. With
+measured spectra in place of predictions, the 3 largest peaks rank isomers at 0.93
+within-formula (all peaks 0.90; Learned Physics 0.755 on the same 140 queries). Size errors up to
+a factor of 3 cost ~0.03; random sizes still give 0.835.
+
+**Decision (user):** no unconstrained ranking losses. Spectrum fidelity is the objective, with
+MRR as the check. Ranking may improve "along the ridge", with fidelity held as a constraint.
+The new term rewards predicting enough intensity (within a factor of 3) at each training
+spectrum's 3 largest peaks. It needs no decoys, so the library-vs-COCONUT shortcut cannot
+arise, and noise peaks drop out by design. Held-out cross-entropy may rise by at most 0.02.
+
+**What would change it:** a top-peak model that gains in training but not on the gate (as v7
+did) would mean the term still finds a shortcut, or the clean-piece restriction biases it.
+
+## 2026-11-24 — Depth 3 and background terms: not used
+
+**Evidence:** depth-3 fragments explain more intensity for truth and isomers alike (0.518 →
+0.611 vs 0.490 → 0.583); re-ranking with them is ±0.005. As a normalised background density
+(user idea: depth 3 as an ensemble statement, never as weighted fragments) it is null at three
+floors. The large peaks no depth-2 fragment explains are half inside the depth-3 regions and
+half unexplained even at depth 3, both the same for truth and isomer (0.071 / 0.071 vs
+0.084 / 0.075), so they cancel. Across formulas, a perfect formula decision would be worth at
+most +0.04 MRR@30 (perfect isomer ranking +0.29), so a formula-level background is not worth
+building now.
+
+**Decision (user):** depth 3 stays out of scoring in every form ("tea-leaf reading": it explains
+more and rules out less). Effort goes into accuracy at depths 1–2.
+
+**What would change it:** evidence that the shared unexplained large peaks (~7 % of intensity)
+are a specific ion class the fragment model could add (rearrangements, H shifts beyond ±3).
+
+## 2026-11-24 — v7 (isomer-ranking fine-tune) rejected; v6 not adopted
+
+**Evidence:** v7: see above. v6 (new Peak Shape head with cut attention, instrument input):
+gate at 114 queries −0.014 (−0.046..+0.019), and it reproduces the truth's spectrum slightly
+worse on validation molecules (log-likelihood −5.421 vs −5.380).
+
+**Decision:** w256 stays the shipped Learned Physics model. No v7b with a smaller ranking weight;
+the constrained top-peak objective replaces it.
+
+**What would change it:** none pending.
+
 ## 2026-11-23 — Dcut: fragments as cleavage events (cut-site pools in the peak-fragment model)
 
 **Evidence:** D represents each fragment as the mean GNN state of its atoms, so the model sees
