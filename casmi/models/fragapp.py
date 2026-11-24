@@ -302,8 +302,17 @@ class CurveCombAppearance(CurveAppearance):
     only through the curve) and a comb head giving the shares of the fragment's ion at H shifts
     -3..3 (7 logits; this head does see the energy, since combs change with it)."""
 
-    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1):
+    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1, int_att: bool = False):
         super().__init__(d, layers, dropout)
+        # int_att (user, 2026-11-24): attention over the fragment's cut atoms and the atoms across
+        # the cut, queried by the fragment summary, added to the INTENSITY head's input through a
+        # zero-initialised projection (at init the model is exactly the plain one)
+        self.int_att = int_att
+        if int_att:
+            self.int_q, self.int_k, self.int_v = (nn.Linear(d, d, bias=False) for _ in range(3))
+            self.int_proj = nn.Linear(2 * d, self.head[0].in_features)
+            nn.init.zeros_(self.int_proj.weight)
+            nn.init.zeros_(self.int_proj.bias)
         self.comb = nn.Sequential(
             nn.Linear(7 * d + N_CTX, 2 * d),
             nn.GELU(),
@@ -336,7 +345,12 @@ def readout_curve_comb_dense(net, hp, valid, adj, frag, ctx, logx, known):
     )
     ctx_curve = ctx.clone()
     ctx_curve[..., 3:5] = 0  # the curve sees energy only through its parabola
-    ls = net.curve(net.head(torch.cat([base, ctx_curve], 2)), logx, known)
+    head_in = torch.cat([base, ctx_curve], 2)
+    if getattr(net, "int_att", False):
+        a_cut = cut_attention(net, mean_f, hp, cut, "int")
+        a_across = cut_attention(net, mean_f, hp, across, "int")
+        head_in = head_in + net.int_proj(torch.cat([a_cut, a_across], 2))
+    ls = net.curve(net.head(head_in), logx, known)
     return ls, net.comb(torch.cat([base, ctx], 2))
 
 

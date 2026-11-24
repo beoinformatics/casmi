@@ -82,6 +82,8 @@ def main() -> None:
     ap.add_argument("--device", default="")
     ap.add_argument("--max-minutes", type=float, default=0)
     ap.add_argument("--limit", type=int, default=0, help="smoke: only this many molecules")
+    ap.add_argument("--attention", action="store_true",
+                    help="cut-atom attention in the intensity head (zero-initialised; fragapp int_att)")
     a = ap.parse_args()
     t_start = time.time()
     torch.manual_seed(0)
@@ -105,9 +107,14 @@ def main() -> None:
     print(f"{len(mols)} molecules ({len(tr_m)} train / {len(te_m)} held out)", flush=True)
 
     ck = torch.load(a.init, map_location=dev, weights_only=False)
-    arch = ck.get("arch", {"d": 256, "layers": 4})
+    arch = dict(ck.get("arch", {"d": 256, "layers": 4}))
+    if a.attention:
+        arch["int_att"] = True
     net = CurveCombAppearance(**arch).to(dev)
-    net.load_state_dict(ck["state"])
+    missing, unexpected = net.load_state_dict(ck["state"], strict=False)
+    assert not unexpected and all(k.startswith("int_") for k in missing), (missing, unexpected)
+    if missing:
+        print(f"new (zero-initialised output): {sorted({k.split('.')[0] for k in missing})}")
     print(f"init {a.init} (epoch {ck.get('epoch')}), {sum(p.numel() for p in net.parameters()):,} parameters")
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
