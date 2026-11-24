@@ -24,13 +24,14 @@ Each statement names its yardstick. A number without a yardstick is not evidence
 | 7 | Validation numbers with the prior say nothing about the LB. | prior alone: np_holdout pipeline 0.83, LB 0.10 (001) | 2026-11-24 |
 | 8 | DiffMS generates the truth rarely and slowly. | pilot: truth in samples 1 of 20 unseen, 3 of 20 seen; 3.3 min per molecule on GPU | 2026-11-24 |
 | 9 | Formula-word is the best judge of structures outside any DB. | DiffMS pilot after a P >= 0.7 plausibility filter: the unseen hit is rank 1 of 32 by FW (LP 5); top-1 Tanimoto unseen FW 0.285 vs LP 0.247 (4 hits, anecdotal) | 2026-11-24 |
+| 11 | The documentation prior is neutral on the hidden test: drop it. | 026a (prior 0) LB 0.328 vs 025 (prior 0.1) 0.330 | 2026-11-24 |
+| 12 | Formula-word alone is about 0.05 behind D + Dphys + LP on the LB, as the gate predicted. | 026b 0.280 vs 026a 0.328 (both prior 0); = 018 (D alone 0.282) | 2026-11-24 |
 | 10 | Without the prior, cls2 is about 0.51 on all three splits; wrong library hits cost about 0.05 there, and the hit threshold is no lever. | per-class run, prior 0 | 2026-11-24 |
 
 ## Open (only the LB can answer)
 
 | Question | What validation says | Probe |
 |---|---|---|
-| Does the documentation prior hurt on the test? | doc-neutral: every prior form costs 0.03-0.09 vs model alone; prior alone on LB 0.10 is below doc-neutral 0.14-0.17 | 025 with prior 0 (expected +0.02..+0.04) |
 | Does formula-word see something the gate misses? | gate: FW alone 0.52 np / 0.47 nplib, expected LB ≈ 0.25 | FW alone, prior 0 |
 
 ## Not established (do not quote as fact)

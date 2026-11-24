@@ -1,7 +1,7 @@
 # 026a · 025 with prior 0
 
 - **Date:** 2026-11-24
-- **Status:** queued (after 026b)
+- **Status:** scored
 - **Git commit:** branch `phase-3-baseline`, same code as 026b
 - **Kaggle dataset:** unchanged from 026b
 - **Config:** build/cfg_026a.json = 025 with `prior_weight 0`
@@ -16,5 +16,6 @@
 
 ## Kaggle result
 
-- **Public LB:**
-- **Notebook runtime:**
+- **Public LB:** **0.328** (-0.002 vs 025: the documentation prior is neutral on the hidden test; prediction 0.34..0.36 too optimistic)
+- **Notebook runtime:** 7531 s total, 400 molecules in 7488 s (18.7 s/molecule), 0 errors
+- **Submission ref:** 58841746
