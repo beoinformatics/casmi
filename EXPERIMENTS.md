@@ -2207,3 +2207,21 @@ it for both (0.071 vs 0.084), and the rest, unexplained even at depth 3, is the 
 the ranking. Lower floors make the score harsher on these shared misses and slightly worse on
 nplib. Depth 3 adds no ranking signal in either form. Next: identify what the shared unexplained
 large peaks are.
+
+## 2026-11-24 — Formula errors vs isomer errors in the full pipeline
+
+Question: does the truth lose to candidates with another formula (where a formula-level
+background could discriminate), or to its own isomers? Data: `artifacts/bench/cands.parquet`
+(17 Nov pipeline, condition c2, ±10 ppm window, top 30 per query, 425 queries). The
+pipeline is older than today's, but the candidate windows are the same.
+
+- Median 2 formulas in the top 30 (np 2, nplib 3).
+- Of the candidates ranked above the truth, 15 % have another formula (np 1 %, nplib 16 %).
+  When the truth is not first, the top 1 has another formula in 17 % of cases.
+- Upper bounds, MRR@30 (0–1, higher is better): today 0.518; with a perfect formula filter
+  0.560 (np 0.802 → 0.806, nplib 0.399 → 0.458); with perfect isomer ranking 0.805 (np 0.972,
+  nplib 0.735).
+
+Reading: a perfect formula decision is worth at most +0.04 (nothing on np, +0.06 on nplib).
+A formula-level background term would capture only part of that. Isomer ranking is worth +0.29
+and stays the main lever. Formula-level background is closed for now.
