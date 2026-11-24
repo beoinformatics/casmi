@@ -279,11 +279,17 @@ def main() -> None:
         e = {
             **eval_heldout(model, test_loader, dev, 50),
             **eval_np_tune(model, tune, tdat, dev, a.max_words),
+            **{
+                f"{k}_noce": v
+                for k, v in eval_np_tune(model, tune, tdat, dev, a.max_words, hide_ce=True).items()
+                if k in ("np_tune_mrr", "np_tune_truth_ll")
+            },
         }
         print(
             f"  {tag} (step {step}): np_tune within-formula MRR {e['np_tune_mrr']:.4f} "
             f"(n={e['np_tune_n']}), truth log-lik {e['np_tune_truth_ll']:.3f} "
-            f"(timsTOF {e['np_tune_truth_ll_timstof']:.3f}); "
+            f"(timsTOF {e['np_tune_truth_ll_timstof']:.3f}); energy hidden: MRR "
+            f"{e['np_tune_mrr_noce']:.4f}, log-lik {e['np_tune_truth_ll_noce']:.3f}; "
             f"held-out word CE {e['heldout_word_ce']:.4f}, H CE {e['heldout_h_ce']:.4f}",
             flush=True,
         )
