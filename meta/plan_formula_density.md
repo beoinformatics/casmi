@@ -31,6 +31,37 @@ Ceiling with measured spectra: top-3 positions only 0.793, with sizes 0.927
 (`scripts/topk_ceiling.py`); the ranked caption lies between the two. The inverse direction
 (formulas → molecule, MSNovelist-like generation) belongs to class 3, not to ranking.
 
+## Addendum 2026-11-24: representation and vocabulary size (user: fixed notation)
+
+**Formulas as count vectors, not words.** A fixed slot order (Hill: C, H, N, O, P, S, F, Cl, Br,
+I; `casmi/annotate.ELEMENTS`) with counts. It keeps the lattice arithmetic: the loss S − F is a
+vector difference, so "−H2O" is one vector for every molecule. Words ("C7H12O2" as a token) would
+make every formula its own vocabulary item, with no generalisation to unseen formulas. The
+vocabulary is per molecule (the sub-formulas of S), a closed set to point into, so no global
+dictionary is needed.
+
+Token features: per-element count embeddings; loss counts S − F; DBE = C − (H + X)/2 + (N + P)/2 + 1
+(also separates even-electron ions from radicals); Fourier features of the exact mass; ion
+type ([f+H]+ / radical / cation retained); energy and adduct conditioning.
+
+**Vocabulary size** (398 gate truths, median 31 heavy atoms, 430 Da; ion formulas in
+50 .. precursor − 0.5 with DBE ≥ −0.5):
+
+| precursor mass | full ion formulas (median) | heavy-atom compositions (median) |
+|---|---|---|
+| < 300 Da | 1,173 | 81 |
+| 300–500 | 4,577 | 211 |
+| 500–700 | 16,797 | 503 |
+| > 700 | 64,677 | 1,309 |
+| all: median / p90 / max | 6,134 / 66,022 / 613,878 | 248 / 1,430 / 11,869 |
+
+The H dimension makes up most of the size. **So factorise as Learned Physics does (fragment ×
+comb):** a softmax over heavy-atom compositions (median 248, comparable to Dcut-d2's 512 slots;
+each composition token attends to the atom states), then per composition a small softmax over
+its H count. The DBE window [−0.5, DBE(S) + 1] gives a median of 20 values; the observed shifts
+are concentrated in far fewer. For the largest molecules (p90 1,430, max 11,869 compositions),
+cap the compositions by a cheap prior, as frag_select does for fragments.
+
 ## Revision 2026-11-24: drop the connectivity restriction; formula tokens attend to atoms
 
 **Why (user, 2026-11-24):** fragments are "lego chemistry". Cutting bonds and keeping connected
