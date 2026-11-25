@@ -41,3 +41,6 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 026a | 2026-11-24 | [026a-prior-off](026a-prior-off.md) | doc-neutral validation: prior costs 0.03-0.09 | 0.328 | -0.002 vs 025 (prior neutral) | 025 with prior_weight 0 | scored |
 | 026a | 2026-11-24 | [026a-prior-off](026a-prior-off.md) | = 025 (doc-neutral) | 0.328 | −0.002 vs 025 (noise) | 025 with prior 0.1 → 0 | scored |
 | 026c | 2026-11-24 | [026c-plus-formula-word](026c-plus-formula-word.md) | gate: + FW np -0.018 / nplib -0.025 | **0.351** | +0.023 vs 026a; best own | 026a + formula-word rescore (weight 1) | scored |
+| 026d | 2026-11-25 | [026d-formula-word-v2](026d-formula-word-v2.md) | gate: v2 −0.007 vs v1 in the 026c combination | 0.342 | −0.009 vs 026c (noise) | 026c with formula-word v2 final | scored |
+| 026k | 2026-11-25 | [026k-np-pool-full](026k-np-pool-full.md) | pool: np answers covered 95.5 % (vs 94.3 %), median window 51 (vs 59) | **0.361** | +0.010 vs 026c; best own | 026c with NP pool DB (638k: train − e180-only + COCONUT + 117k NP depositors) | scored |
+| 026l | 2026-11-25 | [026l-lp-ftmore](026l-lp-ftmore.md) | gate: LP fine-tune −0.017 vs w256 in combination | 0.338 | −0.013 vs 026c (noise) | 026c with Learned Physics fine-tuned on 122k molecules | scored |

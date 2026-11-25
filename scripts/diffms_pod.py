@@ -59,6 +59,7 @@ def main() -> None:
     ap.add_argument("--ckpt", default="diffms_msg.ckpt")
     ap.add_argument("--pilot", default="data/external/diffms_pilot")
     ap.add_argument("--samples", type=int, default=100)
+    ap.add_argument("--steps", type=int, default=0, help="diffusion steps (0: default 500)")
     a = ap.parse_args()
     t0 = time.time()
     out = Path(a.out).resolve()
@@ -122,7 +123,8 @@ def main() -> None:
     # test only with the published weights (plain state dict): our driver, not spec2mol_main
     run(
         f"PYTHONPATH={src}:{src}/src {sys.executable} {repo}/scripts/diffms_driver.py "
-        f"{src} {ckpt} {a.samples} {MSG_SIZES if 'msg' in a.ckpt else ''}",
+        f"{src} {ckpt} {a.samples} {MSG_SIZES if 'msg' in a.ckpt else ''}"
+        f"{f' model.diffusion_steps={a.steps}' if a.steps else ''}",
         cwd=src,
     )
 

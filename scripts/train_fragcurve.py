@@ -58,6 +58,7 @@ def main() -> None:
         action="store_true",
         help="keep stepped-energy spectra (default: single-energy spectra only, user 2026-11-21)",
     )
+    ap.add_argument("--force-train", default="", help="parquet with ik14: never held out")
     ap.add_argument("--init", default="", help="start from this checkpoint's weights")
     ap.add_argument("--device", default="", help="cuda / cpu (default: cuda if available)")
     ap.add_argument(
@@ -194,6 +195,10 @@ def main() -> None:
         flush=True,
     )
     test = np.array([held_out(str(ik)) for ik in iks])
+    if a.force_train:  # these molecules always train (full-data model: validation structures)
+        ft = set(pd.read_parquet(a.force_train).ik14)
+        test &= ~np.isin(iks.astype(str), list(ft))
+        print(f"--force-train: {np.isin(iks.astype(str), list(ft)).sum()} molecules always train")
     use = np.random.default_rng(1).random(len(iks)) < a.share
     tr_m, te_m = np.flatnonzero(~test & use), np.flatnonzero(test & use)
     X = rz["x"].astype(np.float64)

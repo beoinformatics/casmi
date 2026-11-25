@@ -62,6 +62,7 @@ def select_multi_energy(
     molecules: str = "",
     any_energy: bool = False,
     skip_rows: set | None = None,
+    include_validation: bool = False,
 ):
     """Training molecules with usable single-energy spectra at >= ``min_energies`` distinct
     collision energies (same polarity and precursor), up to ``max_spectra`` of them each, one per
@@ -89,7 +90,8 @@ def select_multi_energy(
         ok &= m.adduct.isin(adducts).to_numpy()
     else:
         ok &= ~m.adduct.isin(["[M+Na]+", "[M+K]+"]).to_numpy()
-    ok &= ~m.ik14.isin(val).to_numpy()
+    if not include_validation:  # full-data models for the notebook only (never for the gate)
+        ok &= ~m.ik14.isin(val).to_numpy()
     if molecules:
         ok &= m.ik14.isin(set(pd.read_parquet(molecules).ik14)).to_numpy()
     m = m[ok].copy()
@@ -225,6 +227,11 @@ def main() -> None:
     ap.add_argument(
         "--any-energy", action="store_true", help="all usable spectra (replicates, unknown CE)"
     )
+    ap.add_argument(
+        "--include-validation",
+        action="store_true",
+        help="keep validation structures (full-data model for the notebook; invalidates the gate)",
+    )
     ap.add_argument("--skip-from", default="", help="glob of event files whose rows are done")
     ap.add_argument("--out", default="artifacts/fragevents")
     a = ap.parse_args()
@@ -246,6 +253,7 @@ def main() -> None:
             }
             if a.skip_from
             else None,
+            a.include_validation,
         )
     else:
         t = select_jobs(a.labels, a.structures, a.per_structure, a.seed)

@@ -82,6 +82,13 @@ def main() -> None:
     missing = [k for k in own if k not in state]
     unexpected = [k for k in state if k not in own]
     shape = [k for k in own if k in state and state[k].shape != own[k].shape]
+    # a model.diffusion_steps override (speed test) changes only the noise-schedule buffers, which
+    # the model recomputes from the step count; keep the recomputed ones, everything else strict
+    resched = [k for k in shape if k.startswith("noise_schedule.")]
+    if resched and any(o.startswith("model.diffusion_steps=") for o in extra_overrides):
+        print(f"noise schedule recomputed for the step override: {resched}", flush=True)
+        shape = [k for k in shape if k not in resched]
+        state = {k: (own[k] if k in resched else v) for k, v in state.items()}
     print(
         f"weights: {len(own)} model tensors, missing {len(missing)}, unexpected {len(unexpected)}, "
         f"shape mismatches {len(shape)}",

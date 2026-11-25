@@ -23,6 +23,7 @@ import json
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
@@ -286,6 +287,13 @@ class Learned(Baseline):
         self.qinfo_rows = []
         # diag: classic greedy fragment assignment (MetFrag-style) for every window candidate
         diag_frag = cfg.pop("diag_frag", False)
+        # top-k rescorers as in the Kaggle pipeline (casmi.pipeline.attach_rescorers); paths are
+        # relative to artifacts/ like the pipeline cfg (build/cfg_026c.json)
+        phys = {
+            k: cfg.pop(k)
+            for k in ("learned_physics", "formula_word", "barriers", "bond_table", "variants")
+            if k in cfg
+        }
         if "rerank_adducts" in cfg:
             cfg["rerank_adducts"] = tuple(cfg["rerank_adducts"])
         lcfg = LearnedConfig(**cfg)
@@ -315,6 +323,10 @@ class Learned(Baseline):
         self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
         if model2:
             self.learned.second = load_model(model2)[0]
+        if lcfg.physics_weight > 0 or lcfg.physics2_weight > 0:
+            from casmi.pipeline import attach_rescorers
+
+            attach_rescorers(self.learned, Path("artifacts"), phys)
         if subform_model:
             from casmi.candidates.subform_scorer import SubformScorer
 
@@ -692,6 +704,9 @@ def main() -> None:
         default="artifacts/db_full/candidates.parquet",
         help="DB used to define doc-poor structures for c2h",
     )
+    ap.add_argument(
+        "--interleave", action="store_true", help="alternate queries of the splits (interim use)"
+    )
     args = ap.parse_args()
 
     t0 = time.time()
@@ -708,6 +723,9 @@ def main() -> None:
             step = max(1, len(qs) // args.max_queries_per_split)
             keep += qs[::step][: args.max_queries_per_split]
         queries = keep
+    if args.interleave:  # alternate the splits: interim results cover every split early
+        by = [[q for q in queries if q.split == sp] for sp in args.splits]
+        queries = [q for grp in zip_longest(*by) for q in grp if q is not None]
     if args.shard:
         si, sn = (int(x) for x in args.shard.split("/"))
         queries = queries[si::sn]

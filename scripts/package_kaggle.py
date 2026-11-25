@@ -162,6 +162,10 @@ def main() -> None:
         action="store_true",
         help="ship models in the separate small dataset casmi26-models (fast to version)",
     )
+    ap.add_argument("--gpu", action="store_true", help="notebook on a GPU (ICEBERG probe)")
+    ap.add_argument(
+        "--extra-sources", nargs="*", default=[], help="more Kaggle datasets to attach (owner/slug)"
+    )
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
     art, out = Path(args.artifacts), Path(args.out)
@@ -252,7 +256,9 @@ def main() -> None:
             # weights + config, and small tables (e.g. models/physics_v1: bond barriers)
             d = art / "models" / m
             names = {"model.pt", "config.json"} | {
-                f.name for f in d.iterdir() if f.suffix in (".parquet", ".json") and f.is_file()
+                f.name
+                for f in d.iterdir()
+                if f.suffix in (".parquet", ".json", ".npy") and f.is_file()
             }
             for f in sorted(names):
                 if (d / f).exists():
@@ -375,9 +381,9 @@ def main() -> None:
                 "language": "python",
                 "kernel_type": "notebook",
                 "is_private": True,
-                "enable_gpu": False,
+                "enable_gpu": bool(args.gpu),
                 "enable_internet": False,
-                "dataset_sources": sources,
+                "dataset_sources": sources + list(args.extra_sources),
                 "competition_sources": [COMP],
                 "kernel_sources": [],
                 "model_sources": [],

@@ -2468,3 +2468,39 @@ LP 0.247, mean 0.246. Four hits: an anecdote; the bottleneck is generation.
 
 **Submissions 026a/b/c** (prior 0; meta/submissions/026*.md): ablation chain 025 -> 026a
 (prior 0) -> 026c (+ FW); 026b = FW alone. Pipeline FW scorer parity with the gate: exact.
+
+## 2026-11-24 (evening) — Soft-graph energy pre-check (inverse generation on a bond-order matrix)
+
+Question: would a cut-cost fragment energy (peak with heavy subformula F = atom subset m with F's
+element counts; cost mT L(B) m = bond order cut) guide a generator toward the truth?
+`scripts/softgraph_energy_check.py`, DiffMS pilot: 35 queries, truth vs 610 formula-correct wrong
+DiffMS samples, top 30 peaks, 10 ppm, same subformulas for all candidates; 275 s CPU.
+
+| energy (lower = predicted truth) | AUC truth < decoy (higher better, 0.5 none) | truth rank (lower better; random 9.71) | truth ranked 1st | Spearman(energy, Tanimoto) over decoys (negative good) |
+|---|---|---|---|---|
+| E_disc (integer m, <= 2 cleavage steps, miss 6) | **0.785** (P >= 0.7 decoys: 0.742) | 4.63 | 43 % | -0.008 |
+| E_relax (m in [0,1], convex QP) | 0.546 (P >= 0.7: 0.496) | 9.03 | 17 % | -0.059 |
+| explained share alone | 0.719 | 5.50 | — | +0.027 |
+
+Integrality gap on truths: median 3.0 (E_disc 3.48 vs E_relax 0.46): fractional memberships spread
+over the graph and cut almost nothing, so the relaxed energy loses the signal. The integer
+energy separates truth from DiffMS samples but is flat in Tanimoto among the wrong ones (no
+slope toward the truth). Conclusion: usable as a sample filter / discrete local-search objective;
+gradient guidance on a soft B needs a tighter relaxation (integrality penalty, fragment
+connectivity) before it is worth a GPU run.
+
+**DiffMS 50 vs 500 diffusion steps** (same 23 pilot queries, 30 samples each; `artifacts/diffms_fast_out`
+vs the first 30 pilot samples): valid 74 % vs 86 %, formula-correct 23 % vs 27 %, truth found 4/23 vs
+4/23, mean best Tanimoto 0.334 vs 0.355 (100 samples at 500 steps: 4/23, 0.393). **50 steps is usable.**
+Wall time ~0.9 vs ~2.0 s per sample (includes fixed overhead, possibly different GPUs): about 2x, not
+10x; time the sampling loop alone on a T4 before sizing the Kaggle budget.
+
+## 2026-11-24 (night) — Class-3 prior from PubChem formula coverage
+
+`scripts/class3_coverage_check.py`: 451,217 COCONUT structures vs full PubChem (artifacts/db_full,
+90M); label = not in PubChem (4.0 %, the class-3 kind). Feature n_pc = PubChem structures with
+the molecule's formula. P(not in PubChem): n_pc 0 -> 100 %, 1 -> 14 %, 2-4 -> 9.5 %, 5-19 -> 6.4 %,
+20-99 -> 4.4 %, 100-999 -> 3.1 %, 1000+ -> 2.8 %. AUC (0.5 none, higher better): -log(1+n_pc)
+0.640, coverage vs median of same heavy-atom count and DBE 0.648, size alone 0.590; within size
+bins 0.55-0.61 below 60 heavy atoms, **0.829 at >= 60**. A real but moderate router feature
+(strong for large molecules); needs the predicted formula at inference.

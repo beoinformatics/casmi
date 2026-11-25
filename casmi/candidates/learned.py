@@ -464,6 +464,10 @@ class LearnedRanker:
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 win = win.sort_values("score", ascending=False, kind="stable")
                 sc = win.score.to_numpy()
+                if self.diag and self.diag_win is not None:  # final score + slots taken by hits
+                    fin = dict(zip(win.ik14, win.score.astype(float), strict=True))
+                    self.diag_win["final"] = self.diag_win.ik14.map(fin)
+                    self.diag_win["n_lib_slots"] = len(out)
                 info["n_window"] = len(win)
                 info["top_score"] = float(sc[0])
                 info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
@@ -473,6 +477,7 @@ class LearnedRanker:
                     info["top"] = list(
                         zip(top.smiles, top.score.astype(float), top.ik14, strict=True)
                     )
+                    info["top_formula"] = top.formula.tolist()  # ICEBERG groups (pipeline)
                 if cfg.diversity > 0:
                     from casmi.candidates.slots import diversify
 

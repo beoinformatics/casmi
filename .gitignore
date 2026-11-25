@@ -4,11 +4,15 @@ claw*/
 .kaggle/
 kaggle.json
 access_token
+.DS_Store
 
 # competition data & built artifacts (CC BY-NC 4.0, never commit)
 data/
 artifacts/
-
+meta/
+meta/presentations/
+meta/chats/
+meta/submissions/
 # python
 __pycache__/
 *.egg-info/

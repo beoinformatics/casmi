@@ -56,3 +56,18 @@ changes to the validation splits always need explicit approval (AGENTS.md §5).
   per-molecule exception in the ranker kills the run. Next version: per-molecule try/except,
   fill remaining slots from the nearest masses in the full DB (any distance), last resort "C";
   downgrade the strict raises to warnings (the 013 tripwire has served its purpose).
+
+## Kaggle probe queue (user, 2026-11-25)
+
+Priority for the daily slots: **(1) new concepts, (2) new fine-tunes, (3) re-weightings of
+model combinations** — tier 3 only when slots are left in the second half of the day. Each
+probe is one change vs the current best (026c, LB 0.351) and gets its page with a prediction
+before submitting; each needs the user's OK.
+
+- **Tier 1, new concepts (not built yet):** ICEBERG fusion (z-sum with LP on the top 64; own
+  runner from ms-pred + official MassSpecGym weights); router class 1/2/3 with memorizer +
+  generalizer LP; class-3 coverage prior; soft-graph cut-cost energy as a score term.
+- **Tier 2, new fine-tunes:** LP fine-tuned on 122k molecules (`fragcurvecomb_ftmore`,
+  training 2026-11-25); FW v2 final (026d, submitted 2026-11-25); Dcut in place of D
+  (`build/cfg_026f.json` to write: model `models/peakatom_Dcut`, needs it in the models dataset).
+- **Tier 3, weightings:** FW weight 2 (`physics2_weight` 2.0).

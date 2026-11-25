@@ -3,6 +3,26 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-25 — The gate stops being a veto; the LB decides, slots get filled
+
+**Evidence:** 29 submissions in 12 days of 60 possible slots (none on 23 Nov, one on 17 and 22
+Nov). The within-formula gate underrated FW twice (026b, 026c: about +0.03 above prediction; FW
+gave our best LB, 0.351), and ideas were dropped on the gate alone without an LB test (v7
+ranking fine-tune, v6, depth-3 cuts, ICEBERG demoted, FW v2 nearly). Prior changes went the
+other way (004, 006, 026a). The gate's noise (about +-0.015..0.03 paired), its unlike-the-test
+molecules (public libraries, all in train) and its one-stage view mean it cannot predict LB moves
+at the 0.02 scale where most changes live; the LB itself is +-0.035. A gate run also takes about
+1 h, and waiting for it stalls the work (user, 2026-11-25).
+
+**Decision:** (1) the gate only screens for breakage and large regressions (clearly worse than
+about -0.05); anything that runs cleanly goes to the LB as a single-change probe. (2) Fill 4-5
+slots a day in the user's order: new concepts, then new fine-tunes, then re-weightings (queue in
+meta/BACKLOG.md). (3) Gate and validation runs are diagnostics (where the score is lost, why
+something works) and run in the background; nothing waits for them.
+
+**Would change it:** a gate variant that predicts LB differences across our paired submissions
+(full-pipeline MRR on timsTOF np queries is the candidate).
+
 ## 2026-11-24 — Development is measured without the documentation prior
 
 **Evidence:** on np_holdout c2 the PMID prior alone scores 0.81 and the model alone 0.30

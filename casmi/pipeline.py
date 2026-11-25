@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -207,6 +208,50 @@ def _profile_kw(art: Path, phys: dict) -> dict:
     return kw
 
 
+def attach_rescorers(learned, art: Path, phys: dict) -> None:
+    """Top-k rescore terms of a LearnedRanker: Learned Physics or the Simple Physics scorer
+    (``physics_weight``), and the formula-word model (``physics2_weight``). Shared by the Kaggle
+    pipeline and scripts/evaluate.py so validation runs score exactly what is submitted."""
+    lcfg = learned.cfg
+    if lcfg.physics_weight > 0 and phys.get("learned_physics"):
+        # Learned Physics (casmi.learned_physics; cfg "learned_physics": checkpoint under
+        # artifacts/): log-likelihood under the curve + comb network's synthetic spectra
+        from casmi.learned_physics import LearnedPhysicsScorer
+
+        learned.physics = LearnedPhysicsScorer(
+            str(art / phys["learned_physics"]),
+            str(art / phys.get("barriers", "cleave/bond_barriers")),
+            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
+            variants=str(art / phys["variants"]) if phys.get("variants") else "",
+        )
+        print(
+            f"physics rescore: Learned Physics {phys['learned_physics']}, "
+            f"weight {lcfg.physics_weight}, top {lcfg.physics_top}",
+            flush=True,
+        )
+    elif lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
+        from casmi.physics import PhysicsScorer
+
+        learned.physics = PhysicsScorer(
+            str(art / phys.get("barriers", "cleave/bond_barriers")),
+            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
+            variants=str(art / phys["variants"]) if phys.get("variants") else "",
+            **_profile_kw(art, phys),
+        )
+        print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
+    if lcfg.physics2_weight > 0 and phys.get("formula_word"):
+        # formula-word model (casmi.formula_word_scorer) as a second rescore term on the same
+        # top candidates; with physics_weight 0 it is the only rescore ("FW alone")
+        from casmi.formula_word_scorer import FormulaWordScorer
+
+        learned.physics2 = FormulaWordScorer(str(art / phys["formula_word"]))
+        print(
+            f"second rescore: formula-word {phys['formula_word']}, weight "
+            f"{lcfg.physics2_weight}, top {lcfg.physics_top}",
+            flush=True,
+        )
+
+
 def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     """cfg keys ranker/model/prior_weight/fusion pick the ranker; the rest is BaselineConfig.
     ``db_dir``: the artifacts subdirectory holding candidates.parquet and its fingerprints."""
@@ -350,43 +395,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             raise ValueError(f"model2 peak budget {p2} != model {p1}")
         learned.second = net2
         print(f"second model: {model2} ({mcfg2.get('n_params', '?')} params)", flush=True)
-    if lcfg.physics_weight > 0 and phys.get("learned_physics"):
-        # Learned Physics (casmi.learned_physics; cfg "learned_physics": checkpoint under
-        # artifacts/): log-likelihood under the curve + comb network's synthetic spectra
-        from casmi.learned_physics import LearnedPhysicsScorer
-
-        learned.physics = LearnedPhysicsScorer(
-            str(art / phys["learned_physics"]),
-            str(art / phys.get("barriers", "cleave/bond_barriers")),
-            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
-            variants=str(art / phys["variants"]) if phys.get("variants") else "",
-        )
-        print(
-            f"physics rescore: Learned Physics {phys['learned_physics']}, "
-            f"weight {lcfg.physics_weight}, top {lcfg.physics_top}",
-            flush=True,
-        )
-    elif lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
-        from casmi.physics import PhysicsScorer
-
-        learned.physics = PhysicsScorer(
-            str(art / phys.get("barriers", "cleave/bond_barriers")),
-            str(art / phys["bond_table"]) if phys.get("bond_table") else "",
-            variants=str(art / phys["variants"]) if phys.get("variants") else "",
-            **_profile_kw(art, phys),
-        )
-        print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
-    if lcfg.physics2_weight > 0 and phys.get("formula_word"):
-        # formula-word model (casmi.formula_word_scorer) as a second rescore term on the same
-        # top candidates; with physics_weight 0 it is the only rescore ("FW alone")
-        from casmi.formula_word_scorer import FormulaWordScorer
-
-        learned.physics2 = FormulaWordScorer(str(art / phys["formula_word"]))
-        print(
-            f"second rescore: formula-word {phys['formula_word']}, weight "
-            f"{lcfg.physics2_weight}, top {lcfg.physics_top}",
-            flush=True,
-        )
+    attach_rescorers(learned, art, phys)
     if kind == "learned":
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
@@ -445,6 +454,52 @@ def with_tier2(main, art: Path, lib, st, bcfg, lcfg, net, tier2_db, slots, gate)
     return TieredRanker(main, t2, tcfg)
 
 
+def iceberg_rerank(rows, ice_lists, test, ice_cfg: dict, elapsed_s: float):
+    """ICEBERG re-sort of same-formula groups (see cfg "iceberg" in run); returns new rows."""
+    import glob
+    import sys
+
+    t0 = time.time()
+    try:
+        hits = sorted(glob.glob("/kaggle/input/**/ice_runner.py", recursive=True), key=len)
+        pkg = ice_cfg.get("pkg") or (os.path.dirname(hits[0]) if hits else "")
+        if not pkg:
+            print("ICEBERG: package not found, order kept", flush=True)
+            return rows
+        sys.path.insert(0, pkg)
+        from fuse import build_ice_input, ice_candidates, rerank, run_ice
+
+        top_n, lam = int(ice_cfg.get("top_n", 40)), float(ice_cfg.get("lam", 1.0))
+        # leave 45 min of the 9 h limit for writing and slack
+        budget = min(float(ice_cfg.get("budget_s", 10800)), 9 * 3600 - elapsed_s - 2700)
+        cands = {m: ice_candidates(s, f, top_n) for m, (s, _, f) in ice_lists.items()}
+        cands = {m: c for m, c in cands.items() if c}
+        items = build_ice_input(test, cands)
+        n_sp = sum(len(it["spectra"]) for it in items)
+        print(f"ICEBERG: {len(items)} molecules, {sum(len(c) for c in cands.values())} "
+              f"candidates, {n_sp} covered spectra, budget {budget:.0f}s, package {pkg}",
+              flush=True)  # fmt: skip
+        if budget < 600:
+            print("ICEBERG: no time left, order kept", flush=True)
+            return rows
+        ice = run_ice(pkg, items, workdir="/tmp/ice_work", device=ice_cfg.get("device", "cuda"),
+                      budget_s=budget, site="/tmp/ice_site")  # fmt: skip
+        new, n_moved = [], 0
+        for mid, smi in rows:
+            if mid in ice_lists and ice.get(str(mid)):
+                s, sc, f = ice_lists[mid]
+                order = rerank(s, None, sc, f, ice[str(mid)], lam=lam, top_n=top_n)
+                n_moved += order != list(range(len(s)))
+                smi = ";".join(s[i] for i in order)
+            new.append((mid, smi))
+        print(f"ICEBERG: {len(ice)} molecules scored, {n_moved} lists re-ordered, lam {lam}, "
+              f"{time.time() - t0:.0f}s", flush=True)  # fmt: skip
+        return new
+    except Exception as e:  # the probe must never cost the submission
+        print(f"ICEBERG failed ({type(e).__name__}: {e}), order kept", flush=True)
+        return rows
+
+
 def run(
     test_path: str,
     artifacts: str,
@@ -495,11 +550,29 @@ def run(
     db_keep = cfg.pop("db_keep", [])
     if db_keep:
         print(f"candidate pool restricted to {db_keep}: {db.restrict(db_keep):,} rows", flush=True)
+    # cfg "pool_mask": artifacts path of a boolean .npy aligned with the DB rows; replaces db_keep
+    # (026j: train minus enveda-180-only synthetics, + COCONUT, + NP-database depositors)
+    pool_mask = cfg.pop("pool_mask", "")
+    if pool_mask:
+        pm = np.load(art / pool_mask)
+        if pm.dtype == np.uint8 and len(pm) == (len(db) + 7) // 8:  # np.packbits (90M-row DB)
+            pm = np.unpackbits(pm)[: len(db)]
+        if len(pm) != len(db):
+            raise ValueError(f"pool mask {pool_mask}: {len(pm):,} rows vs DB {len(db):,}")
+        db.keep = pm.astype(bool)
+        print(f"pool mask {pool_mask}: {int(db.keep.sum()):,} rows", flush=True)
     keep_mask = db.keep
     if probe:
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
+    # cfg "iceberg" (LB probe, 2026-11-25): {"lam", "top_n", "budget_s", "device"}. After all
+    # molecules are ranked, same-formula groups in each list's top_n are re-sorted by
+    # z(our score) + lam * z(ICEBERG entropy similarity), using the public casmi26-iceberg package
+    # (ms-pred ICEBERG, MassSpecGym weights) attached to the notebook; any failure keeps our order
+    ice_cfg = cfg.pop("iceberg", None)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
+    if ice_cfg and hasattr(ranker, "dump_top"):
+        ranker.dump_top = int(ice_cfg.get("top_n", 40))
     learned = ranker.__class__.__name__ in (
         "LearnedRanker",
         "FusionRanker",
@@ -537,6 +610,7 @@ def run(
     if limit:
         groups = groups[:limit]
     rows, diag, t1 = [], [], time.time()
+    ice_lists = {}  # mid -> (smiles, scores, formulas) of the final list (ICEBERG probe)
     n_errors = n_filled_nearest = n_last_resort = 0
     for i, (mid, g) in enumerate(groups, 1):
         if i % PROGRESS_EVERY == 0 or i == 1:
@@ -605,6 +679,15 @@ def run(
         if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
             out = []
         rows.append((mid, ";".join(out) if out else LAST_RESORT))
+        if ice_cfg and out:
+            pairs = zip(info.get("top", []), info.get("top_formula", []), strict=False)
+            top = {smi: (sc, f) for (smi, sc, _), f in pairs}
+            # library hits / fill entries get unique keys: they never move
+            ice_lists[mid] = (
+                list(out),
+                [top[s][0] if s in top else 0.0 for s in out],
+                [top[s][1] if s in top else f"_fixed{j}" for j, s in enumerate(out)],
+            )
         # per-molecule diagnostics (what the test looks like to the pipeline; no labels involved)
         diag.append(
             {
@@ -631,6 +714,8 @@ def run(
     )
     if strict and short > MAX_SHORT_LISTS:  # report only: a degraded list beats a crash
         print(f"WARNING: {short:.1%} of molecules have fewer than 25 guesses", flush=True)
+    if ice_cfg and ice_lists:
+        rows = iceberg_rerank(rows, ice_lists, test, ice_cfg, time.time() - t0)
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
     diag_path = Path(out_path).with_name("diagnostics.csv")

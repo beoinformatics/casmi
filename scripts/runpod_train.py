@@ -242,8 +242,11 @@ class Pod:
         # paid pod, 2026-11-19); --partial lets the retry resume
         args.insert(1, "--timeout=180")
         args += [*src, host + dst] if up else [host + src[0], dst]
-        for attempt in range(1, 4):
+        n_try = 6  # network drops recover; a retry resumes from --partial, never from zero
+        for attempt in range(1, n_try + 1):
             self.check_deadline()
+            if attempt > 1:
+                time.sleep(min(120, 15 * attempt))
             try:
                 r = subprocess.run(args, timeout=int(max(60, self.deadline - time.time())))
             except subprocess.TimeoutExpired:
@@ -253,7 +256,12 @@ class Pod:
                 return
             if r.returncode == 0:
                 return
-            log(f"rsync failed (code {r.returncode}), attempt {attempt}/3")
+            log(f"rsync failed (code {r.returncode}), attempt {attempt}/{n_try}")
+            if r.returncode == 11 and up:  # receiver write error: the 60 GB volume is full
+                log(
+                    "code 11 on upload usually means the shared volume is full: "
+                    "python scripts/volume_ls.py lists it"
+                )
         raise subprocess.CalledProcessError(r.returncode, args)
 
 
