@@ -141,7 +141,7 @@ def build_cache(events: Path, neg_keep: float = 1.0, seed: int = 0) -> None:
     first.sort()
     for k_ in list(out):  # one array at a time
         out[k_] = out[k_][first]
-    np.savez(cache / "rows.npz", **out)
+    np.savez_compressed(cache / "rows.npz", **out)  # ~10x smaller; read whole, never mmapped
     save_graphs(cache / "graphs.npz", [graphs[ik] for ik in keep], keep)
     print(
         f"cache built: {len(first)} rows ({len(key) - len(first)} duplicates dropped), "
@@ -157,7 +157,7 @@ def save_graphs(path: Path, graphs: list, iks) -> None:
     """
     n_atoms = np.array([g[0].shape[0] for g in graphs], np.int32)
     n_edges = np.array([g[1].shape[0] for g in graphs], np.int64)
-    np.savez(
+    np.savez_compressed(
         path,
         format=np.int32(2),
         n_atoms=n_atoms,

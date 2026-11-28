@@ -12,6 +12,7 @@ import numpy as np
 # ion-carrier labels for annotations (casmi.fragtable.CARRIERS offsets, rounded)
 CARRIER_NAMES = {1.007: "+H", -1.007: "-H", 22.989: "+Na", 38.963: "+K", 34.969: "+Cl"}
 
+ION_KEEPING_ADDUCTS = ("[M+Na]+", "[M+K]+", "[M+Cl]-")  # fragments may keep the ion
 COMB_PRIOR = None  # ablation (curve_gate --comb-prior): this H-shift pattern for every fragment
 
 
@@ -136,6 +137,7 @@ class LearnedPhysicsScorer:
         variants: str = "",
         max_heavy: int = 60,
         cache_size: int = 256,
+        adduct_model: str = "",
     ):
         from casmi.models.fragapp import load_curve_net
         from casmi.physics import PhysicsScorer
@@ -143,6 +145,17 @@ class LearnedPhysicsScorer:
         self.sc = PhysicsScorer(barriers, bond_table, variants=variants, cache_size=cache_size)
         self.net = load_curve_net(model)
         self.max_heavy = max_heavy
+        # carrier-head models (fragcurvecomb_adduct*) need each spectrum's adduct: the ranker sets
+        # self.adducts (query spectrum order) before scoring; other models ignore it
+        self.wants_adducts = hasattr(self.net, "carrier")
+        self.adducts: list[str] | None = None
+        # hybrid (28 Nov, gate_hybrid_w256_v4): an adduct-aware net only for the spectra whose
+        # adduct can stay on the fragment (Na+ / K+ / Cl-), the plain net for all others; curve
+        # gate within-formula MRR np 0.554 -> 0.570, nplib 0.675 -> 0.699 vs the plain net alone
+        self.adduct_net = load_curve_net(adduct_model) if adduct_model else None
+        if self.adduct_net is not None:
+            assert hasattr(self.adduct_net, "carrier"), "adduct_model needs a carrier head"
+            self.wants_adducts = True
 
     def score(self, smiles: str, spectra, depth: int | None = None) -> float:
         from rdkit import Chem
@@ -151,6 +164,7 @@ class LearnedPhysicsScorer:
         from casmi.io import low_precision
         from casmi.similarity import aligned, log_likelihood
 
+        self.last_each = np.full(len(spectra), np.nan)
         m = Chem.MolFromSmiles(smiles)
         if m is None or m.GetNumAtoms() > self.max_heavy:
             return np.nan
@@ -158,13 +172,21 @@ class LearnedPhysicsScorer:
         if t is None:
             return np.nan
         out = []
-        for mz, it, prec, sign, ce in spectra:
+        each = np.full(len(spectra), np.nan)  # per-spectrum scores (per-molecule combiner study)
+        for j, (mz, it, prec, sign, ce) in enumerate(spectra):
             mz, it = np.asarray(mz, float), np.asarray(it, float)
             if not len(mz) or low_precision(mz):  # the gate scores high-resolution spectra only
                 continue
+            ad = self.adducts[j] if self.wants_adducts and self.adducts else None
+            net = self.net
+            if self.adduct_net is not None:
+                net = self.adduct_net if ad in ION_KEEPING_ADDUCTS else self.net
+                ad = ad if net is self.adduct_net or hasattr(net, "carrier") else None
             z, v = curve_spectrum(
-                self.net, smiles, t, sign, prec, energy_per_dof(ce, prec, t.n_all)
+                net, smiles, t, sign, prec, energy_per_dof(ce, prec, t.n_all), adduct=ad
             )
             ob, pr = aligned(mz, it, z, v, prec)
             out.append(log_likelihood(ob, pr))
+            each[j] = out[-1]
+        self.last_each = each
         return float(np.nanmean(out)) if np.isfinite(out).any() else np.nan

@@ -137,6 +137,13 @@ def main() -> None:
         help="train only the comb head: trunk, curve head and 'other' slot frozen (from --init)",
     )
     ap.add_argument(
+        "--carrier-only",
+        action="store_true",
+        help="train only the carrier head (everything else frozen, from --init) on molecules "
+        "with carrier targets; early stop on the carrier's held-out BCE (28 Nov: adduct4's "
+        "carrier head overfit after epoch 3)",
+    )
+    ap.add_argument(
         "--cat-weight",
         type=float,
         default=1.0,
@@ -263,6 +270,16 @@ def main() -> None:
         frozen = [m for n_, m in net.named_children() if not n_.startswith("comb")]
         n_tr = sum(p_.numel() for p_ in net.parameters() if p_.requires_grad)
         print(f"frozen trunk + curve head: {n_tr:,} trainable parameters (comb head)")
+    if a.carrier_only:
+        assert a.init and a.adducts, "--carrier-only needs --init and --adducts"
+        for name, p_ in net.named_parameters():
+            if not name.startswith("carrier"):
+                p_.requires_grad_(False)
+        frozen = [m for n_, m in net.named_children() if not n_.startswith("carrier")]
+        n_tr = sum(p_.numel() for p_ in net.parameters() if p_.requires_grad)
+        tr_m = np.array([m for m in tr_m if has_cat[rows_of[m]].any()])
+        print(f"carrier only: {n_tr:,} trainable parameters, {len(tr_m)} training molecules "
+              "with carrier targets", flush=True)  # fmt: skip
     opt = torch.optim.AdamW(
         [p_ for p_ in net.parameters() if p_.requires_grad], lr=a.lr, weight_decay=a.wd
     )
@@ -649,6 +666,8 @@ def main() -> None:
         )
         heads = ("curve", "comb") if use_comb else ("curve",)
         heads = heads + (("carrier",) if a.adducts else ())
+        if a.carrier_only:
+            heads = ("carrier",)
         if all(head_stale[h] >= a.patience for h in heads):  # every head past its best
             print("  early stop")
             break

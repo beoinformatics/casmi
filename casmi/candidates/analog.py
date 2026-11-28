@@ -45,6 +45,12 @@ class AnalogConfig:
     # collision energies are known (0 = off); needs an index built with --ce-inst
     w_inst: float = 0.0
     ce_tau: float = 0.0
+    # cross-polarity analogs (28 Nov): negative query spectra also search the POSITIVE index rows,
+    # fragments shifted by the proton swap (neutral losses as they are); exact re-scoring with
+    # library.multi_shift_cosine over {proton swap, precursor difference}; similarities x
+    # cross_weight
+    cross_polarity: bool = False
+    cross_weight: float = 1.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -184,9 +190,10 @@ class AnalogIndex:
             allowed &= ~pd.Series(self.ik14).isin(exclude_ik14).to_numpy()
         self.allowed = allowed
 
-    def _proxy(self, mz, it, p: float, mode: str, mass: float):
+    def _proxy(self, mz, it, p: float, mode: str, mass: float, frag_shift: float = 0.0):
         """Proxy similarity of one query spectrum to every index row within the mass window of
-        its ion mode: (lo, scores) with scores aligned to rows[lo:lo + len(scores)]."""
+        ``mode``: (lo, scores) with scores aligned to rows[lo:lo + len(scores)]. ``frag_shift`` is
+        added to the query's fragment m/z (not to its neutral losses): cross-polarity search."""
         cfg = self.cfg
         mi = MODES.index(mode) if mode in MODES else 0
         a, b = self.mode_span[mi]
@@ -197,7 +204,7 @@ class AnalogIndex:
         mz = np.asarray(mz, np.float64)
         w = np.asarray(it, np.float32)
         s = np.zeros(hi - lo, np.float32)
-        for name, vals in (("frag", mz), ("nl", p - mz)):
+        for name, vals in (("frag", mz + frag_shift), ("nl", p - mz)):
             u, q = _vec(_bins(vals, cfg), w, self.n_bins)
             if u.size == 0:
                 continue
@@ -233,8 +240,15 @@ class AnalogIndex:
         best: dict[str, float] = {}
         lib_prec = lib.meta.precursor_mz.to_numpy() if lib is not None else None
         weigh = (cfg.w_inst > 0 or cfg.ce_tau > 0) and self.fam is not None
+        from casmi.candidates.library import PROTON_SWAP, multi_shift_cosine
+
+        passes = []  # (query index, spectrum, precursor, index mode, fragment shift, cross)
         for qi, ((mz, it), p, m) in enumerate(zip(spectra, precursor_mz, modes, strict=True)):
-            lo, s = self._proxy(mz, it, p, m, mass)
+            passes.append((qi, mz, it, p, m, 0.0, False))
+            if cfg.cross_polarity and m == "negative":
+                passes.append((qi, mz, it, p, "positive", -PROTON_SWAP, True))
+        for qi, mz, it, p, m, fshift, cross in passes:
+            lo, s = self._proxy(mz, it, p, m, mass, fshift)
             if not len(s):
                 continue
             if weigh:
@@ -251,12 +265,18 @@ class AnalogIndex:
                 for i in keep:
                     row = self.rows[lo + i]
                     lmz, lit = lib.spectrum(row)
-                    s[i] = modified_cosine(qmz, qit, lmz, lit, p - lib_prec[row], cfg.exact_tol)
+                    if cross:
+                        s[i] = multi_shift_cosine(qmz, qit, lmz, lit,
+                                                  [PROTON_SWAP, p - lib_prec[row]], cfg.exact_tol)  # fmt: skip  # noqa: E501
+                    else:
+                        s[i] = modified_cosine(qmz, qit, lmz, lit, p - lib_prec[row], cfg.exact_tol)  # noqa: E501
                 if weigh:
                     s[keep] *= comparability(
                         self.fam[lo + keep], self.ce[lo + keep], fam_q, ce_q, cfg
                     )
                 keep = keep[s[keep] >= cfg.min_sim]
+            if cross:
+                s = s * cfg.cross_weight
             for i in keep:
                 k = self.ik14[lo + i]
                 if s[i] > best.get(k, 0.0):

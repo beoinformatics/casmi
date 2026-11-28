@@ -32,6 +32,10 @@ class EncoderConfig:
     d_emb: int = 256  # shared embedding size
     fp_bits: int = 2048
     mol_hidden: int = 1024
+    # cross-polarity matcher v2 (28 Nov): per peak also the neutral piece m/z - carrier for the
+    # spectrum's adduct's two fragment carriers (casmi.candidates.library.FRAGMENT_CARRIERS), so a
+    # fragment has the same input in both polarities; forward() then needs ``carriers`` (B, 2)
+    piece_input: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -56,9 +60,8 @@ class SpectrumEncoder(nn.Module):
         self.cfg = cfg
         d = cfg.d_model
         self.fourier = Fourier(cfg.n_fourier, cfg.mz_min_period, cfg.mz_max_period)
-        self.peak_in = nn.Sequential(
-            nn.Linear(4 * cfg.n_fourier + 1, d), nn.GELU(), nn.Linear(d, d)
-        )
+        n_in = (8 if cfg.piece_input else 4) * cfg.n_fourier + 1
+        self.peak_in = nn.Sequential(nn.Linear(n_in, d), nn.GELU(), nn.Linear(d, d))
         self.adduct = nn.Embedding(len(feat.ADDUCTS), d)
         self.mode = nn.Embedding(len(feat.MODES), d)
         self.instrument = nn.Embedding(len(feat.INSTRUMENTS), d)
@@ -78,11 +81,16 @@ class SpectrumEncoder(nn.Module):
         self.norm = nn.LayerNorm(d)
         self.out = nn.Linear(d, cfg.d_emb)
 
-    def forward(self, peaks, mask, adduct, mode, instrument, ce, precursor_mz):
-        """peaks (B, P, 2), mask (B, P) bool; others (B,). Returns (B, d_emb), L2-normalised."""
+    def forward(self, peaks, mask, adduct, mode, instrument, ce, precursor_mz, carriers=None):
+        """peaks (B, P, 2), mask (B, P) bool; others (B,); carriers (B, 2) with piece_input.
+        Returns (B, d_emb), L2-normalised."""
         mz, it = peaks[..., 0], peaks[..., 1]
         loss = (precursor_mz.unsqueeze(-1) - mz).clamp(min=0)
-        x = torch.cat([self.fourier(mz), self.fourier(loss), it.unsqueeze(-1)], dim=-1)
+        parts = [self.fourier(mz), self.fourier(loss)]
+        if self.cfg.piece_input:
+            for c in (carriers[:, 0], carriers[:, 1]):
+                parts.append(self.fourier((mz - c.unsqueeze(-1)).clamp(min=0)))
+        x = torch.cat([*parts, it.unsqueeze(-1)], dim=-1)
         x = self.peak_in(x)
         known = (ce >= 0).float()
         meta = (

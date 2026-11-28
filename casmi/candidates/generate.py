@@ -90,6 +90,15 @@ TRANSFORMS: dict[str, tuple[float, list[str]]] = {
     "+C2H2O2 (glycolation)": (58.005479, ["[O;H1:1]>>[O:1]C(=O)CO"]),
     "+CH2O (hydroxymethylation)": (30.010565, ["[c;H1:1]>>[c:1]CO"]),
     "+Cl (chlorination)": (33.961028, ["[c;H1:1]>>[c:1]Cl"]),
+    # reverses of the one-way additions above (2026-11-26): removing an existing group has
+    # few sites, so these are the cheap direction
+    "-C2H4 (deethylation)": (-28.031300, ["[O:1][CH2][CH3]>>[O:1]", "[N:1][CH2][CH3]>>[N:1]"]),
+    "-O2 (dedihydroxylation)": (-31.989829, ["[C:1]([OH])[C:2][OH]>>[C:1][C:2]"]),
+    "-C9H6O2 (decoumaroylation)": (-146.036779, ["[O:1]C(=O)C=Cc1ccc([OH])cc1>>[O:1]"]),
+    "-C8H6O3 (degalloylation)": (-152.010959, ["[O:1]C(=O)c1cc([OH])c([OH])c([OH])c1>>[O:1]"]),
+    "-C2H2O2 (deglycolation)": (-58.005479, ["[O:1]C(=O)[CH2][OH]>>[O:1]"]),
+    "-CH2O (dehydroxymethylation)": (-30.010565, ["[c:1][CH2][OH]>>[c:1]"]),
+    "-Cl (dechlorination)": (-33.961028, ["[c:1]Cl>>[c:1]"]),
 }
 
 

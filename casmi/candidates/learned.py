@@ -20,6 +20,7 @@ from rdkit import Chem
 
 from casmi import chem
 from casmi.candidates.baseline import BaselineRanker, query_mass
+from casmi.candidates.library import cosine_greedy
 from casmi.models import featurize as F
 from casmi.models.encoders import ContrastiveModel, EncoderConfig
 
@@ -29,7 +30,12 @@ class LearnedConfig:
     ppm: float = 10.0
     tol: float = 0.01
     hit_threshold: float = 0.7
+    lib_sim: str = "cosine"  # library similarity: cosine | entropy (28 Nov, entropy_eval.py)
+    lib_agg: str = "mean"  # over query spectra: mean of best | max
     prior_weight: float = 0.0
+    # literature prior (27 Nov): + pmid_weight x z(log1p n_pmid) over the mass window, in units of
+    # the window score's std; also reorders library hits (cosine + 0.25 x pmid_weight x z)
+    pmid_weight: float = 0.0
     w_coconut: float = 1.0
     w_pmid: float = 0.2
     w_spectral: float = 0.0
@@ -64,6 +70,27 @@ class LearnedConfig:
     # second rescore term (e.g. the formula-word model next to Learned Physics), same top set
     # (chosen before either rescore), same z-sum rule; attached as LearnedRanker.physics2
     physics2_weight: float = 0.0
+    # analog vote (second engine, EXPERIMENTS 2026-11-26): score += vote_weight * std(score) *
+    # z(vote) over the whole window, vote = sim^4-weighted mean Tanimoto of each candidate to the
+    # query's library analogs (casmi.candidates.analog); attached as LearnedRanker.analog
+    vote_weight: float = 0.0
+    # cross-polarity term (28 Nov, scripts/xpol_window_eval2.py): negative query spectra vs the
+    # candidate's POSITIVE library spectra, x = best of cosine and precursor-shifted cosine;
+    # score += xpol_weight * std(score) * (x - xpol_center) / xpol_scale, 0 without positive
+    # references (center / scale = median / sd of wrong candidates: having references earns 0)
+    xpol_weight: float = 0.0
+    xpol_center: float = 0.076
+    xpol_scale: float = 0.186
+    # analog-derived candidates (casmi.candidates.generate, EXPERIMENTS 2026-11-26): products of
+    # the query's library analogs under a known modification matching the mass difference join
+    # the window (index < 0, fingerprint on the fly, no documentation); needs LearnedRanker.analog
+    generate: bool = False
+    gen_max_total: int = 200
+    # > 0: generated candidates do not compete in the window; the best gen_block_n of them (by
+    # score) are inserted as a block from this absolute list rank (public 0.509 tier geometry;
+    # EXPERIMENTS 2026-11-26: mixed costs nplib c2 -0.08, block from rank 3 -0.02)
+    gen_block_start: int = 0
+    gen_block_n: int = 8
     # validation only (c2/c3, the held-out truths of mask_spectral_std): the truth's
     # documentation counts (n_pmid, n_sid, n_syn) are set to its window's median, so a famous
     # validation compound (np splits: ~220 public spectra each) looks like an average candidate
@@ -81,6 +108,15 @@ def combine_scores(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         return a
     s = (a - a.mean()) / a.std() + (b - b.mean()) / b.std()
     return a.mean() + a.std() * (s - s.mean()) / (s.std() + 1e-12)
+
+
+def spectrum_floor_share(intensity) -> float:
+    """Share of peaks at the spectrum's lowest intensity level (within 5 %): detector-floor
+    peaks (single ion counts), common in negative-mode timsTOF spectra (27 Nov)."""
+    it = np.asarray(intensity, float)
+    if not len(it):
+        return float("nan")
+    return float(np.isclose(it, it.min(), rtol=0.05).mean())
 
 
 def _ce_float(v) -> float:
@@ -218,12 +254,20 @@ class LearnedRanker:
         self.fwd, self.frag = fwd, frag
         self.physics = None  # casmi.physics.PhysicsScorer (attach_physics)
         self.physics2 = None  # second rescore scorer (cfg physics2_weight)
+        self.analog = None  # AnalogIndex over this ranker's library layout (cfg vote_weight)
         # second scoring model (pipeline cfg "model2"): its window score is combined with the
         # first's by an equal-weight z-sum, rescaled to the first model's mean / std (so the
         # prior and physics weights keep their units); see combine_scores
         self.second = None
+        # Dcut-family ensemble (pipeline cfg "model_ensemble", 27 Nov): extra first-stage models;
+        # the first model's score becomes the mean window z-score over it and these, rescaled to
+        # its own mean / std, before the second model's z-sum
+        self.ensemble: list = []
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
         self.diag = False  # True: rank() keeps the scored window in self.diag_win
+        self.cache_mode = False  # True: score cache (all library cosines, hits kept in window)
+        self.spectrum_each = False  # True: also score each query spectrum alone (diag windows)
+        self.cache_lib = None
         self.diag_win = None
         self.dump_top = 0  # > 0: rank() puts the top rows (smiles, score, ik14) into info['top']
 
@@ -293,7 +337,10 @@ class LearnedRanker:
         peak-fragment cross-encoder when the model has one. -> (score, two-tower part)."""
         s = self.embed_spectra(spectra, precursor_mz, adducts, modes, ces, inst, model=model)
         mol = getattr(model, "score_cols", model.mol)(bits.to(self.device))
-        sim = self.cfg.model_weight * aggregate((s @ mol.T).cpu().numpy(), spectra, self.cfg.agg)
+        per = (s @ mol.T).cpu().numpy()  # (spectra, candidates) two-tower similarities
+        if model is self.model:
+            self.last_tt = per
+        sim = self.cfg.model_weight * aggregate(per, spectra, self.cfg.agg)
         sim_tt = sim
         if hasattr(model, "cross_rerank"):  # peak-fragment cross-encoder
             sim = model.cross_rerank(sim, win.smiles.to_numpy())
@@ -317,7 +364,18 @@ class LearnedRanker:
             e = _ce_float(c)
             sign = 1.0 if str(a).endswith("+") else -1.0
             specs.append((mz, it, float(p), sign, e if e > 0 else np.nan))
-        ph = np.array([scorer.score(s, specs) for s in smiles[top]])
+        if getattr(scorer, "wants_adducts", False):  # adduct-aware Learned Physics (carrier head)
+            scorer.adducts = [str(a) for a in adducts]
+        ph, each = [], []
+        for smi in smiles[top]:
+            ph.append(scorer.score(smi, specs))
+            each.append(getattr(scorer, "last_each", np.full(len(specs), np.nan)))
+        ph = np.array(ph)
+        if self.diag:  # per-spectrum scores of the rescored rows (per-molecule combiner study)
+            full = [None] * len(sim)
+            for i, e in zip(top, each, strict=True):
+                full[i] = np.asarray(e, float).round(5).tolist()
+            self.last_each = full
         phys = np.full(len(sim), np.nan)
         phys[top] = ph
         ok = np.isfinite(ph)
@@ -326,11 +384,109 @@ class LearnedRanker:
             sim[top] = sim[top] + weight * sim[top].std() * z
         return sim, phys
 
+    def query_analogs(self, spectra, precursor_mz, modes, mass):
+        """The query's library analogs with a known structure -> (similarities, SMILES)."""
+        base = self.base
+        an = self.analog.analogs(spectra, precursor_mz, modes, mass, lib=base.lib)
+        asmi = [base.smiles_of.get(k) for k in an.index]
+        ok = [j for j, s in enumerate(asmi) if s]
+        return an.iloc[ok], [asmi[j] for j in ok]
+
+    def generated(self, win, an, asmi, mass, seen_ik):
+        """Analog-derived candidates not already in the window or taken by library hits, as
+        window rows (index -1, -2, ...; documentation columns 0)."""
+        from casmi.candidates.generate import GenerateConfig, generate_candidates
+
+        if not len(an):
+            return win
+        amass = [self.analog.mass_of_ik.get(k, np.nan) for k in an.index]
+        gcfg = GenerateConfig(ppm=self.cfg.ppm, max_total=self.cfg.gen_max_total)
+        gen = generate_candidates(asmi, an.to_numpy(), amass, mass, gcfg)
+        if len(gen):
+            gen = gen[~gen.ik14.isin(seen_ik | set(win.ik14)) & ~gen.smiles.isin(set(win.smiles))]
+        if not len(gen):
+            return win
+        keep = ("ik14", "smiles", "formula", "mass")
+        gen = gen[list(keep)].assign(**{c: 0 for c in win.columns if c not in keep})
+        gen.index = -np.arange(1, len(gen) + 1)
+        gen = gen[list(win.columns)].astype({c: win[c].dtype for c in win.columns})
+        return pd.concat([win, gen]) if len(win) else gen
+
+    def window_fp(self, win) -> np.ndarray:
+        """Packed fingerprints of the window rows; generated rows (index < 0) on the fly."""
+        idx = win.index.to_numpy()
+        if (idx >= 0).all():
+            return np.asarray(self.fp[idx])
+        out = np.zeros((len(idx), self.fp.shape[1]), np.uint8)
+        out[idx >= 0] = np.asarray(self.fp[idx[idx >= 0]])
+        for j in np.flatnonzero(idx < 0):
+            f = F.fingerprint(win.smiles.iat[j])
+            if f is not None:
+                out[j] = f
+        return out
+
+    def vote_rescore(self, sim, win, spectra, precursor_mz, modes, mass, an=None, asmi=None):
+        """Analog vote z-sum over the whole window (see LearnedConfig.vote_weight)."""
+        from casmi.candidates.analog import vote
+
+        sim = np.asarray(sim, dtype=float).copy()
+        if an is None:
+            an, asmi = self.query_analogs(spectra, precursor_mz, modes, mass)
+        if not len(an):
+            return sim, np.zeros(len(sim))
+        v = np.asarray(vote(win.smiles.tolist(), an, asmi, self.analog.cfg.power), float)
+        if v.std() > 0 and sim.std() > 0:
+            sim = sim + self.cfg.vote_weight * sim.std() * (v - v.mean()) / v.std()
+        return sim, v
+
+    def xpol_rescore(self, sim, win, spectra, precursor_mz, modes, mass):
+        """Cross-polarity z-sum term (see LearnedConfig.xpol_weight) -> (sim, x per candidate)."""
+        cfg, lib = self.cfg, self.base.lib
+        x = np.full(len(win), np.nan)
+        nq = [j for j, md in enumerate(modes) if md == "negative" and len(spectra[j][0])]
+        st = self.__dict__.setdefault("xpol_stats", [0, 0, 0])  # molecules, active, candidates
+        if not nq:
+            return sim, x
+        st[0] += 1
+        rows = lib.window_rows(mass, cfg.ppm)
+        rows = rows[lib.mode[rows] == "positive"]
+        if not len(rows):
+            return sim, x
+        rik = lib.ik14_arr[rows]
+        pos = {k: i for i, k in enumerate(win.ik14.to_numpy())}
+        rng = np.random.default_rng(0)
+        prec = lib.meta.precursor_mz.to_numpy()
+        for k in set(rik) & set(pos):
+            rr = rows[rik == k]
+            if len(rr) > 32:
+                rr = rng.choice(rr, 32, replace=False)
+            best = 0.0
+            for r in rr:
+                rmz, rit = lib.spectrum(int(r))
+                pr = prec[r] if np.isfinite(prec[r]) else lib.mass_arr[r] + 1.007276
+                for j in nq:
+                    qmz, qit = spectra[j]
+                    best = max(best, cosine_greedy(qmz, qit, rmz, rit, cfg.tol),
+                               cosine_greedy(qmz, qit, rmz + (precursor_mz[j] - pr), rit, cfg.tol))  # fmt: skip  # noqa: E501
+            x[pos[k]] = best
+        n_x = int(np.isfinite(x).sum())
+        st[1] += n_x > 0
+        st[2] += n_x
+        u = np.where(np.isfinite(x), (x - cfg.xpol_center) / cfg.xpol_scale, 0.0)
+        sd = float(np.std(sim))
+        if sd > 0:
+            sim = np.asarray(sim, float) + cfg.xpol_weight * sd * u
+        return sim, x
+
     @torch.no_grad()
     def rank(self, precursor_mz, adducts, spectra, modes, ces, instruments):
         cfg, base = self.cfg, self.base
         m = query_mass(precursor_mz, adducts)
-        scores = base.lib.score_structures(spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol)
+        self.cache_lib = [] if self.cache_mode else None
+        scores = base.lib.score_structures(
+            spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol, collect=self.cache_lib,
+            sim=cfg.lib_sim, agg=cfg.lib_agg,
+        )
         hits = scores[scores >= cfg.hit_threshold]
         out, seen_ik, used_std = [], set(), set()
         info = {
@@ -356,6 +512,18 @@ class LearnedRanker:
                 seen_ik.add(k)
                 out.append(smi)
 
+        pm, pm0 = {}, 0.0
+        if cfg.pmid_weight > 0:  # literature prior: z of log1p(PMID count) over the mass window
+            w0 = base.db.query(m, ppm=cfg.ppm)
+            if len(w0) and "n_pmid" in w0:
+                lp = np.log1p(w0.n_pmid.to_numpy(float))
+                mu, sd = float(lp.mean()), float(lp.std()) or 1.0
+                pm, pm0 = dict(zip(w0.ik14, (lp - mu) / sd, strict=True)), -mu / sd
+            if len(hits) > 1 and pm:
+                zh = [max((pm.get(x, pm0) for x in base.std_of.get(k, [k])), default=pm0)
+                      for k in hits.index]  # fmt: skip
+                hits = pd.Series(hits.to_numpy(float) + 0.25 * cfg.pmid_weight * np.array(zh),
+                                 index=hits.index).sort_values(ascending=False)  # fmt: skip
         for k in hits.index:
             if len(out) >= cfg.n_out:
                 break
@@ -363,7 +531,9 @@ class LearnedRanker:
             used_std.update(base.std_of.get(k, []))
         if len(out) < cfg.n_out:
             win = base.db.query(m, ppm=cfg.ppm)
-            win = win[~win.ik14.isin(used_std | base.exclude_std)]
+            # score cache: library-hit structures stay in the window (merge studied offline)
+            drop = base.exclude_std if self.cache_mode else used_std | base.exclude_std
+            win = win[~win.ik14.isin(drop)]
             if base.mask_spectral_std and SPECTRAL_FLAGS[0] in win:
                 # validation c2/c3: the held-out structure has "no public spectra" by construction
                 mk = win.ik14.isin(base.mask_spectral_std).to_numpy()
@@ -378,26 +548,69 @@ class LearnedRanker:
                             if c in win
                         }
                     )
+            an = asmi = None
+            if self.analog is not None and (cfg.generate or cfg.vote_weight > 0):
+                an, asmi = self.query_analogs(spectra, precursor_mz, modes, m)
+            if cfg.generate and an is not None:
+                win = self.generated(win, an, asmi, m, seen_ik)
             if len(win):
-                bits = torch.from_numpy(F.unpack(np.asarray(self.fp[win.index.to_numpy()])))
+                wfp = self.window_fp(win)
+                bits = torch.from_numpy(F.unpack(wfp))
                 args = (bits, win, spectra, precursor_mz, adducts, modes, ces, instruments)
                 sim, sim_tt = self.model_scores(self.model, *args)
+                tt_keep = getattr(self, "last_tt", None)
+                if self.ensemble and len(sim) > 1:
+                    s0 = np.asarray(sim, float)
+                    zs = [(s0 - s0.mean()) / (s0.std() or 1.0)]
+                    for extra in self.ensemble:
+                        se = np.asarray(self.model_scores(extra, *args)[0], float)
+                        zs.append((se - se.mean()) / (se.std() or 1.0))
+                    zm = np.mean(zs, axis=0)
+                    sim = s0.mean() + s0.std() * (zm - zm.mean()) / (zm.std() + 1e-12)
                 sim2 = None
+                sim1 = np.asarray(sim, float)  # first model alone (rank-fusion diagnostics)
                 if self.second is not None:
                     sim2, _ = self.model_scores(self.second, *args)
                     sim = combine_scores(sim, sim2)
+                each1 = each2 = None
+                if self.spectrum_each and len(spectra) > 1:  # each spectrum alone (27 Nov)
+                    each1, each2 = [], []
+                    for j in range(len(spectra)):
+                        one = (bits, win, spectra[j : j + 1], precursor_mz[j : j + 1],
+                               adducts[j : j + 1], modes[j : j + 1],
+                               ces[j : j + 1] if ces is not None else None,
+                               None if instruments is None else instruments[j : j + 1])  # fmt: skip
+                        each1.append(np.asarray(self.model_scores(self.model, *one)[0], float))
+                        if self.second is not None:
+                            s2j = self.model_scores(self.second, *one)[0]
+                            each2.append(np.asarray(s2j, float))
+                    each1 = np.stack(each1, 1).round(5).tolist()
+                    each2 = np.stack(each2, 1).round(5).tolist() if each2 else None
+                self.last_tt = tt_keep
                 phys = np.full(len(sim), np.nan)
+                fw = None
                 top = np.argsort(-np.asarray(sim, float), kind="stable")[: cfg.physics_top]
                 pargs = (win.smiles.to_numpy(), spectra, precursor_mz, adducts, ces)
                 sim0 = np.asarray(sim, float)
+                phys_each = fw_each = None
                 if self.physics is not None and cfg.physics_weight > 0 and len(sim) > 1:
                     sim, phys = self.physics_rescore(sim, *pargs, top=top)
+                    phys_each = getattr(self, "last_each", None)
                 if self.physics2 is not None and cfg.physics2_weight > 0 and len(sim) > 1:
                     # z-sum with the pre-rescore std, as if both terms were added at once
-                    s2, _ = self.physics_rescore(
+                    s2, fw = self.physics_rescore(
                         sim0, *pargs, scorer=self.physics2, weight=cfg.physics2_weight, top=top
                     )
+                    fw_each = getattr(self, "last_each", None)
                     sim = np.asarray(sim, float) + (s2 - sim0)
+                vote_v = None
+                if self.analog is not None and cfg.vote_weight > 0 and len(sim) > 1:
+                    sim, vote_v = self.vote_rescore(
+                        sim, win, spectra, precursor_mz, modes, m, an, asmi
+                    )
+                xpol_v = None
+                if cfg.xpol_weight > 0 and len(sim) > 1:
+                    sim, xpol_v = self.xpol_rescore(sim, win, spectra, precursor_mz, modes, m)
                 if self.diag and self.subform is None:  # model score alone (channel diagnostics)
                     self.diag_win = pd.DataFrame(
                         {
@@ -409,10 +622,35 @@ class LearnedRanker:
                             "sim_pf": getattr(self.model, "last_cross", np.full(len(sim), np.nan)),
                             "prior": doc_prior(win, cfg),
                             "phys": phys,  # physics score (NaN outside the rescored top)
+                            "gen": win.index.to_numpy() < 0,  # analog-derived candidate
                         }
                     )
+                    self.diag_win["sim1"] = sim1  # first model's score alone
                     if sim2 is not None:
                         self.diag_win["sim2"] = sim2  # second model's score alone
+                    if fw is not None:
+                        self.diag_win["fw"] = fw  # second rescore term alone (NaN outside top)
+                    # per-spectrum scores (lists, query spectrum order; None outside the top)
+                    if phys_each is not None:
+                        self.diag_win["phys_each"] = phys_each
+                    if fw_each is not None:
+                        self.diag_win["fw_each"] = fw_each
+                    if each1 is not None:
+                        self.diag_win["dcut_each"] = each1  # first model on each spectrum alone
+                    if each2 is not None:
+                        self.diag_win["dphys_each"] = each2
+                    self.diag_win["tt_each"] = [r.round(5).tolist() for r in self.last_tt.T] \
+                        if getattr(self, "last_tt", None) is not None else None
+                    meta = {"modes": [str(x) for x in modes], "adducts": [str(x) for x in adducts],
+                            "ces": [_ce_float(v) for v in ces] if ces is not None else None,
+                            "n_peaks": [len(sp[0]) for sp in spectra],
+                            "floor_share": [spectrum_floor_share(x[1]) for x in spectra],
+                            }  # fmt: skip
+                    self.diag_win["spec_meta"] = json.dumps(meta)
+                    if vote_v is not None:
+                        self.diag_win["vote"] = vote_v  # analog vote alone
+                    if xpol_v is not None:
+                        self.diag_win["xpol"] = xpol_v  # cross-polarity cosine alone
                     ce = [_ce_float(v) for v in ces] if ces is not None else None
                     for name, fs in (getattr(self, "diag_frag", None) or {}).items():
                         # explained-intensity share, depth-weighted (casmi/fragment.py share_w)
@@ -422,7 +660,7 @@ class LearnedRanker:
                         ]
                         self.diag_win[f"{name}_share_w"] = v
                 if self.diag and self.subform is not None:
-                    fpw = np.asarray(self.fp[win.index.to_numpy()])
+                    fpw = wfp
                     d = self.subform.score(
                         win.formula.to_numpy(),
                         fpw,
@@ -449,7 +687,7 @@ class LearnedRanker:
                 if cfg.subform_weight > 0 and self.subform is not None:
                     ll = self.subform.score(
                         win.formula.to_numpy(),
-                        np.asarray(self.fp[win.index.to_numpy()]),
+                        wfp,
                         spectra,
                         precursor_mz,
                         adducts,
@@ -460,6 +698,9 @@ class LearnedRanker:
                     if np.isfinite(ll).sum() > 1:
                         z = (ll - np.nanmean(ll)) / (np.nanstd(ll) + 1e-6)
                         sim = sim + cfg.subform_weight * np.nan_to_num(z, nan=-3.0)
+                if cfg.pmid_weight > 0 and pm and len(sim) > 1:
+                    zp = np.array([pm.get(k, pm0) for k in win.ik14])
+                    sim = sim + cfg.pmid_weight * float(np.std(sim)) * zp
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 win = win.sort_values("score", ascending=False, kind="stable")
@@ -481,8 +722,13 @@ class LearnedRanker:
                 if cfg.diversity > 0:
                     from casmi.candidates.slots import diversify
 
-                    fps = np.asarray(self.fp[win.index.to_numpy()])
+                    fps = self.window_fp(win)  # win is re-sorted: not wfp's order
                     smiles = smiles[diversify(sc, fps, cfg.diversity, cfg.n_out - len(out))]
+                if cfg.gen_block_start > 0:  # generated rows only as a block from that rank
+                    isg = win.index.to_numpy() < 0
+                    pos = max(cfg.gen_block_start - 1 - len(out), 0)
+                    keep, gen = smiles[~isg], smiles[isg][: cfg.gen_block_n]
+                    smiles = np.concatenate([keep[:pos], gen, keep[pos:]])
                 for smi in smiles:
                     if len(out) >= cfg.n_out:
                         break

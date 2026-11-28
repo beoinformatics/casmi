@@ -141,6 +141,32 @@ def select_fragments(m, fr, bar, max_frags: int, with_logw: bool = False):
     return idx
 
 
+_MT_CACHE: OrderedDict = OrderedDict()  # shared across models (ensembles score the same rows)
+_MT_SEL_KEY: dict = {}
+
+
+def mol_tensors_cached(smiles: str, max_frags: int = 128, select: str | None = None, depth: int = 1,
+                       size: int = 2048):  # fmt: skip
+    """mol_tensors with a small LRU shared by all models in the process. The selection table is
+    keyed by its file content, so models with identical barrier tables share entries (27 Nov:
+    Dcut-family ensemble, four depth-2 members with the same table). Entries are read-only."""
+    if select is not None and select not in _MT_SEL_KEY:
+        import hashlib
+        from pathlib import Path
+
+        f = Path(str(select) + ".parquet")
+        _MT_SEL_KEY[select] = hashlib.md5(f.read_bytes()).hexdigest() if f.exists() else select
+    key = (smiles, max_frags, _MT_SEL_KEY.get(select), depth)
+    if key in _MT_CACHE:
+        _MT_CACHE.move_to_end(key)
+        return _MT_CACHE[key]
+    m = mol_tensors(smiles, max_frags, select, depth)
+    _MT_CACHE[key] = m
+    while len(_MT_CACHE) > size:
+        _MT_CACHE.popitem(last=False)
+    return m
+
+
 def mol_tensors(smiles: str, max_frags: int = 128, select: str | None = None, depth: int = 1):
     """Heavy-atom graph + single-cleavage fragments, or None (unparsable / > 80 heavy atoms).
     Returns dict: x (n, N_ATOM_FEAT) float32, edges (E, 3) int16 [u, v, bond type],
@@ -723,7 +749,8 @@ class PeakAtomModel(nn.Module):
             idx = top[s0 : s0 + chunk]
             sel = self.barrier_path() if self.cfg.frag_select else None
             mols = [
-                mol_tensors(smiles[i], self.cfg.max_frags, sel, self.cfg.frag_depth) for i in idx
+                mol_tensors_cached(smiles[i], self.cfg.max_frags, sel, self.cfg.frag_depth)
+                for i in idx
             ]
             if self.cfg.d2:
                 bar = self.d2_table()

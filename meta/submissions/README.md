@@ -44,3 +44,34 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 026d | 2026-11-25 | [026d-formula-word-v2](026d-formula-word-v2.md) | gate: v2 −0.007 vs v1 in the 026c combination | 0.342 | −0.009 vs 026c (noise) | 026c with formula-word v2 final | scored |
 | 026k | 2026-11-25 | [026k-np-pool-full](026k-np-pool-full.md) | pool: np answers covered 95.5 % (vs 94.3 %), median window 51 (vs 59) | **0.361** | +0.010 vs 026c; best own | 026c with NP pool DB (638k: train − e180-only + COCONUT + 117k NP depositors) | scored |
 | 026l | 2026-11-25 | [026l-lp-ftmore](026l-lp-ftmore.md) | gate: LP fine-tune −0.017 vs w256 in combination | 0.338 | −0.013 vs 026c (noise) | 026c with Learned Physics fine-tuned on 122k molecules | scored |
+| 026m | 2026-11-25 | [026m-np-pool-lp-ftmore](026m-np-pool-lp-ftmore.md) | gate: LP fine-tune −0.017 vs w256 | 0.351 | −0.010 vs 026k (noise) | 026k with Learned Physics fine-tuned on 122k molecules | scored |
+| 026p | 2026-11-25 | [026p-lib-threshold-085](026p-lib-threshold-085.md) | stage breakdown: library slots cost c2 queries 0.24 (np) / 0.39 (nplib) | 0.346 | −0.015 vs 026k (noise) | 026k with library-hit threshold 0.85 | scored |
+| 026n | 2026-11-26 | [026n-np-pool-pmid5](026n-np-pool-pmid5.md) | pool: + PubChem PMID ≥ 5 (975,653 rows) | 0.356 | −0.005 vs 026k | 026k + PMID ≥ 5 pool | scored |
+| 026o | 2026-11-26 | [026o-np-pool-iceberg](026o-np-pool-iceberg.md) | local within-formula MRR ICEBERG 0.690 vs LP 0.555 | 0.372 | +0.011 vs 026k | 026k + ICEBERG (public pkg) top 40 lam 1 | scored |
+| 026q | 2026-11-26 | [026q-fraghub-library](026q-fraghub-library.md) | + 86k FragHub spectra / 35k structures | 0.361 | ±0.000 vs 026k | 026k + FragHub library | scored |
+| 026r | 2026-11-26 | [026r-dcut](026r-dcut.md) | gate: Dcut − D +0.024 within-formula | 0.368 | +0.007 vs 026k | 026k with Dcut for D | scored |
+| 026s | 2026-11-26 | [026s-dcut-d2](026s-dcut-d2.md) | holdout cross-entropy 0.180 vs Dcut 0.197 | 0.366 | | 026k with Dcut-d2 for D | shipped |
+| 026t | 2026-11-26 | [026t-dcut-d2att](026t-dcut-d2att.md) | holdout cross-entropy 0.168 vs Dcut 0.197 | 0.363 | | 026k with Dcut-d2att for D | shipped |
+| 026u | 2026-11-26 | [026u-dcut-iceberg-top100-lam1](026u-dcut-iceberg-top100-lam1.md) | 026o +0.011, 026r +0.007 | **0.371** | | 026r + ICEBERG top 100 lam 1 | +0.003 vs 026r: ICEBERG adds nothing on Dcut |
+| 026v | 2026-11-26 | [026v-dcut-iceberg-top40-lam2](026v-dcut-iceberg-top40-lam2.md) | 026o +0.011, 026r +0.007 | – | | 026r + ICEBERG top 40 lam 2 | shipped |
+| 026w | 2026-11-26 | [026w-dcut-analog-vote](026w-dcut-analog-vote.md) | windows: + vote 0.5 np +0.052 / nplib +0.024 on the full stack | 0.360 | | 026r + analog vote 0.5 | shipped |
+| 026x | 2026-11-26 | [026x-analog-generation](026x-analog-generation.md) | np_holdout c3 MRR 0.235 (75 q) vs ~0 | – | | 026w + analog generation | shipped |
+| 026y | 2026-11-26 | [026y-weak-stratum-diagnostic](026y-weak-stratum-diagnostic.md) | diagnostic (weak-stratum share of 026r) | 0.127 | | 026r, weak stratum only | shipped |
+| 026x2 | 2026-11-26 | [026x-analog-generation](026x-analog-generation.md) | block from rank 3: c2 nplib −0.02, c3 +0.06/+0.10 | 0.358 | | 026w + generation as a rank-3 block | shipped |
+| 027a | 2026-11-28 | [027a-pmid-prior](027a-pmid-prior.md) | cache: np c1 +0.064 / c2 +0.153 top-1 (documented-answer bias) | – | | 026r + literature prior 0.15 | held (5th slot, by hand) |
+| 027b | 2026-11-29 | [027b-lp-max-heavy-80](027b-lp-max-heavy-80.md) | LP silent on 4 % of np answers | – | | 026r + LP max_heavy 80 | moved to 29 Nov |
+| 027c | 2026-11-29 | [027c-fw-0.5](027c-fw-0.5.md) | z-sum rebuild np +0.008 / nplib +0.022 | – | | 026r with FW 0.5 | moved to 29 Nov |
+| 026z1 | 2026-11-28 | [026y-weak-stratum-diagnostic](026y-weak-stratum-diagnostic.md) | diagnostic (negative-mode molecules only) | 0.224 | | 026r, neg-mode only | scored |
+| 026z2 | 2026-11-28 | [026y-weak-stratum-diagnostic](026y-weak-stratum-diagnostic.md) | diagnostic (positive, cos >= 0.825 only) | 0.016 | | 026r, strong positive only | scored |
+| 026z3 | 2026-11-28 | [026z3-ref-negative-mode](026z3-ref-negative-mode.md) | REF diagnostic: public notebook, negative-mode molecules only (vs 026z1) | 0.311 | | public 0.488, neg-mode only | scored |
+| 027d | 2026-11-28 | [027d-out-of-pool](027d-out-of-pool.md) | diagnostic: only candidates outside the 638k pool (2.30M rows), no hits, no fill | 0.007 | | 026r stack, out-of-pool only | scored |
+| 027e | 2026-11-28 | [027e-dcut-ensemble](027e-dcut-ensemble.md) | model alone within-formula np 0.566 -> 0.622, rank 1 +8 of 125 | 0.372 | | 026r with a 6-model Dcut ensemble | scored (+0.004 vs 026r, noise; 48 s/molecule) |
+| 027f | 2026-11-29 | [027f-ensemble-pmid](027f-ensemble-pmid.md) | none (combination of 027a + 027e) | – | | 027e + pmid prior 0.15 | |
+| 028a | 2026-11-29 | [028a-hit-threshold-09](028a-hit-threshold-09.md) | none (LB probe) | – | | 026r, hit threshold 0.7 -> 0.9 | |
+| 028b | 2026-11-29 | [028b-hit-threshold-09-neg](028b-hit-threshold-09-neg.md) | diagnostic, vs 026z1 0.224 | – | | 028a, neg-mode only | |
+| 028c | 2026-11-29 | [028c-entropy-similarity](028c-entropy-similarity.md) | c1 AUC true vs false hit 0.864 -> 0.895 | – | | 026r, entropy similarity, max | |
+| 028d | 2026-11-29 | [028d-cross-polarity-neg](028d-cross-polarity-neg.md) | vs 026r 0.368; window top-1 0.444 -> 0.607 (neg queries, answer neg refs removed) | – | | 026r + cross-polarity term | |
+| 028e | 2026-11-29 | [028e-lp-adduct-aware](028e-lp-adduct-aware.md) | curve gate np +0.021 / nplib -0.017 within-formula MRR; Na/K/Cl queries np +0.016, nplib +0.046 | – | | 026r with adduct-aware Learned Physics | |
+| 028f | 2026-11-29 | [028f-lp-adduct-xpol](028f-lp-adduct-xpol.md) | none (028d + 028e) | – | | 026r + adduct-aware LP + cross-polarity term | |
+| 028g | 2026-11-29 | [028g-lp-hybrid](028g-lp-hybrid.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | – | | 026r + hybrid Learned Physics (adduct4c for Na/K/Cl spectra) | |
+| 028h | 2026-11-29 | [028h-lp-hybrid-xpol](028h-lp-hybrid-xpol.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | – | | 028g + cross-polarity term | |

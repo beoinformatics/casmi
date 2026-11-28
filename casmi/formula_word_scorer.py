@@ -58,8 +58,9 @@ class FormulaWordScorer:
         if g is None:
             return np.nan
         mw, f = Descriptors.ExactMolWt(m), CalcMolFormula(m)
-        items = []
-        for mz, it, prec, sign, ce in spectra:
+        items, idx = [], []
+        self.last_each = np.full(len(spectra), np.nan)  # per-spectrum scores
+        for j, (mz, it, prec, sign, ce) in enumerate(spectra):
             mz, it = np.asarray(mz, float), np.asarray(it, float)
             if not len(mz) or low_precision(mz):
                 continue
@@ -76,7 +77,10 @@ class FormulaWordScorer:
             )  # fmt: skip
             if ex is not None:
                 items.append(ex)
+                idx.append(j)
         if not items:
             return np.nan
         with torch.no_grad():
-            return float(spectrum_ll(self.model, collate(items)).mean())
+            ll = spectrum_ll(self.model, collate(items)).cpu().numpy()
+        self.last_each[idx] = ll
+        return float(ll.mean())

@@ -86,7 +86,13 @@ class PeakAtomSampler(ContrastiveSampler):
         b = self.batch_merged(holdout)
         n, k = b["neg_row"].shape
         ns = self.pcfg.n_sample
-        xsel = np.stack([self.rng.choice(k, size=ns, replace=False) for _ in range(n)])
+        w = getattr(self, "neg_w", None)
+        if w is None or holdout:  # holdout batches stay uniform (comparable across runs)
+            xsel = np.stack([self.rng.choice(k, size=ns, replace=False) for _ in range(n)])
+        else:  # negatives that sit in the inference pool are drawn neg_pool_bias x as often
+            pw = w[b["neg_row"]]
+            pw = pw / pw.sum(1, keepdims=True)
+            xsel = np.stack([self.rng.choice(k, size=ns, replace=False, p=pw[i]) for i in range(n)])
         rows = np.concatenate([b["pos_row"][:, None], np.take_along_axis(b["neg_row"], xsel, 1)], 1)
         mols = [self.molcache.get(int(r)) for r in rows.ravel()]
         if self.bar is not None:
@@ -196,6 +202,12 @@ def main() -> None:
     ap.add_argument("--peak-self", action="store_true", help="peak self-attention per cross layer")
     ap.add_argument("--n-sample", type=int, default=23, help="window negatives with graphs")
     ap.add_argument("--n-cross", type=int, default=15, help="hardest of those in the cross loss")
+    ap.add_argument("--neg-pool", default="", help="parquet (ik14): inference candidate pool")
+    ap.add_argument("--mode-only", default="", choices=("", "negative", "positive"),
+                    help="train on spectra of one ionization mode only")  # fmt: skip
+    ap.add_argument("--resume-weights", default="", help="full model.pt to start from (fine-tune)")
+    ap.add_argument("--neg-pool-bias", type=float, default=1.0,
+                    help="weight of window negatives inside --neg-pool (1 = uniform)")  # fmt: skip
     ap.add_argument("--eval-batches", type=int, default=16, help="fixed holdout batches")
     ap.add_argument("--sinkhorn", type=int, default=0, help="Sinkhorn rounds per cross layer")
     ap.add_argument("--frag-cap", type=float, default=2.0, help="assignment units per fragment")
@@ -281,6 +293,7 @@ def main() -> None:
         e180_weight=ia["e180_weight"],
         peak_dropout=ia["peak_dropout"],
         seed=args.seed,
+        mode_only=args.mode_only,
         struct_meta=args.struct_meta,
         exclude_val_sim=ia["exclude_val_sim"],
         holdout_by_family=ia["holdout_by_family"],
@@ -297,6 +310,15 @@ def main() -> None:
     fp = np.load(args.fp, mmap_mode="r")
     sampler = PeakAtomSampler(lib, fp, args.index, scfg)
     sampler.merge_cfg = mcfg
+    if args.neg_pool and args.neg_pool_bias != 1.0:
+        import pyarrow.parquet as pq
+
+        pool = set(pq.read_table(args.neg_pool, columns=["ik14"]).column("ik14").to_pylist())
+        dbk = pq.read_table(args.db, columns=["ik14"]).column("ik14").to_pylist()
+        inp = np.fromiter((k in pool for k in dbk), bool, len(dbk))
+        sampler.neg_w = np.where(inp, args.neg_pool_bias, 1.0)
+        print(f"negatives: {inp.mean():.1%} of DB rows in {args.neg_pool}, weight "
+              f"{args.neg_pool_bias:g}", flush=True)  # fmt: skip
     if args.molstore_from and not (Path(args.molstore) / "info.json").exists():
         # a store built once on the network volume (user, 2026-11-24): copy it to local disk
         # (memmapped random reads from the network file system would starve the loaders)
@@ -316,6 +338,9 @@ def main() -> None:
 
     model = PeakAtomModel(mcfg, pcfg)
     model.base.load_state_dict(torch.load(init / "model.pt", map_location="cpu"))
+    if args.resume_weights:  # fine-tune a trained peak-atom model (same flags as its run)
+        model.load_state_dict(torch.load(args.resume_weights, map_location="cpu"))
+        print(f"weights from {args.resume_weights}", flush=True)
     model = model.to(device)
     base = list(model.base.parameters())
     ids = {id(p) for p in base}

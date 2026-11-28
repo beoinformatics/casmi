@@ -19,6 +19,7 @@ Predictors implement ``prepare(ctx)`` and ``predict(query) -> list[str]`` (best 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -46,6 +47,10 @@ ALL_CONDITIONS = ("c1", "c2", "c3", "c1s", "c2h", "c2e", "c1x")
 CONTEXT_OF = {"c2h": "c2"}  # c2h reuses c2 predictions; only the scored subset differs
 SPARSE_REFS = 2
 PROGRESS_EVERY = 250
+
+
+# stand-in test.parquet: molecules with 1, 2, ..., 9 spectra (400 molecules, 1,213 spectra)
+TEST_SPECTRA_COUNTS = [55, 97, 99, 106, 24, 14, 2, 2, 1]
 
 
 @dataclass
@@ -280,10 +285,17 @@ class Learned(Baseline):
         cleave_model = cfg.pop("cleave_model", "")
         subform_model = cfg.pop("subform_model", "")
         model2 = cfg.pop("model2", "")  # second scoring model (equal-weight z-sum)
+        ensemble = cfg.pop("model_ensemble", [])  # extra first-stage models (z-mean)
+        # AnalogIndex dir for the analog vote / analog-derived candidates (cfg vote_weight,
+        # generate); masked per condition like the library (prepare)
+        analog_vote = cfg.pop("analog_vote", "")
+        analog_exact = cfg.pop("analog_exact", 300)
         cfg_diag = cfg.pop("diag_windows", "")  # parquet path: full scored windows (diagnostics)
         # parquet path: per-query library-search record (best cosine, hits, whether the top hit
         # is the truth) for class-detection diagnostics (2026-11-24)
         self.qinfo_path = cfg.pop("query_info", "")
+        self.cache_lib_path, self.cache_lib_rows = cfg.pop("cache_lib", ""), []
+        self._spectrum_each = bool(cfg.pop("spectrum_each", False))
         self.qinfo_rows = []
         # diag: classic greedy fragment assignment (MetFrag-style) for every window candidate
         diag_frag = cfg.pop("diag_frag", False)
@@ -291,7 +303,8 @@ class Learned(Baseline):
         # relative to artifacts/ like the pipeline cfg (build/cfg_026c.json)
         phys = {
             k: cfg.pop(k)
-            for k in ("learned_physics", "formula_word", "barriers", "bond_table", "variants")
+            for k in ("learned_physics", "formula_word", "barriers", "bond_table", "variants",
+                      "lp_max_heavy")  # fmt: skip
             if k in cfg
         }
         if "rerank_adducts" in cfg:
@@ -323,14 +336,28 @@ class Learned(Baseline):
         self.learned = LearnedRanker(self.ranker, fps, net, lcfg, fwd=fwd, frag=frag)
         if model2:
             self.learned.second = load_model(model2)[0]
+        self.learned.ensemble = [load_model(x)[0] for x in ensemble]
         if lcfg.physics_weight > 0 or lcfg.physics2_weight > 0:
             from casmi.pipeline import attach_rescorers
 
             attach_rescorers(self.learned, Path("artifacts"), phys)
+        if analog_vote:
+            from casmi.candidates.analog import AnalogConfig, AnalogIndex
+
+            acfg = AnalogConfig(exact_top_rows=analog_exact)
+            self.learned.analog = AnalogIndex(analog_vote, acfg)
+            if self.learned.analog.n_lib_rows != len(self.lib.meta):
+                raise ValueError(
+                    f"analog index {self.learned.analog.n_lib_rows:,} rows vs library"
+                    f" {len(self.lib.meta):,}"
+                )
         if subform_model:
             from casmi.candidates.subform_scorer import SubformScorer
 
             self.learned.subform = SubformScorer(subform_model)
+        if self.cache_lib_path:  # score cache: library cosines (+ hits kept in diag windows)
+            self.learned.cache_mode = True
+        self.learned.spectrum_each = self._spectrum_each
         self.diag_path, self.diag_rows = cfg_diag, []
         if cfg_diag:
             self.learned.diag = True
@@ -348,6 +375,9 @@ class Learned(Baseline):
     def prepare(self, ctx: Context) -> None:
         super().prepare(ctx)
         self._cond = ctx.condition
+        if self.learned.analog is not None:
+            public = ctx.condition in ("c1", "c1s", "c1x")
+            self.learned.analog.set_mask(ctx.library, None if public else ctx.extra["val_ik14"])
 
     def predict(self, q: Query) -> list[str]:
         spectra = [self.lib.spectrum(r) for r in q.rows]
@@ -369,6 +399,21 @@ class Learned(Baseline):
             if len(self.diag_rows) % 25 == 0:  # interim results: <path>.partial.parquet
                 part = Path(self.diag_path).with_suffix(".partial.parquet")
                 pd.concat(self.diag_rows, ignore_index=True).to_parquet(part, index=False)
+        if self.cache_lib_path and self.learned.cache_lib is not None:
+            c = pd.DataFrame(self.learned.cache_lib, columns=["ik14", "spec", "lib_row", "cos"])
+            lib = self.learned.base.lib
+            r = c.lib_row.to_numpy(dtype=np.int64)  # empty when no library spectra in the window
+            c = c.assign(
+                qid=q.qid, split=q.split, src=lib.src[r], adduct=lib.meta.adduct.to_numpy()[r],
+                extra=lib.is_extra[r], train_row=np.where(lib.is_extra[r], -1, r),
+            )  # fmt: skip
+            tr = np.where(c.extra, 0, c.train_row)  # main library rows = train rows
+            c["ce"] = np.where(c.extra, np.nan, np.asarray(self.ce, float)[tr])  # -1 unknown
+            c["instrument"] = np.where(c.extra, "", np.asarray(self.inst).astype(str)[tr])
+            self.cache_lib_rows.append(c)
+            if len(self.cache_lib_rows) % 25 == 0:
+                part = Path(self.cache_lib_path).with_suffix(".partial.parquet")
+                pd.concat(self.cache_lib_rows, ignore_index=True).to_parquet(part, index=False)
         if self.qinfo_path:
             answer = set(self.ranker.std_of.get(q.ik14, [])) | {q.ik14}
             top = info.get("lib_top", [])
@@ -400,6 +445,10 @@ class Learned(Baseline):
         return out
 
     def write_dump(self) -> None:
+        if getattr(self, "cache_lib_path", "") and self.cache_lib_rows:
+            pd.concat(self.cache_lib_rows, ignore_index=True).to_parquet(
+                self.cache_lib_path, index=False
+            )
         if getattr(self, "qinfo_path", "") and self.qinfo_rows:
             pd.DataFrame(self.qinfo_rows).to_parquet(self.qinfo_path, index=False)
         if getattr(self, "diag_path", "") and self.diag_rows:
@@ -705,6 +754,12 @@ def main() -> None:
         help="DB used to define doc-poor structures for c2h",
     )
     ap.add_argument(
+        "--test-like-spectra",
+        action="store_true",
+        help="random subset of each query's spectra, count drawn from the stand-in test's "
+        "spectra-per-molecule distribution (seeded by qid)",
+    )
+    ap.add_argument(
         "--interleave", action="store_true", help="alternate queries of the splits (interim use)"
     )
     args = ap.parse_args()
@@ -731,6 +786,18 @@ def main() -> None:
         queries = queries[si::sn]
         print(f"shard {si}/{sn}: {len(queries)} queries", flush=True)
         args.tag += f"_s{si}of{sn}"
+    if args.test_like_spectra:  # cut each query to a test-like number of spectra (27 Nov)
+        sizes = np.repeat(np.arange(1, 10), TEST_SPECTRA_COUNTS)
+        for q in queries:
+            rng = np.random.default_rng(int(hashlib.sha1(q.qid.encode()).hexdigest()[:8], 16))
+            k = int(rng.choice(sizes))
+            if len(q.rows) > k:
+                keep_i = np.sort(rng.choice(len(q.rows), size=k, replace=False))
+                q.rows, q.precursor_mz = q.rows[keep_i], q.precursor_mz[keep_i]
+                q.adducts = [q.adducts[i] for i in keep_i]
+        n = np.array([len(q.rows) for q in queries])
+        print(f"test-like spectra: per-query counts now {np.bincount(n)[1:].tolist()} (1, 2, ...)",
+              flush=True)  # fmt: skip
     doc = doc_flags(sd, args.doc_db)
     for q in queries:
         q.doc_poor = bool(doc.get(q.ik14, False))

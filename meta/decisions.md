@@ -3,6 +3,40 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-28 — Structural fixes first; knob-turning and external tools only after the LB median
+
+**Evidence:** the LB gap to the public reference sits in negative-mode molecules (026z1 0.224 vs
+026z3 0.311). Today's diagnosis: our library search ignored references of the other polarity (59 %
+of library structures are positive-only) and Learned Physics treated Na+/K+ fragments as
+protonated. Fixes 028d (cross-polarity term), 028g (hybrid Learned Physics), 028h (both) are queued
+for 29 Nov. Small refinements tested today (entropy for the term, FW off for negative spectra,
+learned matcher v2) give +2..+3 of 117 validation queries each.
+
+**Decision (user):** until the LB median is reached, slots go to new ideas that attack a diagnosed
+cause, not to knob tweaks or attribution probes. Once at the median: phase A, knob-turning (term
+weights, FW off for negative spectra, hit threshold 0.9, entropy, LP / FW weights, literature
+prior); phase B, select external tools after licence checks, as additions on top of the in-house
+stack (forward-model reranking overnight, bigger PubChem tier + popularity prior, pretrained
+embeddings). Finals chosen by hand; at least one fully in-house.
+
+**Would change it:** 028d / 028h flat on the LB (then the negative-mode gap lies elsewhere: false
+hits or the prior, and those become the next structural tests).
+
+## 2026-11-27 — Analog vote and generation off; the strong stratum gets the work
+
+**Evidence:** 026w (+ analog vote 0.5) LB 0.360 vs 026r 0.368; 026x2 (+ generated analogs from rank 3)
+0.358. Window validation had promised np +0.052 / nplib +0.024 for the vote. 026y: our weak stratum
+(library cosine < 0.825, positive only) scores 0.127, the same as the public 0.500 line; our strong
+stratum scores 0.241 vs their 0.373. In the weak stratum the answer is at rank 1 or missing (public
+reversal probe), so tools that reorder ranks 2-25 there cannot pay.
+
+**Decision:** no further analog-vote or generation slots (code stays, default off). 28 Nov slots go to
+splitting the strong stratum (026z1 negative mode, 026z2 positive hits >= 0.825) and to the np8
+fine-tunes; local work moves to library-hit ordering and negative-mode handling.
+
+**What would change it:** a strong-stratum diagnosis showing analog-based candidates fixing misses
+there (e.g. hits whose library structure is a near-isomer of the answer).
+
 ## 2026-11-25 — The gate stops being a veto; the LB decides, slots get filled
 
 **Evidence:** 29 submissions in 12 days of 60 possible slots (none on 23 Nov, one on 17 and 22

@@ -223,10 +223,18 @@ def attach_rescorers(learned, art: Path, phys: dict) -> None:
             str(art / phys.get("barriers", "cleave/bond_barriers")),
             str(art / phys["bond_table"]) if phys.get("bond_table") else "",
             variants=str(art / phys["variants"]) if phys.get("variants") else "",
+            max_heavy=int(phys.get("lp_max_heavy", 60)),
+            adduct_model=str(art / phys["learned_physics_adduct"])
+            if phys.get("learned_physics_adduct")
+            else "",
         )
+        if phys.get("learned_physics_adduct"):
+            print(f"Learned Physics hybrid: {phys['learned_physics_adduct']} for Na+/K+/Cl- "
+                  "spectra", flush=True)  # fmt: skip
         print(
             f"physics rescore: Learned Physics {phys['learned_physics']}, "
-            f"weight {lcfg.physics_weight}, top {lcfg.physics_top}",
+            f"weight {lcfg.physics_weight}, top {lcfg.physics_top}, "
+            f"max heavy atoms {learned.physics.max_heavy}",
             flush=True,
         )
     elif lcfg.physics_weight > 0:  # physics rescore of the model's top candidates
@@ -259,11 +267,13 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     kind = cfg.pop("ranker", "baseline")
     model, prior_weight = cfg.pop("model", "models/gpu1"), cfg.pop("prior_weight", 0.2)
     model2 = cfg.pop("model2", "")  # learned: second scoring model, equal-weight z-sum
+    ensemble = cfg.pop("model_ensemble", [])  # learned: extra first-stage models, z-mean
     fusion = cfg.pop("fusion", "models/fusion")
     analog = cfg.pop("analog", "")  # AnalogIndex dir under artifacts/ (fusion an_* features)
     fusion_prior = cfg.pop("fusion_prior", 0.0)  # documentation prior added to the fusion score
     analog_exact = cfg.pop("analog_exact", 0)  # modified-cosine re-scored analog rows
     generate = cfg.pop("generate", False)  # analog-derived candidates
+    analog_vote = cfg.pop("analog_vote", "")  # learned: AnalogIndex dir for cfg vote_weight
     fwd_model = cfg.pop("fwd_model", "")
     proton_model = cfg.pop("proton_model", "")
     cleave_model = cfg.pop("cleave_model", "")  # with proton_model: factorised forward (ffm_*)
@@ -284,8 +294,20 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         "physics_weight",
         "physics_top",
         "physics2_weight",
+        "vote_weight",
+        "gen_max_total",
+        "gen_block_start",
+        "gen_block_n",
+        "pmid_weight",
+        "lib_sim",
+        "lib_agg",
+        "xpol_weight",
+        "xpol_center",
+        "xpol_scale",
     )
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
+    if kind == "learned" and generate:  # analog-derived candidates in the learned window
+        lextra["generate"] = True
     # two-tier candidates (casmi.candidates.tiered): cfg "tier2_db" = artifacts subdirectory of
     # the big tier (e.g. "db_full"), ranked by the contrastive model + prior and given the ranks
     # "tier2_slots" unless the best library cosine reaches "tier2_gate"
@@ -309,7 +331,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "physics_fragcorr_variant",
             "physics_fragcorr_beta",
             "learned_physics",
+            "learned_physics_adduct",
             "formula_word",
+            "lp_max_heavy",
         )
         if k in cfg
     }
@@ -395,7 +419,30 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             raise ValueError(f"model2 peak budget {p2} != model {p1}")
         learned.second = net2
         print(f"second model: {model2} ({mcfg2.get('n_params', '?')} params)", flush=True)
+    for path in ensemble:
+        net_e, mcfg_e = load_model(str(art / path))
+        learned.ensemble.append(net_e)
+        print(f"ensemble model: {path} ({mcfg_e.get('n_params', '?')} params)", flush=True)
+    if ensemble:
+        print(f"first-stage ensemble: {1 + len(ensemble)} models (z-mean)", flush=True)
     attach_rescorers(learned, art, phys)
+    if analog_vote:
+        from casmi.candidates.analog import AnalogConfig, AnalogIndex
+
+        found = [art / analog_vote, *Path("/kaggle/input").glob(f"**/{analog_vote}")]
+        adir = next((d for d in found if (d / "rows.parquet").exists()), art / analog_vote)
+        learned.analog = AnalogIndex(str(adir), AnalogConfig(exact_top_rows=analog_exact or 300))
+        if learned.analog.n_lib_rows != len(lib.meta):
+            raise ValueError(
+                f"analog index {adir} covers {learned.analog.n_lib_rows:,} library rows, the"
+                f" library has {len(lib.meta):,} (cfg library_extra must match the index build)"
+            )
+        ex = learned.analog.cfg.exact_top_rows
+        print(f"analog vote: {adir} ({len(learned.analog.rows):,} spectra), weight "
+              f"{lcfg.vote_weight}, exact {ex}", flush=True)  # fmt: skip
+        if lcfg.generate:
+            print(f"analog generation: on (max {lcfg.gen_max_total} per query, block from rank "
+                  f"{lcfg.gen_block_start or 'mixed'})", flush=True)  # fmt: skip
     if kind == "learned":
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
@@ -454,6 +501,34 @@ def with_tier2(main, art: Path, lib, st, bcfg, lcfg, net, tier2_db, slots, gate)
     return TieredRanker(main, t2, tcfg)
 
 
+def _ice_wheels_for_python(pkg: str) -> str:
+    """The ICEBERG package bundles an RDKit 2025.03 wheel for one CPython (cp312); the Kaggle
+    image moved to 3.13 (026o, 25 Nov: pip install failed). If its wheel doesn't fit this
+    interpreter, copy the package to /tmp/ice_pkg with a matching wheel from an attached dataset
+    (casmi26-icewheels)."""
+    import glob
+    import shutil
+    import sys
+
+    tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    own = glob.glob(os.path.join(pkg, "wheels", "rdkit-*"))
+    if not own or any(f"-{tag}-" in os.path.basename(w) for w in own):
+        return pkg
+    alt = [w for w in glob.glob("/kaggle/input/**/rdkit-2025.*.whl*", recursive=True)
+           if f"-{tag}-" in os.path.basename(w) and "x86_64" in w]  # fmt: skip
+    if not alt:
+        print(f"ICEBERG: no RDKit 2025 wheel for {tag} attached; bundled {own}", flush=True)
+        return pkg
+    dst = "/tmp/ice_pkg"
+    if not os.path.isdir(dst):
+        shutil.copytree(pkg, dst, ignore=shutil.ignore_patterns("rdkit-*", "__pycache__"))
+        name = os.path.basename(alt[0])
+        name = name if name.endswith(".ice") else name + ".ice"
+        shutil.copy(alt[0], os.path.join(dst, "wheels", name))
+    print(f"ICEBERG: package copied to {dst} with {os.path.basename(alt[0])} for {tag}", flush=True)
+    return dst
+
+
 def iceberg_rerank(rows, ice_lists, test, ice_cfg: dict, elapsed_s: float):
     """ICEBERG re-sort of same-formula groups (see cfg "iceberg" in run); returns new rows."""
     import glob
@@ -466,6 +541,7 @@ def iceberg_rerank(rows, ice_lists, test, ice_cfg: dict, elapsed_s: float):
         if not pkg:
             print("ICEBERG: package not found, order kept", flush=True)
             return rows
+        pkg = _ice_wheels_for_python(pkg)
         sys.path.insert(0, pkg)
         from fuse import build_ice_input, ice_candidates, rerank, run_ice
 
@@ -562,6 +638,11 @@ def run(
         db.keep = pm.astype(bool)
         print(f"pool mask {pool_mask}: {int(db.keep.sum()):,} rows", flush=True)
     keep_mask = db.keep
+    # cfg "pool_strict" (LB probe 027d, 27 Nov): the pool restriction is never lifted (no
+    # unrestricted window passes, no nearest-mass fill), so lists hold pool rows only
+    pool_strict = bool(cfg.pop("pool_strict", False))
+    if pool_strict:
+        print("pool strict: no unrestricted passes, no nearest-mass fill", flush=True)
     if probe:
         print(f"LB PROBE: predictions kept only for molecules with {probe}", flush=True)
     # cfg "iceberg" (LB probe, 2026-11-25): {"lam", "top_n", "budget_s", "device"}. After all
@@ -611,6 +692,7 @@ def run(
         groups = groups[:limit]
     rows, diag, t1 = [], [], time.time()
     ice_lists = {}  # mid -> (smiles, scores, formulas) of the final list (ICEBERG probe)
+    n_strong = 0  # probe weak/strong: molecules in the strong stratum
     n_errors = n_filled_nearest = n_last_resort = 0
     for i, (mid, g) in enumerate(groups, 1):
         if i % PROGRESS_EVERY == 0 or i == 1:
@@ -634,7 +716,7 @@ def run(
         # (db_keep) is lifted only for the slots it cannot fill (hidden-test 016 crashed on
         # molecules with no train/COCONUT structure within 100 ppm)
         passes = [(p, True) for p in FALLBACK_PPM]
-        if keep_mask is not None:
+        if keep_mask is not None and not pool_strict:
             passes += [(p, False) for p in FALLBACK_PPM]
         for p, restricted in passes if spectra is not None else []:
             db.keep = keep_mask if restricted else None
@@ -659,7 +741,7 @@ def run(
             if len(out) >= n_want:
                 break
         db.keep = keep_mask
-        if len(out) < n_want:
+        if len(out) < n_want and not pool_strict:
             try:
                 n_nearest = fill_nearest(
                     db,
@@ -676,8 +758,20 @@ def run(
         if not out:
             out = [LAST_RESORT]
             n_last_resort += 1
-        if probe and (info.get("n_hits", 0) > 0) != (probe == "hits"):
+        if probe in ("hits", "nohits") and (info.get("n_hits", 0) > 0) != (probe == "hits"):
             out = []
+        if probe in ("weak", "strong"):  # public-notebook stratum (review 3): best library cosine
+            neg = any(str(m).lower().startswith("neg") for m in g.ionization_mode)
+            strong = info.get("best_cos", 0.0) >= 0.825 or neg  # >= 0.825 or any negative spectrum
+            n_strong += strong
+            if strong != (probe == "strong"):
+                out = []
+        if probe in ("neg", "poshit"):  # split of the strong stratum (026y follow-up, 27 Nov)
+            neg = any(str(m).lower().startswith("neg") for m in g.ionization_mode)
+            keep = neg if probe == "neg" else (not neg and info.get("best_cos", 0.0) >= 0.825)
+            n_strong += keep
+            if not keep:
+                out = []
         rows.append((mid, ";".join(out) if out else LAST_RESORT))
         if ice_cfg and out:
             pairs = zip(info.get("top", []), info.get("top_formula", []), strict=False)
@@ -712,6 +806,14 @@ def run(
         f"{n_errors}; short: {short:.1%}",
         flush=True,
     )
+    xs = getattr(ranker, "xpol_stats", None)
+    if xs:
+        print(f"cross-polarity term: {xs[0]} molecules with negative spectra, {xs[1]} with "
+              f"candidates scored, {xs[2]} candidates (counts ranker calls: a molecule re-ranked "
+              "from a wider window counts twice)", flush=True)  # fmt: skip
+    if probe in ("weak", "strong", "neg", "poshit"):
+        print(f"LB PROBE {probe}: {n_strong} of {len(rows)} molecules in the strong stratum"
+              " (best library cosine >= 0.825 or a negative spectrum)", flush=True)  # fmt: skip
     if strict and short > MAX_SHORT_LISTS:  # report only: a degraded list beats a crash
         print(f"WARNING: {short:.1%} of molecules have fewer than 25 guesses", flush=True)
     if ice_cfg and ice_lists:

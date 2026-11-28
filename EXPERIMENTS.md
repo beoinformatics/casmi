@@ -2504,3 +2504,413 @@ the molecule's formula. P(not in PubChem): n_pc 0 -> 100 %, 1 -> 14 %, 2-4 -> 9.
 0.640, coverage vs median of same heavy-atom count and DBE 0.648, size alone 0.590; within size
 bins 0.55-0.61 below 60 heavy atoms, **0.829 at >= 60**. A real but moderate router feature
 (strong for large molecules); needs the predicted formula at inference.
+
+## 2026-11-25 (evening) — LB probes, ICEBERG on Python 3.13, RunPod volume
+
+**LB (public, MRR@25, higher better; SE ≈ 0.035):** 026p (026k + library-hit threshold 0.85)
+**0.346**, −0.015 vs 026k 0.361 (noise): threshold stays 0.7. Today: 026d 0.342, 026k 0.361,
+026l 0.338, 026m 0.351, 026p 0.346; "more data" fine-tunes do not move the LB, the pool does.
+Pending on 26 Nov slots: 026n (pool + PMID ≥ 5, 975,653 rows), 026q (+ FragHub library,
+1,092,966 library spectra loaded), 026r (Dcut for D), 026o v3 (ICEBERG), 026s (Dcut-d2).
+
+**026o v2 was a no-op:** Kaggle image moved to Python 3.13; the ICEBERG package's bundled RDKit
+2025.03 wheel is cp312, pip failed, 0 lists re-ordered. Fixed with a cp313 wheel dataset
+(`casmi26-icewheels`) + `pipeline._ice_wheels_for_python`; v3 pushed 21:18 CET. Ship guards must
+check counts, not just log lines.
+
+**RunPod shared volume (60 GB quota; `df` shows the cluster, not the quota):** 38 → 28 GB after
+recompressing four stored `.npz` training caches in place (`scripts/npz_recompress.py`, streamed,
+CRC-checked): fragevents_full rows 8.78 → 0.90 GB, graphs 0.60 → 0.04, decoyevents rows 2.41 →
+0.24, graphs 0.22 → 0.02. Load test fine (20.4M rows in 8.8 s). `train_fragapp_fast.py` now writes
+them with `savez_compressed`. Depth-2 molstore (20 GB) copied from the Dcut-d2 pod's /tmp to
+`/workspace/molstore_d2_512` (21:08 CET) for `--molstore-from` on a retry; volume ~48 GB used.
+`train_peakatom.py` still has no resume (a crash mid-training restarts from step 0).
+
+**Dcut-d2 / Dcut-d2att retrain (batch 32), 21:57 CET check:** both training since ~21:08 CET on RTX
+PRO 4500 (GPU 97–98 %, 26–28 of 32 GB), 0.52 / 0.54 s per step, 200 min cap → ~23k steps, done
+~00:30 CET; checkpoints pulled every 1,000 steps (48 / 50 MB, non-empty). Held-out cross-entropy
+(lower better) vs Dcut at the same step: d2 0.240 vs 0.258 (5k), d2att 0.200 vs 0.231 (6k);
+holdout top-1 pf (higher better) 0.916 / 0.924 vs 0.914 / 0.913. Early and noisy, slightly ahead.
+22:12 CET: d2 step 7k held-out cross-entropy 0.212 (Dcut 7k 0.233), d2att step 8k 0.204 (Dcut 8k 0.216); Dcut ended at 0.197 (20k).
+
+## 2026-11-26 (night) — probes submitted, Dcut-d2 / d2att done
+
+- 01:11–01:26 CET: 026q, 026o v3, 026n, 026r submitted (4 of today's 5 slots), scores pending.
+- 026o v3: ICEBERG ran (wheel swap OK): 360/388 molecules, 347 lists re-ordered, 434 s GPU.
+- Training done ~00:20–00:27 CET, pods terminated. Final held-out cross-entropy (lower better):
+  Dcut-d2 0.180 (23,126 steps), Dcut-d2att 0.168 (22,351), Dcut 0.197 (20k). Held-out top-1 pf
+  (higher better) 0.932 / 0.945 / 0.921.
+- ~03:45 CET: 026s (Dcut-d2, casmi26-inference-lp, models dataset re-uploaded) and 026t
+  (Dcut-d2att, casmi26-inference-pool2) shipped via `build/launch_026st.sh`; one takes today's
+  last slot, the other waits for 27 Nov 01:00 CET.
+- ~03:55 CET: order switched at the user's request: 026t (d2att) takes today's last slot, 026s waits (`build/gate_026s.sh` → `build/submit_after.sh`).
+- ~04:05 CET: local within-formula gates for Dcut-d2 / Dcut-d2att started (`build/gate_peakatom_Dcut_d2*.sh`, same recipe as `build/gate_Dcut.sh`; pids build/gate_d2*.pid), to compare against Dcut's 0.566 / 0.663 alone (np / nplib).
+
+**Within-formula gate, Dcut-d2att** (04:20 CET; `build/gate_peakatom_Dcut_d2att.sh`, same 425 queries as Dcut; within-formula MRR 0–1, higher better; paired diff vs Dcut with 95 % bootstrap interval): np 0.577 vs 0.587 (−0.010; −0.047..+0.027), nplib 0.667 vs 0.673 (−0.006; −0.029..+0.018); D 0.565 / 0.650. Pipeline c2 (prior 0.1): np 0.691 / nplib 0.505 (Dcut 0.691 / 0.508). The 15 % lower training-holdout cross-entropy does not show on the validation splits: d2att = Dcut within noise. Dcut-d2 gate still running.
+
+**LB, 26 Nov 05:00 CET** (public MRR@25, higher better; SE ≈ 0.035; base 026k 0.361):
+026o ICEBERG top 40 lam 1 **0.372** (+0.011), 026r Dcut for D **0.368** (+0.007), 026q FragHub
+library 0.361 (±0), 026n pool + PMID ≥ 5 0.356 (−0.005). All within noise; ICEBERG and Dcut both
+point up. ICEBERG's +0.011 is a ninth of the public stack's forward-model step (+0.097), at only
+7 min of GPU: room in top_n and lam.
+- ~05:10 CET: 026u (Dcut + ICEBERG top 100 lam 1, casmi26-inference-ice) and 026v (Dcut + ICEBERG top 40 lam 2, casmi26-inference-ice2) shipped via `build/launch_026uv.sh` for 27 Nov slots (026s Dcut-d2 is also queued for them).
+- 05:08 CET: Dcut-d2 gate had died silently after loading (likely OOM beside the d2att gate); rerun alone.
+- ~05:30 CET: second-engine study started (plan workstream 2): `scripts/analog_window_vote.py` adds the analog vote (analog_ext index, exact modified cosine 300, c2 masks as the evaluator) to the saved Dcut gate windows (`artifacts/cmp/peakatom_Dcut.parquet`, 424 queries) -> `build/vote_Dcut_gate.parquet`; `scripts/second_engine_eval.py` scores add-z / RRF / leader-at-rank-2 variants vs Dcut alone (pre-registered: add 0.5, lead2).
+
+**Second engine: analog vote on saved windows (05:15–05:45 CET; `scripts/analog_window_vote.py`,
+`scripts/second_engine_eval.py`; window MRR@25, higher better; paired change vs base, 95 % CI).**
+Vote = sim⁴-weighted mean Tanimoto of each window candidate to the query's ≤ 50 analogs (index
+`artifacts/analog_ext`, exact modified cosine on 300 rows, c2 masks as the evaluator); combined as
+z(base) + w · z(vote) within the query. Pre-registered: add 0.5 and lead2.
+
+| base (queries np / nplib) | base np | + vote 0.5 np | base nplib | + vote 0.5 nplib |
+|---|---|---|---|---|
+| Dcut alone (125 / 299) | 0.572 | **0.636** (+0.064; +0.014..+0.113) | 0.603 | **0.630** (+0.026; +0.002..+0.050) |
+| shuffle control: analogs of the mass-neighbour query | 0.572 | 0.501 (−0.071) | 0.603 | 0.533 (−0.071) |
+| full 026c stack `final` (101 / 99) | 0.656 | **0.708** (+0.052; +0.004..+0.101) | 0.619 | 0.643 (+0.024; −0.025..+0.073) |
+
+Within-formula MRR moves the same way. RRF and the leader-at-rank-2 insertion do nothing (±0.01);
+add 1.0 overshoots. The shuffle control rules out a library-likeness shortcut: the gain needs this
+query's own analogs. 0.17 s/query. Next: vote as a third z-term in the top-64 rescore (LB probe).
+- ~06:10 CET: vote built into the pipeline (`LearnedConfig.vote_weight`, `LearnedRanker.vote_rescore`, pipeline cfg `analog_vote`); smoke test 4 molecules: 18–21 of 25 positions change, rank 1 fixed, no extra time. 026w (026r + vote 0.5) shipped (`build/ship_026w.sh`, dataset casmi26-analog).
+- 06:28–07:33 CET: kernels done for 026t (d2att, 25.9 s/mol), 026u, 026v and 026w (vote, 17.2 s/mol). 026u took the last 26 Nov slot (ref 58928626); 026t, 026v, 026w retry for 27 Nov; 026s waits for 026t. Dcut-d2 gate died again at ~04:12 (likely OOM next to the vote/smoke jobs); restarted alone 07:36 (pid 1354934).
+
+**Within-formula gate, Dcut-d2 and Dcut-d2att vs Dcut** (08:37 CET; `build/gate_peakatom_Dcut_d2.sh`, same queries; within-formula MRR 0–1, higher better; paired diff vs Dcut, 95 % bootstrap):
+
+| model | np alone (sim_pf) | nplib alone | np combined (sim) | nplib combined | pipeline c2 np / nplib (window MRR@25) |
+|---|---|---|---|---|---|
+| Dcut | 0.566 | 0.663 | 0.587 | 0.673 | 0.691 / 0.508 |
+| Dcut-d2 | 0.582 (+0.016; −0.029..+0.064) | 0.674 (+0.012; −0.020..+0.043) | 0.565 (−0.022; −0.059..+0.014) | 0.681 (+0.008; −0.014..+0.031) | 0.699 / 0.516 |
+| Dcut-d2att | 0.574 (+0.009; −0.042..+0.063) | 0.667 (+0.005; −0.028..+0.034) | 0.577 (−0.010; −0.046..+0.026) | 0.667 (−0.006; −0.030..+0.017) | 0.691 / 0.505 |
+
+All within noise. Depth 2 nudges the model score alone up on both splits (d2 slightly more than d2att), but the combined score loses it on np. Lower held-out cross-entropy (0.180 / 0.168 vs 0.197) again does not transfer. LB verdict from 026s / 026t (27 Nov).
+
+## 2026-11-26 (morning) — Analog-derived candidates in the learned pipeline (class 3)
+
+- `casmi/candidates/learned.py`: `LearnedConfig.generate` / `gen_max_total`; `LearnedRanker.query_analogs` (shared by the vote and generation), `generated` (products of `casmi.candidates.generate` from the query's analogs join the window, index < 0, documentation 0, dedup against library hits and the window), `window_fp` (fingerprints of generated rows on the fly). Diag windows get a `gen` column. Pipeline cfg `generate: true` (needs `analog_vote`); evaluator `Learned` takes `analog_vote` / `analog_exact` and masks the index per condition like the library.
+- `generate.py`: seven reverse transforms added (−C2H4, −O2, −coumaroyl, −galloyl, −glycolyl, −CH2O, −Cl); each checked on a test molecule (one product, exact delta).
+- Smoke test (08:41 CET, 026w stack = Dcut + Dphys + LP + FW + vote 0.5, c3, 5 + 5 queries): generation added 0–45 candidates per window; in 5 of 10 queries the (DB-removed) answer was generated, window ranks 2, 5, 8, 17, 22. c3 MRR@25 np 0.000 / nplib 0.103 (vs ≈ 0 without generation). 16.7 s/query.
+- 08:49 CET: full check started, 150 queries/split, c3 + c2, generation on (`build/gen_on.log`, pid in `build/gen_on.pid`); generation-off c2 control to follow.
+- 08:55 CET: gen_on uses 6 GB RSS (2 GB left), so the generation-off c2 control (`build/gen_off_after.sh`, log `build/gen_off.log`) starts after it. ETA: gen_on ~11:45, gen_off ~13:15 CET.
+- LB 026u (Dcut + ICEBERG top 100, λ 1) **0.371** vs 026r 0.368 (+0.003) and 026o (D base + ICEBERG top 40) 0.372. One rank-1 hit on the public LB is 0.008, so every 026 difference since 026k is ≤ 1–2 hits: Dcut − D +0.007, ICEBERG on D +0.011, ICEBERG on Dcut +0.003.
+
+## 2026-11-26 — Plausibility prior: NP-like OR easy to make (user idea; spectrum-free check)
+
+`scripts/plausibility_check.py`: 150 structures per split, each truth vs up to 300 same-formula decoys from the gate pool (DB rows in train or COCONUT); RDKit contrib NP-likeness (Ertl), SA score (as −SA, "easy"), and max of the two per-query z-scores. Within-formula MRR / AUC of the truth (higher better; AUC 0.5 = chance):
+
+| split (n) | NP-likeness | easy (−SA) | max(z NP, z easy) |
+|---|---|---|---|
+| e180_holdout (143, drug-like) | 0.093 / 0.421 | 0.156 / **0.547** | 0.115 / 0.454 |
+| np_holdout (115) | 0.213 / **0.645** | 0.160 / 0.567 | 0.191 / 0.637 |
+| nplib_holdout (127) | 0.286 / 0.565 | 0.176 / 0.479 | 0.223 / 0.496 |
+
+Each score helps only its own side (NP-likeness on np, ease on e180) and hurts or is neutral on the other; the max does not get both, it lands between. Reason: the pool is already train ∪ COCONUT, so the decoys are themselves NP-like or easy to make, and max(·) is high for most of them. Signal is weak (AUC ≤ 0.65; models reach within-formula MRR 0.57–0.67). Not pursued as a prior.
+- 10:18 CET: 026x (026w + generation) shipped on casmi26-inference-ice for the 5th 27 Nov slot; generation-off c2 control dropped (user: validation unnecessarily thorough). gen_on run continues for the miss breakdown.
+- 10:25 CET: gen_on c3 done (275 queries): **c3 MRR@25 np_holdout 0.220 / nplib_holdout 0.104** (≈ 0 without generation); c2 half running.
+
+## 2026-11-26 — Dcut_np8: training negatives from the inference pool
+
+Train/inference mismatch: inference windows come from db_np (638k, NP pool), training window negatives from the full DB (2.84M), of which ~22 % are db_np rows. `train_peakatom.py --neg-pool artifacts/db_np/candidates.parquet --neg-pool-bias B`: the n_sample negatives with graphs are drawn from the 64 window negatives with weight B for db_np rows (B = 8 → ~69 % pool rows); holdout batches stay uniform so held-out cross-entropy remains comparable with Dcut. Run `build/run_peakatom_Dcut_np8.sh` (Dcut recipe otherwise unchanged), pod yjm0liunv2v7ri, RTX PRO 4500, $0.72/h, started 10:26 CET, ~3 h.
+- ~10:40 CET: the five per-probe submit loops (026s/t/v/w retries, 026x) replaced by one ordered queue `build/submit_queue.sh` (pid in build/submit_queue.pid): after 00:00 UTC submits 026x (if its guards pass), 026w, 026s, 026t, 026v, in order of expected LB score (user request).
+- ~10:55 CET: **Dcut-d2att_np8** (user): fine-tune of Dcut-d2att with the same pool weighting (`--resume-weights` added to train_peakatom.py: full state dict after the base init), 8k steps, lr 2e-5 / 1e-4, warmup 200, depth-2 molstore copied from /workspace/molstore_d2_512; `build/run_peakatom_Dcut_d2att_np8.sh`, second pod, ≤ 3 h cap.
+
+## 2026-11-26 — Public notebooks review 3 (`meta/public_notebooks_review_3.md`)
+
+- The 0.509 "47.7M Virtual Natural Products" tier (ishankarnick/casmi26-vt0, CC BY-NC-SA) = the public pipeline's 45 one-step transforms applied to the whole 710k shared pool (DB-seeded generation, the user's 26 Nov idea), gated: last cell, only molecules with a confident library match / ext rank-1 change / negative mode; ≤ 8 inserts as a block from rank 3, ranks 1–2 locked, margin 1.0 (1.5 for rank 1). Public LB +0.004 on the 0.505 base (+0.001..+0.008 on older bases); 0.000 on molecules without a confident match → overlaps our analog-seeded generation (026x).
+- E180X 1.1 +0.000 (tied twice); adduct-gated rank 1 unscored; 0.511–0.516 titles are unscored forks. Real public frontier ≈ 0.509.
+- Probes for us: generated candidates as a gated block at ranks 3–10 (if 026x underperforms); in-house DB-seeded virtual tier (low priority, ≈ +0.004).
+- 11:20 CET: **026y** (diagnostic, user: run on 27 Nov): pipeline `probe: "weak"|"strong"` (casmi/pipeline.py; strong = best library cosine ≥ 0.825 or any negative spectrum, counted and printed); 026r + probe weak pushed as casmi26-inference-probe v1. Queue rewritten: 026x, 026w, 026y, 026s, 026t on 27 Nov; 026v to 28 Nov. `build/stop_ship_026x.sh` stops 026x's own submit loop once its guards pass (no double submit).
+- ~12:05 CET: gen_on c2 done: np 0.605 / nplib 0.498 (MRR@25, prior 0, full 026w stack + generation). Control simulated inside the same windows (generated rows removed / moved), MRR@25 higher better:
+
+| placement | c2 np | c2 nplib | c3 np | c3 nplib |
+|---|---|---|---|---|
+| off | 0.607 | 0.584 | 0.000 | 0.000 |
+| mixed into the window (026x) | 0.598 | **0.501** | 0.212 | 0.106 |
+| best 8 as a block from rank 3 | 0.597 | 0.563 | 0.102 | 0.056 |
+| block from rank 2 | 0.566 | 0.526 | 0.149 | 0.074 |
+
+  Mixed generation loses 8 of 139 nplib c2 rank-1 hits to generated siblings (−0.083); break-even needs class 3 ≈ 0.3–0.8× class 2. Block from rank 3: −0.02 for half the class-3 gain. → `LearnedConfig.gen_block_start / gen_block_n`; **026x2** (block from rank 3) shipped on casmi26-inference-gen and takes 026x's 27 Nov slot; 026x and 026v move to 28 Nov. Also fixed: diversity fingerprints after the window re-sort (`window_fp(win)`, not the pre-sort array; diversity is 0 in all shipped cfgs).
+- Pods: **Dcut-d2att_np8** done 11:53 CET (8k steps; held-out cross-entropy 0.160 vs parent 0.168, lower better, uniform holdout negatives), local gate started. **Dcut_np8** at step 14k: 0.200 vs Dcut 0.205 at 14k.
+- 13:26 CET: 026x (mixed) kernel v5 COMPLETE (17.9 s/molecule), guards passed, own submit loop stopped (queue: 28 Nov). 026y kernel v1 COMPLETE (14.6 s/molecule); on the local stand-in test all 400 molecules are "strong" (cosine-1.0 enveda-180 copies), so the stratum split happens only in Kaggle's hidden-test rerun.
+- 12:26 CET: **Dcut_np8** done (20k steps, 3.0 h, ≈ $2.2): held-out cross-entropy 0.195 vs Dcut 0.197. Local gate queued after d2att_np8's (`build/gate_np8_after.sh`).
+
+**Within-formula gate, Dcut-d2att_np8** (13:50 CET; `build/gate_peakatom_Dcut_d2att_np8.sh`, same queries; within-formula MRR 0–1, higher better; paired diff, 95 % bootstrap):
+
+| | np alone | nplib alone | np combined | nplib combined | pipeline c2 np / nplib |
+|---|---|---|---|---|---|
+| d2att_np8 | 0.566 | **0.690** | 0.577 | 0.677 | 0.693 / 0.511 |
+| vs d2att | −0.008 (−0.040..+0.026) | **+0.023 (−0.000..+0.048)** | +0.000 | +0.010 (−0.006..+0.025) | d2att 0.691 / 0.505 |
+| vs Dcut | +0.000 | +0.028 (−0.005..+0.058) | −0.010 | +0.003 | Dcut 0.691 / 0.508 |
+
+Pool-weighted fine-tune: nplib model-alone +0.023 vs its parent (interval just touching 0), np flat; the best nplib model-alone score so far. LB slot on 28 Nov.
+- ~14:00 CET: two fine-tune pods queued (`build/run_peakatom_Dcut_d2att_np8b.sh`: 12k more steps from d2att_np8; `build/run_peakatom_Dcut_d2_np8.sh`: Dcut-d2 + pool negatives, 8k steps). First attempt: no ≥ 32 GB GPU in stock; scripts retry every 5 min for 1 h.
+
+**Within-formula gate, Dcut_np8** (from scratch, pool negatives ×8; done ~14:30 CET; same metric as above): model alone np 0.592 vs Dcut 0.566 (+0.026; −0.010..+0.063), nplib 0.658 vs 0.663 (−0.004; −0.031..+0.022); combined np 0.588 (+0.001), nplib 0.665 (−0.008). Pipeline c2 np 0.676 / nplib 0.512 (Dcut 0.691 / 0.508). Flat: the from-scratch run leans up on np, the d2att fine-tune on nplib, both inside noise. Pool-weighted negatives: no clear local gain; LB decides (28 Nov).
+- 14:45 CET: `build/keep_waiting_pods.sh` relaunches both fine-tunes while no GPU is in stock, until 23:00 CET (user: keep waiting).
+- 14:42 CET: d2_np8 got a pod (6x0qsha5e3sfsg, RTX PRO 4500), training from 14:47; d2att_np8b still waiting.
+
+- 26 Nov 15:59 CET: Dcut-d2_np8 done and downloaded (8k steps fine-tune of Dcut-d2, pool negatives x8). Held-out cross-entropy (lower better) 0.170 final vs parent Dcut-d2 0.180. Gate (within-formula, np/nplib c2, 300 q) started 19:00 CET (late: not auto-chained).
+- 26 Nov ~18:00 CET: Dcut-d2att_np8b got a pod; 12k more steps from d2att_np8 done, held-out cross-entropy 0.157 (d2att_np8 0.160, d2att 0.168). Downloading at 19:00 CET.
+- 26 Nov 21:25 CET: Dcut-d2_np8 gate (vs parent Dcut-d2, within-formula MRR 0-1 higher better, paired diff [95 % CI]): model alone np 0.587 (+0.005 [-0.022..+0.033]), nplib 0.696 (+0.022 [-0.002..+0.046]); combined np 0.575 (+0.010), nplib 0.686 (+0.005). Pipeline c2 MRR@25 np 0.678 / nplib 0.519 (Dcut-d2 0.699 / 0.516). Same pattern as d2att_np8: nplib model-alone +0.02, nothing else clear. Candidate for a 28 Nov slot.
+- 26 Nov 21:25 CET: d2att_np8b: download salvaged (final rsync timed out) but model.pt is the step-12000 checkpoint; chained gate never fired (waited for the "downloaded to" line), gate started manually 21:25 CET.
+- 27 Nov 04:45 CET LB: 026w (026r + analog vote) 0.360; 026x2 (+ generation block rank 3) 0.358; **026y (weak stratum only) 0.127** → our strong stratum 0.241 vs public 0.373, weak equal (0.127 both). The gap to the public 0.50 sits entirely in library-hit ≥ 0.825 / negative-mode molecules. 026s, 026t pending. 026x not submitted (daily cap).
+- 27 Nov 04:50 CET: d2att_np8b gate died silently after loading (likely OOM overnight); relaunched.
+- 27 Nov 05:00 CET: added probe modes "neg" (molecules with any negative spectrum) and "poshit" (positive only, best library cosine >= 0.825) to pipeline.py; 026z1 (neg) and 026z2 (poshit) = 026r lists on that sub-stratum only, shipping to casmi26-inference-probe in sequence (build/ship_026z.sh) for 28 Nov slots. neg + poshit = 026y's strong stratum (0.241 of 026r).
+- 27 Nov 05:15 CET: rank-based fusion question (user). learned.py diag windows now also store sim1 (first model alone) and fw (formula-word alone). New scripts/rank_fusion_eval.py compares on saved windows the current z-sum with RRF (k 5/20/60), Borda, median rank and a rank-1 consensus rule (>= 2 of 4 models agree). Queued eval: 026r stack, np/nplib c2, 200 q each -> artifacts/cmp/rankfuse_026r.parquet (build/run_rankfuse_eval.sh, after the np8b gate).
+- 27 Nov 05:12 CET: scripts/model_rank_table.py (user request): per-model answer rank inside the top 64 (Dcut, Dphys, Learned Physics, formula-word, z-sum), Spearman correlations of answer ranks and of whole orders, oracle 'any model rank 1', and a tiny listwise MLP combiner on reciprocal ranks (± z-scores), 5-fold CV over queries. Smoke-tested; runs automatically after the rankfuse eval (build/after_rankfuse.sh -> build/model_rank_table.txt).
+- 27 Nov 05:15 CET: np8b gate stopped (user: defer); rankfuse eval runs now, np8b gate re-queued after the rank analyses (build/after_rankfuse_np8b.sh).
+- 27 Nov 05:50 CET: negative-mode plan (user OK). casmi/models/data.py SamplerConfig.mode_only + train_peakatom.py --mode-only {negative,positive} (keeps only that polarity's spectra, incl. the holdout). Launched Dcut_neg on RunPod: fine-tune of Dcut, negative spectra only, 8k steps, lr 2e-5/1e-4, batch 64 (build/run_peakatom_Dcut_neg.sh). Train data: 25 % of spectra negative (640k, 112k structures). Stand-in test: 31 % of molecules have >= 1 negative spectrum. Not smoke-tested locally (RAM held by the rankfuse eval); the pod log is the smoke test.
+- 27 Nov 05:55 CET: Dcut_neg attempt 1 crashed in 1 min (my bug: filtered win_lo/win_hi, which are per DB row); fixed (only per-spectrum arrays filtered, count printed), relaunched.
+- 27 Nov 06:05 CET: the 5 'unscored' answers are large molecules (C41-C56, 65-68 heavy atoms): LearnedPhysicsScorer max_heavy = 60 skips the whole window (formula-word scores them; my per-compound table had used LP's rows for FW too, fixed). ~4 % of np_holdout compounds; the hidden test goes to 1,159 Da. Candidate change: max_heavy 80 (fragmenter cap).
+- 27 Nov 06:20 CET: scripts/heuristic_combiner.py (baseline combiner, thresholds fitted on the other split). On 124 np / 139 nplib queries (partial): override@1 / @2 (z-sum unsure + one model confident) fire rarely (2 / 10 queries), ~0. majority@1 (2 of Dcut/Dphys/LP agree vs z-sum) splits apart: np top-1 -0.081 [-0.137..-0.032] (+1/-11), nplib +0.065 [+0.007..+0.129] (+15/-6). Reading: formula-word's vote inside the z-sum helps on np (timsTOF, test-like) and hurts on nplib, as the 026c LB already suggested. No ship.
+- 27 Nov 06:40 CET: rank analysis on the full rankfuse_026r run (026r stack, c2, 125 np / 197 nplib; build/model_rank_table.txt, build/model_rank_per_compound.txt). Top-1 inside the top 64 (0-1, higher better): np Dcut 0.421, Dphys 0.372, LP 0.430, FW 0.198, z-sum 0.537, oracle 0.587; nplib Dcut 0.535, Dphys 0.517, LP 0.488, FW 0.233, z-sum 0.506 (< Dcut), oracle 0.669. Spearman of answer ranks: Dcut-Dphys 0.90 (redundant), LP 0.58-0.65, FW 0.35-0.46 (most complementary, weakest). Margin (top - 2nd, in sd) predicts top-1 correctness: AUC 0.74-0.78 for Dcut/Dphys/LP, 0.64 FW.
+  Fusion variants vs z-sum (window top-1): rank fusion / median / consensus / NN combiner (rr, rr+z, rr+z+margins, 5-fold) all +0.02..+0.05 on nplib and 0 or negative on np (best np: NN rr+z+m +0.008, n.s.). Rebuilt z-sum ablation (reproduces the pipeline exactly): no LP np top-1 -0.112, nplib -0.060 (LP load-bearing); no FW np -0.016, nplib +0.065; FW 0.5 np +0.008, nplib +0.022; FW off on negative-only queries np 0, nplib +0.011. Pooled negative-only z-sum 0.385 < Dcut 0.462 comes from nplib (34 of 39). No combiner ships; candidate LB probes: FW weight 0.5; LP max_heavy 60 -> 80.
+- 27 Nov 06:50 CET LB: 026s (Dcut-d2 for D) 0.366, 026t (Dcut-d2att) 0.363 vs 026r (Dcut) 0.368. Depth 2 does not pay on the LB; the np8 fine-tunes of d2/d2att (local: model-alone nplib +0.02, stack ~0) are dropped from the 28 Nov slots.
+- 27 Nov 07:00 CET: np8b gate stopped (np8 dropped). Started c1 eval of the 026r stack (answer's other spectra stay in the library; nplib + np, 200 q each, query_info with best_cos / top_is_answer / answer_cos) to measure the library-hit merge, where the strong-stratum LB gap sits (build/run_c1lib_eval.sh).
+- 27 Nov 07:20 CET: per-molecule combiner prep (user: each query has several spectra, needs its own combiner). Today: Dcut/Dphys merge all query spectra into one 96-token consensus list (trained with sets of up to 9) + two-tower mean; Learned Physics = mean log-likelihood over spectra; formula-word = mean; library = best cosine. Added per-spectrum capture: LearnedPhysicsScorer / FormulaWordScorer .last_each, diag windows get phys_each / fw_each / tt_each (lists in query-spectrum order) + spec_meta (modes, adducts, CEs, peak counts). Smoke test on a stand-in molecule: per-spectrum values average to the old score exactly. Spectrum counts: stand-in test 1-5 spectra for 397 of 400 molecules (73 % one adduct), validation has 6+ spectra for 32 % of queries (rank-1 much lower there); judge on <= 5 spectra. On <= 5 spectra the picture holds: np z-sum 0.539 vs Dcut 0.449; nplib z-sum 0.534 vs Dcut 0.573.
+- 27 Nov 07:35 CET: (1) evaluate.py --test-like-spectra: each query keeps a random subset of its spectra, count drawn from the stand-in test distribution (1-9 spectra: 55/97/99/106/24/14/2/2/1), seeded by qid; dropped spectra go neither to the query nor the library. (2) Floor peaks (user: low-information spectra dominated by equal-height peaks): in the stand-in test, 13.7 % of negative spectra vs 0.8 % of positive have >= 30 % of peaks at the lowest intensity level (detector floor; ~0.1 % of intensity, but after the 0.001 filter + sqrt they weigh ~0.04 each); negative spectra have a median of 34 real peaks vs 196. spec_meta now carries floor_share per spectrum. Queued: c2 eval with per-spectrum scores + test-like spectra after the c1 run (build/run_perspec_eval.sh).
+- 27 Nov 06:55 CET: stopped the c1 run (150 nplib queries kept in *_qinfo.partial.parquet) and the queued per-spectrum run: superseded by a score cache (user: model scores stay the same while we work on combining).
+- 27 Nov 07:10 CET: score cache. evaluate.py cfg cache_lib + cache mode in LearnedRanker: every (query spectrum, library row) cosine with the library row's structure/adduct/CE/instrument/source; library-hit structures stay in the window; physics_top 128; per-spectrum LP / FW scores + spec_meta. Run under c1 (c2 = drop library rows of validation structures, c3 = drop the answer from the window, offline). Smoke test (3 nplib queries) OK; notes: Dcut's two-tower embeds the merged query (one value per molecule), LP skips low-precision spectra. Full run: np + nplib 200 each, test-like spectra, interleaved, ~16 s/query -> ~1.8 h (build/run_cache_eval.sh -> artifacts/cache/c1_026r_*).
+- 27 Nov 07:13 CET: cache run crashed on the first query without library spectra in the window (empty lib_row array became float); fixed (int64), restarted.
+- 27 Nov 07:35 CET: long table (scripts/long_table.py -> artifacts/cache/c1_026r_long.parquet; one row per query spectrum x candidate x evidence source, library rows per reference spectrum with its adduct/CE/source). First 25 queries: reference cosine answer vs decoy by context: different adduct = no signal (answer 0.04-0.10 vs decoy 0.02-0.06); same adduct dCE <= 10: answer mean 0.68 / 55 % >= 0.7 vs decoy 0.12 / 1 %; dCE > 25: 0.30 / 10 %. Library score variants (c1, 19 queries with the answer among library structures, leave-one-query-out log-ratio table per (adduct match, dCE bin, cosine bin)): today's mean best cosine top-1 0.895; sum of log-ratios 0.737; mean 0.789; best log-ratio per spectrum then mean 0.947 (fixes both of today's misses, ATBZZ, BDCDN). n tiny; recheck as the cache fills.
+- 27 Nov 07:55 CET: negative evidence (cache, 100 queries). (a) Demote DB candidates whose comparable references (same adduct, dCE <= 25) all mismatch (best cos < 0.2-0.4): fires on 9-11 decoys / np query, c2 MRR 0.598 -> 0.598-0.602 (no effect), c1 wrongly demotes the answer 1-3x on np. Reason: decoys ranked above the answer are 96-97 % same-formula isomers, only 11 % (np) / 0 % (nplib) have comparable references. (b) Per-spectrum aggregation of LP + FW inside the rebuilt LB stack, multi-spectrum queries: mean (today) np 0.457 / nplib 0.462 top-1; min 0.429 / 0.346; mean - 0.5 sd 0.514 / 0.423 (n 35 / 26, noise level).
+- 27 Nov 08:05 CET: per-spectrum Dcut / Dphys option (cfg spectrum_each: each query spectrum scored alone -> diag dcut_each / dphys_each). Queued after the cache run, without LP / FW (fast), same queries and test-like subsets (build/run_each_eval.sh -> artifacts/cache/c1_026r_each_*). LP / FW aggregation grid (78 multi-spectrum queries): mean vs max / mean-0.5sd / peak, floor or polarity weights / drop floor-heavy all within +-1 answer -> keep mean.
+- 27 Nov 08:10 CET: per-spectrum run without Dphys (user: Dphys no longer needed); cfg_each_eval.json model2 removed.
+- 27 Nov 08:25 CET: polarity plausibility (expert heuristic: [M-H]- needs an acidic site), cache 175 queries. Acidic site (COOH, phenol OH, SO3H/sulfate, P-OH, imide / sulfonamide NH) in queries with >= 1 negative spectrum: answers 0.63 vs same-formula decoys 0.62 (no separation); 23 of 69 such answers have none. Demoting no-acid candidates when a negative spectrum is present: np top-1 0.413 -> 0.261, nplib 0.391 -> 0.304; only for all-negative queries: no change. Dropped.
+- 27 Nov 08:45 CET: query x reference matrix reduction (scripts/matrix_reduce.py; cell logit on cosine + adduct/dCE/source context, log-sum-exp per candidate, optional log(n cells) term, fitted on the other split). First 'sparse' test thinned only the answer's references -> leak (the count term marks the answer; np 0.36 -> 0.77 was spurious). Fair version (every structure keeps 1-3 refs): learned 0.522 / 0.402 vs today 0.478 on np, tie / worse on nplib; full c1: no-count learned np 0.848 vs 0.783 but nplib 0.946 vs 0.982. No consistent win. np c1 misses (20 of 92): 18 are same-formula isomers with real references scoring higher (median gap ~0.05), 3 are [M+Na]+ queries won via cross-adduct references; same-adduct-only cells: np 0.786 vs 0.796, no gain. Library cosine cannot separate these isomers.
+- 27 Nov 09:05 CET: library merge on the cache (247 queries, c1 vs c2 masks, answer in window, rank-1 share np/nplib): today (hits >= 0.7 first) c1 0.711/0.738, c2 0.368/0.398; z-sum only 0.430/0.466 both; fused z + 2 x cos/0.25: c1 0.807/0.738, c2 0.167/0.243; grid of hit threshold x fusion weight, a per-molecule hit-trust logistic (top-hit cosine AUC 0.79, model agreement 0.73; cross-fitted), and within-formula reorder of the top 40 incl. hits (public forward-model step) all trade c1 against c2 one-for-one; c1/c2 average never beats today (np 0.539). In c2, 31 % of np queries have a decoy isomer hit >= 0.7. The LB (026p: 0.85 threshold, toward c2, -0.015) suggests the hidden strong stratum is c1-like -> LB probe on the c1 side: fused library cosine (w 1-2) or within-formula reorder with lib weight 2 (np c1 +0.07..+0.10).
+- 27 Nov 09:15 CET: hedging the library-first rule (model's #1 inserted at rank 2, or #1/#2 at 2/4, or hits and model candidates interleaved): MRR np c1 0.780 -> 0.771-0.778, c2 0.515 -> 0.521-0.524; nplib +0.002-0.004; top-1 unchanged. Negligible: in isomer-hit cases the models' own #1 is rarely the answer either. No fused-library LB probe (c2 cost one-for-one).
+- 27 Nov 09:25 CET: user's slot rule (#1 consensus, #2 Dcut's #1, #3 LP's #1 unless already placed, ...; and round-robin variants), cache 247 q: MRR np c1 0.780 -> 0.770-0.781, c2 0.515 -> 0.506-0.514; nplib +0.006..+0.011; top-5 +0.02..+0.04 (answers move from deep ranks into 3-5, but consensus #2 is as good as Dcut's #1, so MRR is flat). Best overall: '#1 cons, #2 Dcut #1, #3 LP #1, then cons' (np -0.004, nplib +0.011).
+- 27 Nov 08:45 CET: cache run done (325 queries, 10.9 s/query); per-spectrum Dcut run done (2.5 s/query). Started Dcut_neg scoring of the same 325 queries (Dcut_neg as the only model; build/negmodel_eval.log).
+- 27 Nov 08:55 CET: Dcut merged input vs per-spectrum scoring (205 multi-spectrum queries, Dcut alone, top-1): merged np 0.418 / nplib 0.518; mean of per-spectrum scores 0.385 / 0.518; mean of per-spectrum z 0.352 / 0.509; max z 0.385 / 0.474; peak-weighted 0.363 / 0.500; merged + per-spectrum z 0.396 / 0.509. Merging wins (user's worry not borne out). Exception: all-negative queries (n 27) merged 0.407 vs per-spectrum z mean 0.519 (+3 queries; noise-level).
+- 27 Nov 09:00 CET: Dcut_neg vs Dcut, model alone, c1 window, 325 cached queries (top-1 / MRR, higher better): all-negative np (13) 0.231 / 0.385 vs 0.231 / 0.378; nplib (37) 0.595 / 0.736 -> 0.649 / 0.758 (+2 queries); mixed equal; all-positive worse (np 0.431 -> 0.338, expected for a negative-only fine-tune). Routing negative-only queries to Dcut_neg: +2 of 50, noise level. Not pursued further.
+- 27 Nov 09:10 CET: box-profile library score (scripts/box_profile.py; per 0.02 Da bin presence share + intensity across same-adduct references vs the query spectrum; explained - robust-missing - unexplained) vs today's mean-of-best cosine, answer's rank among structures with references, c1: np (122) box 0.770 / consensus cosine 0.746 / today 0.828 top-1; nplib (133) 0.977 / 0.962 / 0.985. Worse: averaging references across energies/instruments washes out the one comparable reference the max picks.
+- 27 Nov 09:20 CET: box profile from comparable references only (same adduct, |dCE| <= 15, >= 2 refs; else today's cosine): 2,180 of 6,571 candidate scores have such profiles; np top-1 box 0.705 / consensus 0.721 vs today 0.828; nplib 0.970 / 0.955 vs 0.985. Worse again (mixing two score scales also hurts). Box-profile idea dropped.
+- 27 Nov 09:40 CET: documentation prior on the cache (today's order + w x z(prior), also breaking ties among library hits). Cached 'prior' column leaks under the c2 view (c1 run: dep_spectral unmasked). Leak-free PMID-only prior (log1p n_pmid from the DB; literature, not spectra): rank-1 np c1 0.734 -> 0.798 (w 0.15) / 0.815 (w 0.6), np c2 0.371 -> 0.524 / 0.613; nplib c1 0.783 -> 0.783 / 0.756, c2 0.372 -> 0.428 / 0.422; isomer-hit queries MRR np 0.216 -> 0.336, nplib 0.325 -> 0.313. Caveat: validation answers are well documented by construction (structures with library spectra: mean log1p PMID 3.17 vs decoys 0.34; 40 % have 0 PMIDs). LB history: prior 0.1 (old form, DB candidates only) +0.002 (026a). Candidate LB probe: PMID prior w 0.15, applied in the window and among hits.
+- 27 Nov 10:00 CET: 027a = 026r + literature prior (LearnedConfig.pmid_weight 0.15: + w x std(window score) x z(log1p n_pmid) over the mass window; library hits reordered by cosine + 0.25 w z). 027b = 026r + Learned Physics max_heavy 80 (new cfg key lp_max_heavy; pipeline prints the limit). 027c = 026r with formula-word weight 0.5. Smoke test of 027a (6 np queries, c2) ran clean. Ships chained (build/ship_027.sh); 28 Nov queue (build/submit_queue_28.sh): 026z1, 026z2, 027a, 027b, 027c after 01:00 CET.
+- 27 Nov 09:35 CET: attribution probe moved up (user: why wait): 026z3 = public 0.488 reference notebook + one appended cell keeping lists only for molecules with any negative spectrum (mask from test.parquet; same as our 026z1). Pushed bindewald/casmi26-ref-488-neg v1. 28 Nov queue now 026z1, 026z3, 026z2, 027a, 027b; 027c moves to 29 Nov.
+- 27 Nov 10:30 CET: 027d out-of-pool probe (user: 'weighing the universe'): models/pool_out/mask.npy = 2.84M DB rows not in db_np (2,296,191), new pipeline cfg pool_strict (no unrestricted passes, no nearest fill), hit_threshold 2.0. Smoke (4 stand-in molecules): 25 guesses each, 0 in pool, 18.9 s/molecule. Ships after 027a-c (build/ship_027d_chain.sh); for 29 Nov with 027c.
+- 27 Nov 10:40 CET: 027d swapped into the 28 Nov slots in place of 027b (more informative); ship order now 027a (running) -> 027d -> 027b -> 027c; 28 Nov queue: 026z1, 026z3, 026z2, 027a, 027d.
+- 27 Nov 10:45 CET: 027a held back from the auto queue (user): 28 Nov auto slots = 026z1, 026z3, 026z2, 027d; the 5th slot is assigned by hand once the diagnostics come in (027a's kernel stays ready).
+- 27 Nov 11:40 CET: Dcut-family ensemble (user: make a good model better). Gate windows (c2, model alone, within-formula, 125 np / 299 nplib): 6-model z-mean np MRR 0.622 / rank-1 0.464 vs Dcut 0.566 / 0.400 (best single 0.592 / 0.440); nplib 0.689 / 0.568 vs 0.663 / 0.538. New cfg model_ensemble (pipeline + evaluate + LearnedRanker.ensemble). Depth-2 members re-enumerated fragments per model (026t: +9 s/molecule on Kaggle): shared mol_tensors LRU keyed by barrier-table content; smoke identical output, 16.3 -> 13.7 s/molecule. 027e shipped after 027d (order 027a, 027d, 027e, 027b, 027c); candidate for the free 28 Nov slot.
+
+### 2026-11-27 evening · 027d/027e failed on Kaggle; 027f added
+
+- 027d and 027e kernels (11:00) died with FileNotFoundError: pool_out/mask.npy and
+  peakatom_Dcut_d2att_np8 were staged in build/kaggle_models but the casmi26-models dataset was never
+  re-versioned (ship scripts lacked the upload step). 027a/b/c (models already on Kaggle) completed:
+  14.3 / 11.6 / 17.9 s per molecule. No slot lost (27 Nov slots used at 00:02 UTC).
+- 20:50: build/ship_027_redo.sh uploads the models dataset (606 MB), waits for the stamp, re-pushes
+  027d then 027e. 027f (027e + pmid 0.15) pushes after 027e (build/ship_027f_wait.sh).
+
+### 2026-11-28 · Floor-peak filter on the library cosine: no effect
+
+- scripts/floor_filter_eval.py: drop peaks at the spectrum's floor level (within 5 %) when they are
+  >= 30 % of its peaks and >= 3 peaks remain; recompute all 157k cached cosines (310 queries).
+- Filter fires on 43 of 716 query spectra and 3,770 of 86,976 references. c1 top-1 / MRR / hit-right
+  identical in every polarity group; c2 false hits >= 0.7: all positive 0.233 -> 0.228, others equal.
+- Reason: after preprocessing (relative floor 0.001, top 150, sqrt, max-norm) floor peaks carry
+  little weight in the cosine. Not shipped. Validation negative-mode queries are already easy in c1
+  (MRR 0.92-0.94), so this split cannot show the LB's negative-mode gap.
+
+### 2026-11-28 · LB: group diagnostics
+
+| Submission | Molecules kept | LB MRR@25 (higher better) |
+|---|---|---|
+| 026y | weak (positive-only, library cos < 0.825) | 0.127 (public ref 0.127) |
+| 026z1 | any negative-mode spectrum | 0.224 |
+| 026z3 | public 0.488 notebook, same molecules as 026z1 | 0.311 |
+| 026z2 | positive-only, library cos >= 0.825 | 0.016 (public ref about 0.05, by difference) |
+| 027d | 026r stack, only candidates outside our 638k pool | 0.007 |
+
+Gap to the public reference (about 0.13): about 0.09 in negative-mode molecules, about 0.04 in the strong-positive ones,
+0 in the weak group. Out-of-pool answers are worth about one public molecule.
+
+### 2026-11-28 · Public-reference reading; entropy similarity; hit threshold 0.9 probes
+
+- Read the public 0.488 reference (ideas only, CC BY-NC-SA, nothing copied): no special negative-mode
+  handling; library search = weighted spectral entropy similarity (Li et al. 2021), tolerance
+  max(0.01 Da, 20 ppm); per structure max over all pairs plus mean / top-3 / count as features of a
+  LightGBM ranker; the list is protected only from library score 0.9 (ours: forced first from 0.7).
+- casmi/candidates/library.py: own `entropy_similarity` from the paper's formula; score_structures
+  `sim` (cosine | entropy) and `agg` (mean | max); LearnedConfig `lib_sim`, `lib_agg`.
+- scripts/entropy_eval.py on the 157k cached pairs (296 queries; shares, higher better except false):
+
+| variant | c1 top-1 | MRR | AUC true vs false hit | true hits at matched false-hit share 0.274 |
+|---|---|---|---|---|
+| cosine, mean (today) | 0.910 | 0.941 | 0.864 | 0.703 (t 0.70) |
+| cosine, max | 0.910 | 0.943 | 0.875 | 0.753 (t 0.79) |
+| entropy, mean | 0.922 | 0.950 | 0.873 | 0.733 (t 0.62) |
+| entropy, max | 0.922 | 0.952 | 0.895 | 0.767 (t 0.71) |
+
+  Negative-only queries (46): entropy max AUC 0.886 -> 0.919, true hits at matched rate unchanged.
+- Kernels for 29 Nov: 028a (hit threshold 0.9), 028b (028a, negative-mode molecules only, vs 026z1
+  0.224), 028c (entropy, max; threshold 0.7 keeps today's false-hit share).
+
+### 2026-11-28 · Cross-polarity library matching (negative query vs positive references)
+
+- Our score_structures compares a query spectrum only with same-mode references; 59 % of the 276k
+  library structures have positive references only (35 % both, 6 % negative only). The public
+  reference searches all polarities (plus a precursor-shifted search).
+- scripts/crosspol_eval.py: 107 validation queries with >= 1 negative spectrum; query rows and the
+  answer's negative references removed; negative spectra vs positive references in the window
+  (max over pairs; shifted = reference m/z + (prec_q - prec_ref)). 83 answers keep positive refs;
+  median 9 window structures with positive refs. Shares 0-1:
+
+| variant | top-1 (higher better) | MRR (higher better) | answer >= 0.6 (higher better) | wrong >= 0.6 (lower better) |
+|---|---|---|---|---|
+| cosine | 0.518 | 0.662 | 0.072 | 0.056 |
+| cosine, shifted | 0.554 | 0.698 | 0.229 | 0.206 |
+| cosine, max of both | 0.566 | 0.716 | 0.265 | 0.215 |
+| entropy, max of both | 0.530 | 0.699 | 0.133 | 0.047 |
+
+  Same-mode c1 reference: top-1 0.91. Raw cross-polarity scores carry ranking signal (about half
+  of answers first among ~9 structures) but are low and as high for wrong structures: usable as a
+  feature, not as a forced hit. Headroom 0.55 -> 0.91 motivates a learned negative -> positive
+  model (user idea, trained on the 96k structures with both modes).
+- Distance space (user idea): all pairwise peak differences among the top k peaks (+ precursor,
+  so neutral losses count), weight sqrt(it_i it_j), greedy cosine at 0.02 Da. Same 83 queries
+  (shares, higher better): diff20 top-1 0.590 / MRR 0.723 (best; cosine max of both 0.566 /
+  0.716, +2 queries); diff10 0.494 / 0.660; diff30 0.578 / 0.705; diff20 without precursor
+  0.518 / 0.640; max(cosine both, diff20) 0.542 / 0.704. Within noise of shifted cosine; scores
+  stay low (answer >= 0.6: 0.05). Rule-based alignments all plateau near 0.55-0.59 top-1.
+- Learned matcher: scripts/build_crosspol_pairs.py (pairs from structures with both modes,
+  validation excluded), scripts/train_crosspol.py (shared SpectrumEncoder, InfoNCE, 16 window
+  hard negatives), pod script build/run_crosspol_v1.sh.
+- crosspol_v1 (pod rd7c2zvdc1nsz0, RTX PRO 4500, started 08:37 CET; 372k negative anchors,
+  10 epochs). Held-out structures (median 49 window structures; random top-1 0.09): top-1 0.18
+  untrained, 0.37 / 0.43 / 0.46 after epochs 1-3. Validation (scripts/crosspol_model_eval.py,
+  same 83 queries; shares, higher better): epoch 1 learned 0.458 / 0.575; epoch 2 learned
+  0.530 / 0.637, shifted cosine 0.566 / 0.716, learned + shifted cosine 0.627 / 0.761
+  (all-negative 18 queries 0.500 vs 0.556). Two towers: library spectra embedded once (or only
+  the window rows of negative-mode molecules at inference), matching = dot products.
+- scripts/xpol_window_eval.py: cross-polarity bonus inside the 026r window ranking (score = final
+  + w std(final) xpol, xpol = best cosine / precursor-shifted cosine of the negative query spectra
+  vs the candidate's positive references, 0 without); answer's negative refs removed. Window
+  top-1 / MRR (higher better), 117 queries: w 0 0.444 / 0.588, w 1 0.573 / 0.702, **w 2 0.624 /
+  0.747**, w 3 0.598 / 0.740; answer with positive refs (83): 0.434 / 0.571 -> 0.687 / 0.801
+  (all-negative 18: 0.278 -> 0.667); answer without positive refs (34): unchanged. 20 % of window
+  candidates have positive refs. Pending: has-ref indicator control (leak rule).
+- User: adducts are known, so the shift follows from them. library.carrier_shifts: fragment
+  carrier per adduct (NH4+ -> H+, formate / Cl- -> -H after loss, Na+/K+ kept or H+), shift =
+  carrier(query) - carrier(reference); library.multi_shift_cosine (one-to-one over a shift set).
+- Bigger validation (crosspol_model_eval.py --big 600: 600 validation structures of all splits,
+  up to 3 negative train spectra as query, positive refs as library; top-1 / MRR, higher better),
+  crosspol_v1 epoch 2: learned 0.427 / 0.576, shifted cosine 0.373 / 0.515, learned + shifted
+  cosine 0.475 / 0.608. Per split (combined vs shifted cosine top-1): np_holdout 0.646 vs 0.532,
+  np_tune 0.588 vs 0.435 (learned alone 0.612), nplib 0.514 vs 0.458, e180 0.359 vs 0.247. The
+  83-query set was too small (learned looked below the rule there).
+- Adduct-derived shifts on the 83 queries: carrier 0.518 / 0.672, carrier + precursor 0.518 /
+  0.692 vs best-of-two 0.566 / 0.716 (mostly [M-H]- vs [M+H]+, all rules shift the same there).
+- Big set, epoch 6: learned 0.492 / 0.631, shifted cosine 0.373 / 0.515, learned + shifted cosine
+  0.500 / 0.629 (top-1 / MRR, 600). Per split learned vs shifted cosine top-1: np_holdout 0.633
+  vs 0.532, np_tune 0.553 vs 0.435, nplib 0.542 vs 0.458, e180 0.394 vs 0.247.
+- Has-ref control (xpol_window_eval.py, 83 queries with answer refs): indicator alone 0.434 ->
+  0.578 top-1 vs cosine w 2 0.663: most of the window gain there was the leak. Leak-free form:
+  scripts/xpol_window_eval2.py (score measured against wrong candidates with refs).
+- xpol_window_eval2.py (epoch 6; term u = (x - median wrong) / sd wrong over wrong candidates with
+  positive refs, 0 without; window top-1 / MRR, higher better, 117 queries): today 0.444 / 0.588;
+  **shifted cosine w 1 0.607 / 0.740** (answer with refs 0.434 -> 0.663, without refs 0.471 ->
+  0.471); w 0.5 0.598 / 0.724; w 2 0.556 (hurts no-ref answers 0.382); learned w 0.5 0.530 / 0.666
+  (no-ref answers 0.382); both w 1 0.573 (no-ref 0.353); has-ref control w 1 0.556 / 0.700. Wrong
+  candidates: cosine median 0.076 (sd 0.186), learned 0.597 (sd 0.141). Inside the ranking the
+  learned score's false positives hurt; kernel gets shifted cosine w 1 only.
+- crosspol_v1 done (09:33 CET, 1 h 56 min, ~$1.40; held-out top-1 0.518 / MRR 0.653 at epoch 10).
+  Big set epoch 10: learned 0.490 / 0.640, + shifted cosine 0.488 / 0.624 (= epoch 6; plateau).
+- 028d: casmi/candidates/learned.py xpol_rescore (LearnedConfig xpol_weight / xpol_center 0.076 /
+  xpol_scale 0.186; pipeline prints "cross-polarity term: ..." counts); build/cfg_028d.json,
+  build/ship_028d.sh (kernel casmi26-inference-xpolneg), smoke test on 15 stand-in molecules.
+- 10:50 CET: 028d kernel pushed (bindewald/casmi26-inference-xpol v1, full lists, vs 026r 0.368;
+  user: no sub-stratum probe needed, only negative-mode molecules can change). Smoke test 15
+  stand-in molecules: 12.5 s/molecule, term fired on 6 of 6 negative-mode molecules. User on the
+  29 Nov plan: too many small tangential probes; submit 028d, leave slots open for new ideas.
+- Cross-polarity analog vote (casmi/candidates/analog.py AnalogConfig.cross_polarity: negative
+  query spectra also search positive index rows, fragments shifted by the proton swap, exact
+  re-score multi_shift_cosine {proton swap, precursor difference}); scripts/analog_window_vote.py
+  --cross --neg-only on the c2 Dcut gate windows, scripts/cross_vote_eval.py (194 queries with a
+  negative spectrum, z(sim) + w z(vote), top-1 / MRR higher better): no vote 0.510 / 0.658;
+  same-mode w 0.5 0.593 / 0.708; cross-polarity w 0.5 0.593 / 0.706. 99.5 % of queries already
+  have a same-mode analog (mean best similarity 0.87): validation has no analog-poor negative
+  queries, so it cannot show the effect. Not shipped.
+- Is Learned Physics worse on negative spectra? scripts/lp_polarity_eval.py (026r c1 windows, per
+  query spectrum, answer's rank among isomers, top-1 / MRR higher better): LP negative 0.306 /
+  0.480 (157 spectra, random 0.112) vs positive 0.308 / 0.441 (429, random 0.081); within peak-
+  count bins LP is ahead on sparse negative spectra (<= 50 peaks). FW negative 0.214 / 0.394 vs
+  positive 0.289 / 0.433. No negative-mode deficit in our fragmentation models: the LP
+  negative-mode charge-site idea is dropped. By adduct LP is weak on metal adducts: [M+Na]+ 0.129
+  (62), [M+K]+ 0.083 (12), [M+NH4]+ 0.233 (43) vs [M+H]+ 0.365 (285); stand-in test shares Na
+  1.8 %, K 0.2 %, NH4 0.3 % of spectra.
+- User: "the idea is already dropped?" (the LP negative-mode check only shows no deficit, not
+  that a negative-mode model cannot help). Follow-up: the shipped LP (w256) has no adduct input;
+  the adduct-aware fragcurvecomb_adduct4 (22 Nov, carrier head) was never ranked. 22 Nov gates by
+  adduct (gate_by_adduct.py gate_w256s vs gate_v4s, within-formula MRR curve_ll): np with
+  Na/K/Cl 0.624 -> 0.640, np without 0.527 -> 0.549, nplib with 0.544 -> 0.590, nplib without
+  0.721 -> 0.682. enveda-np-examples adducts: NH4+ 8.3 %, Na+ 6.8 %, K+ 1.4 %.
+  casmi/learned_physics.py wants_adducts + learned.py physics_rescore pass the adducts; toy check
+  caffeine [M+Na]+ spectrum: w256 -6.235 either way, adduct4 -6.001 as [M+H]+ / -4.555 as
+  [M+Na]+. 028e = 026r with adduct4 (build/ship_028e.sh: models dataset re-versioned, kernel
+  casmi26-inference-lpadduct). Smoke 15 molecules 16.3 s/molecule.
+- 028f = 028d + 028e (user: combine them), build/ship_028f.sh waits for 028e's push (shared staging folders), kernel casmi26-inference-lpxpol.
+- adduct4's carrier head overfit (held-out BCE 0.525 at epoch 3 -> 0.587 at 15; constant 0.658;
+  carrier targets on 0.18 % of rows). scripts/train_fragcurve.py --carrier-only (everything but
+  the carrier head frozen; only molecules with carrier targets; early stop on carrier BCE) on the
+  Na/K/Cl event parts (artifacts/fragevents_cat2, hard links, 1.1 GB; local CPU ~8 min/epoch).
+  Try 1 (from the overfit head, lr 1e-3): 0.589, 0.611 -> stopped. Try 2 (fresh head, lr 3e-4,
+  wd 0.05; held-out n 8,094, constant 0.669): 0.577, 0.570, 0.557, **0.545**, 0.567, 0.564,
+  0.548 -> early stop, best epoch 4 -> artifacts/models/fragcurvecomb_adduct4c/model.pt (only the
+  4 carrier tensors differ from adduct4). 028f now uses adduct4c (+ cross-polarity term);
+  build/ship_028f.sh uploads the models dataset with adduct4c, kernel casmi26-inference-lpxpol.
+- adduct4c gate (curve_gate, 75 of 398 queries before stopped): ranks like adduct4 (Na/K/Cl
+  queries within 0.003): the better carrier head barely moves isomer ranks.
+- User: adduct4 helps np, not nplib? By group (22 Nov gates, within-formula MRR curve_ll): adduct4
+  helps Na/K/Cl queries on both splits (np +0.016, nplib +0.046) but loses on nplib queries
+  without them (0.721 -> 0.682). Hybrid (adduct-aware net only for [M+Na]+/[M+K]+/[M+Cl]-
+  spectra, w256 for the rest; per-spectrum likelihoods of gate_w256s / gate_v4s ->
+  build/gate_hybrid_w256_v4.parquet): np with 0.678, without 0.527; nplib with 0.634, without
+  0.721; overall np 0.554 -> 0.570, nplib 0.675 -> 0.699 vs w256 (adduct4 alone: 0.575 /
+  0.658). casmi/learned_physics.py adduct_model + ION_KEEPING_ADDUCTS, cfg
+  learned_physics_adduct. 028g = 026r + hybrid (adduct4c), 028h = 028g + cross-polarity term;
+  build/ship_028g.sh / ship_028h.sh (no upload), kernels casmi26-inference-lphybrid /
+  lphybxpol. Smoke 15 molecules 6.8 s/molecule.
+- 027e LB **0.372** (026r 0.368, +0.004 = noise; ties 026o). The 6-model Dcut ensemble's
+  validation gain (within-formula np 0.566 -> 0.622) did not reach the LB; 48 s/molecule vs 27 s.
+  026r stays the base; 027f (ensemble + pmid prior) dropped.
+- FW weight for negative spectra (scripts/fw_neg_weight_eval.py: 026r window score rebuilt from
+  the cache, exact for 99.7 % of queries; FW = weighted mean over spectra, w_neg for negative
+  ones; window top-1 / MRR higher better): all-negative queries (50) FW off 0.400 / 0.566 ->
+  0.440 / 0.620 (+2 queries); mixed (67) w_neg 0.25 0.478 / 0.605 -> 0.493 / 0.613; all positive
+  unchanged. By split w_neg 0: np MRR -0.002, nplib +0.017. Noise-level; not a slot on its own
+  (could ride along in a final: FW off for all-negative molecules).
+- crosspol_v2 (user OK): casmi/models/encoders.py EncoderConfig.piece_input: per peak also the
+  neutral piece m/z - carrier for both fragment carriers of the spectrum's adduct
+  (library.FRAGMENT_CARRIERS; others +-H by polarity), so a fragment has the same input in both
+  polarities; scripts/train_crosspol.py --piece, crosspol_model_eval.Embedder handles it.
+  build/run_crosspol_v2.sh (RunPod, 8 epochs, same data as v1). Judge inside the window ranking
+  (xpol_window_eval2.py), where v1 hurt, and on the 600-structure set.
+- crosspol_v2 held-out (top-1 / MRR): epochs 1-5 0.398/0.540, 0.464/0.601, 0.489/0.626,
+  0.509/0.644, 0.519/0.653 (= v1's final at epoch 10; v1 epoch 1 0.366/0.507): the neutral-piece
+  input learns faster and better.
+- Window evaluation v2 epoch 5 (xpol_window_eval2.py, 117 queries, window top-1 / MRR): learned
+  w 0.5 0.564 / 0.692 (v1 0.530 / 0.666); shifted cosine w 1 0.607 / 0.740; both w 1 0.598 / 0.736
+  (answer with refs 0.699 vs cos 0.663; without refs 0.353 vs 0.471, like the has-ref control
+  0.382: wrong candidates' learned scores are dense, median 0.601 sd 0.149). Learned counted only
+  above the 90th percentile of wrong scores on top of cosine: 0.624 / 0.750 (+2 queries; no-ref
+  0.471 unchanged; threshold chosen on these queries). Not shipped: shifted cosine stays.
+- Kernels done 28 Nov, all guards passed, none submitted: 028d (12:35, 15.3 s/mol; xpol fired on
+  155 of 158 negative molecules), 028e (13:08, 16.5 s), 028f (14:00, 15.6 s), 028g (14:07, 14.8 s;
+  hybrid LP), 028h (14:09; hybrid LP + xpol). Proposed 29 Nov slots: 028d, 028g, 028h (user to
+  decide); 028e / 028f superseded by the hybrid.
+- crosspol_v2 done 14:26 CET (1 h 38 min, ~$1.20); epoch 6-8 held-out top-1 ~0.53 / MRR 0.66; kept in reserve (not shipped).
+- 028d / 028g / 028h lists vs 026r on the stand-in test (share of molecules whose list changed):
+  028d negative molecules (124) 98 % any / 58 % top 5, Na/K/Cl (18) 17 %, others (261) 0 %; 028g
+  Na/K/Cl 100 % / 67 %, negative 2 %, others 0 %; 028h negative 98 % / 59 %, Na/K/Cl 100 % / 72 %.
+  Rank 1 unchanged everywhere (stand-in molecules all have exact library hits). The kernel's
+  "158 molecules" counts ranker calls (re-ranks from a wider window), not molecules: label fixed.
+- 29 Nov queue (user OK): build/submit_queue_29nov.sh submits 028d, 028g, 028h after 00:00 UTC (kernel v1 each); two slots open.
+- User: the cross-polarity term may be foundational (usable library for negative spectra 41 % ->
+  100 % of structures), so earlier refinements may matter more on top of it. Retests (117
+  queries, window top-1 / MRR): shifted entropy instead of cosine w 0.5 0.615 / 0.724, w 1 0.598
+  / 0.726 vs cosine w 1 0.607 / 0.740 (no gain). FW off for negative spectra on top of the term:
+  all 0.607 / 0.740 -> 0.632 / 0.762; all-negative (50) 0.540 / 0.680 -> 0.600 / 0.738 (+3,
+  without the term +2); mixed unchanged. v2 thresholded on top: +2 (above). Candidate 028i =
+  028h + FW off for negative spectra (+ v2 thresholded), after 028d's LB score.

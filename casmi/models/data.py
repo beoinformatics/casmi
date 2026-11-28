@@ -28,6 +28,7 @@ class SamplerConfig:
     max_peaks: int = 64
     peak_dropout: float = 0.0  # augmentation: drop each peak (never the base peak) with this prob
     seed: int = 0
+    mode_only: str = ""  # "negative" / "positive": keep only spectra of that ionization mode
     # family-aware training (scripts/build_struct_meta.py; EXPERIMENTS 2026-11-17)
     struct_meta: str = ""  # artifacts/train/struct_meta.parquet (db_row, max_tan_val, scaffold ...)
     exclude_val_sim: float = 0.0  # drop training structures this similar to a validation answer
@@ -75,6 +76,13 @@ class ContrastiveSampler:
         self.ce, self.inst = z["ce"], z["instrument"]
         self.win_lo, self.win_hi = z["win_lo"], z["win_hi"]
         is_e180 = z["is_e180"]
+        if cfg.mode_only:  # train on one polarity only (negative-mode fine-tune, 27 Nov)
+            m = lib.meta.ionization_mode.to_numpy()[self.rows] == cfg.mode_only
+            self.rows, self.struct, self.ce, self.inst = (
+                self.rows[m], self.struct[m], self.ce[m], self.inst[m]
+            )
+            is_e180 = is_e180[m]  # win_lo / win_hi are per DB row: unchanged
+            print(f"mode_only {cfg.mode_only}: {int(m.sum()):,} of {len(m):,} spectra", flush=True)
         order = np.argsort(self.struct, kind="stable")
         self.u, start, counts = np.unique(self.struct[order], return_index=True, return_counts=True)
         self.order, self.start, self.counts = order, start, counts
