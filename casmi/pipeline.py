@@ -247,6 +247,18 @@ def attach_rescorers(learned, art: Path, phys: dict) -> None:
             **_profile_kw(art, phys),
         )
         print(f"physics rescore: {phys}, weight {lcfg.physics_weight}, top {lcfg.physics_top}")
+    if phys.get("trust_ranker"):  # learned library-trust ranker (casmi/candidates/trust.py)
+        from casmi.candidates.trust import TrustRanker
+
+        learned.trust = TrustRanker(str(art / phys["trust_ranker"]))
+        print(f"trust ranker: {phys['trust_ranker']} (window order; library hits stay in the "
+              "window)", flush=True)  # fmt: skip
+    if phys.get("analog_ranker"):  # learned analog ranker (casmi/candidates/analog_rank.py)
+        from casmi.candidates.analog_rank import AnalogRanker
+
+        learned.arank = AnalogRanker(str(art / phys["analog_ranker"]))
+        print(f"analog ranker: {phys['analog_ranker']} (window order, no hits rule; library hits "
+              "stay in the window)", flush=True)  # fmt: skip
     if lcfg.physics2_weight > 0 and phys.get("formula_word"):
         # formula-word model (casmi.formula_word_scorer) as a second rescore term on the same
         # top candidates; with physics_weight 0 it is the only rescore ("FW alone")
@@ -334,6 +346,8 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "learned_physics_adduct",
             "formula_word",
             "lp_max_heavy",
+            "trust_ranker",
+            "analog_ranker",
         )
         if k in cfg
     }
@@ -576,6 +590,86 @@ def iceberg_rerank(rows, ice_lists, test, ice_cfg: dict, elapsed_s: float):
         return rows
 
 
+def _formula(smi: str) -> str:
+    from rdkit import Chem
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    m = Chem.MolFromSmiles(smi)
+    return CalcMolFormula(m) if m is not None else f"_bad:{smi}"
+
+
+def glacier_rerank(rows, test, gl_cfg: dict, elapsed_s: float, extra: dict | None = None):
+    """GLACIER re-sort of same-formula groups in each final list (see cfg "glacier" in run).
+    rows: [(molecule_id, 'smi;smi;...')] in final order; extra: mid -> further window candidates
+    appended below the list before the re-sort (top_n deep, as theirs); returns 25-long rows."""
+    import glob
+    import sys
+
+    t0 = time.time()
+    try:
+        ice_hits = sorted(glob.glob("/kaggle/input/**/ice_runner.py", recursive=True), key=len)
+        gl_hits = sorted(glob.glob("/kaggle/input/**/gl_runner.py", recursive=True), key=len)
+        ice_pkg = gl_cfg.get("ice_pkg") or (os.path.dirname(ice_hits[0]) if ice_hits else "")
+        gl_pkg = gl_cfg.get("pkg") or (os.path.dirname(gl_hits[0]) if gl_hits else "")
+        if not ice_pkg or not gl_pkg:
+            print(f"GLACIER: package missing (ice {ice_pkg!r}, gl {gl_pkg!r}), order kept",
+                  flush=True)  # fmt: skip
+            return rows
+        ice_pkg = _ice_wheels_for_python(ice_pkg)
+        sys.path.insert(0, ice_pkg)
+        sys.path.insert(0, gl_pkg)
+        from fuse import build_ice_input, ice_candidates
+        from gl_fuse import rerank_multi, run_gl
+
+        top_n, lam = int(gl_cfg.get("top_n", 40)), float(gl_cfg.get("lam", 1.0))
+        adducts = set(gl_cfg.get("adducts", ["[M+H]+"]))
+        protect = bool(gl_cfg.get("protect_hits", False))
+        budget = min(float(gl_cfg.get("budget_s", 4000)), 9 * 3600 - elapsed_s - 2700)
+        lists = {}
+        extra = extra or {}
+        for mid, smi in rows:
+            s = (smi.split(";") + list(extra.get(mid, [])))[:top_n]
+            if len(s) >= 2 and all(x and x != LAST_RESORT for x in s):
+                lists[mid] = (s, [_formula(x) for x in s])
+        cands = {m: ice_candidates(s, f, top_n) for m, (s, f) in lists.items()}
+        cands = {m: c for m, c in cands.items() if c}
+        items = build_ice_input(test, cands)
+        items = [dict(it, spectra=[sp for sp in it["spectra"] if sp.get("adduct") in adducts])
+                 for it in items]  # fmt: skip
+        items = [it for it in items if it["spectra"]]
+        print(f"GLACIER: {len(items)} molecules with {sorted(adducts)} spectra, "
+              f"{sum(len(it['cands']) for it in items)} candidates, budget {budget:.0f}s, "
+              f"lam {lam}, top {top_n}, protect_hits {protect}, package {gl_pkg}",
+              flush=True)  # fmt: skip
+        if budget < 600 or not items:
+            print("GLACIER: no time or no input, order kept", flush=True)
+            return rows
+        gl = run_gl(gl_pkg, items, workdir="/tmp/gl_work", device=gl_cfg.get("device", "cuda"),
+                    budget_s=budget, site="/tmp/ice_site", wheels=os.path.join(ice_pkg, "wheels"),
+                    extra_args=["--any-rdkit"])  # fmt: skip
+        new, n_moved, n_top1 = [], 0, 0
+        for mid, smi in rows:
+            sc = gl.get(str(mid))
+            if mid in lists and sc:
+                full = smi.split(";")
+                s, f = lists[mid]
+                if protect:  # close to our ICEBERG behaviour: rank 1 (the hit, if any) never moves
+                    f = [x if i else "_fixed0" for i, x in enumerate(f)]
+                rank_sc = [1.0 / (3 + r) for r in range(1, len(s) + 1)]
+                order = rerank_multi(s, None, rank_sc, f, [sc], [lam], top_n=top_n)
+                n_moved += order != list(range(len(s)))
+                n_top1 += order[0] != 0
+                smi = ";".join(([s[i] for i in order] + full[len(s):])[:25])
+            new.append((mid, smi))
+        n_sc = sum(1 for v in gl.values() if v and any(x is not None for x in v.values()))
+        print(f"GLACIER: {n_sc} molecules scored, {n_moved} lists re-ordered, rank 1 changed in "
+              f"{n_top1}, {time.time() - t0:.0f}s", flush=True)  # fmt: skip
+        return new
+    except Exception as e:  # the probe must never cost the submission
+        print(f"GLACIER failed ({type(e).__name__}: {e}), order kept", flush=True)
+        return rows
+
+
 def run(
     test_path: str,
     artifacts: str,
@@ -601,6 +695,9 @@ def run(
     # the Kaggle pipeline can be scored on validation queries written in test.parquet format
     # (scripts/parity_test.py) and compared with evaluate.py on the same queries.
     holdout = cfg.pop("holdout_ik14", "")
+    # cfg "holdout_rows": file with one library row index per line (np-h c1: only the query
+    # spectra themselves leave the library; the structure's other spectra stay)
+    holdout_rows = cfg.pop("holdout_rows", "")
     # cfg "strict" (default on): validate the test file upfront and report empty / short answer
     # lists loudly (warnings since 2026-11-20: the run never crashes on input or one molecule)
     strict = bool(cfg.pop("strict", True))
@@ -650,10 +747,21 @@ def run(
     # z(our score) + lam * z(ICEBERG entropy similarity), using the public casmi26-iceberg package
     # (ms-pred ICEBERG, MassSpecGym weights) attached to the notebook; any failure keeps our order
     ice_cfg = cfg.pop("iceberg", None)
+    # cfg "glacier" (029e, 30 Nov; the public 0.485 stack's final pass, frozen cells 41/45 of
+    # 012): {"lam", "top_n", "budget_s", "device", "adducts", "protect_hits"}. GLACIER (ms-pred,
+    # MassSpecGym weights, public casmi26-glacier) scores the top_n against the [M+H]+ spectra
+    # only; same-formula groups are re-sorted by z(list score) + lam * z(GLACIER), where the list
+    # score is the rank score 1 / (3 + rank) as in their fusion. protect_hits False (default, as
+    # theirs): library hits and
+    # fill entries move too; True = our ICEBERG behaviour (they never move). Needs the ICEBERG
+    # package too (input builder + wheels). Any failure keeps our order.
+    gl_cfg = cfg.pop("glacier", None)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     if ice_cfg and hasattr(ranker, "dump_top"):
         ranker.dump_top = int(ice_cfg.get("top_n", 40))
+    if gl_cfg and hasattr(ranker, "dump_top"):  # GLACIER re-sorts deeper than 25 (theirs: 40)
+        ranker.dump_top = max(ranker.dump_top, int(gl_cfg.get("top_n", 40)))
     learned = ranker.__class__.__name__ in (
         "LearnedRanker",
         "FusionRanker",
@@ -661,17 +769,23 @@ def run(
         "PhysicsRanker",
     )
     base_cfg = ranker.cfg
-    if holdout:
-        hold = set(Path(holdout).read_text().split())
+    if holdout or holdout_rows:
+        hold = set(Path(holdout).read_text().split()) if holdout else set()
         fz = getattr(ranker, "fz", None)
         base = fz.base if fz is not None else getattr(ranker, "base", ranker)
         mask = ~library_junk(lib.meta) & ~lib.meta.ik14.isin(hold).to_numpy()
+        if holdout_rows:
+            hr = np.array(Path(holdout_rows).read_text().split(), dtype=np.int64)
+            mask[hr[hr < len(mask)]] = False
+            print(f"PARITY: {len(hr):,} query spectra removed from the library", flush=True)
         lib.set_mask(mask, exclude_extra_ik14=hold)
         base.mask_spectral_std = {s for k in hold for s in base.std_of.get(k, [])}
         if getattr(ranker, "tier2", None) is not None:
             ranker.tier2.base.mask_spectral_std = base.mask_spectral_std
         if fz is not None and fz.analog is not None:
             fz.analog.set_mask(mask, hold)
+        if getattr(ranker, "analog", None) is not None:  # learned ranker's vote index (026w)
+            ranker.analog.set_mask(mask, hold)
         print(
             f"PARITY: {len(hold):,} held-out structures removed from the library"
             f" ({int(mask.sum()):,} spectra left), analog index and depositor flags",
@@ -692,6 +806,7 @@ def run(
         groups = groups[:limit]
     rows, diag, t1 = [], [], time.time()
     ice_lists = {}  # mid -> (smiles, scores, formulas) of the final list (ICEBERG probe)
+    gl_extra = {}  # mid -> window candidates beyond the final 25 (GLACIER re-sorts the top 40)
     n_strong = 0  # probe weak/strong: molecules in the strong stratum
     n_errors = n_filled_nearest = n_last_resort = 0
     for i, (mid, g) in enumerate(groups, 1):
@@ -773,6 +888,11 @@ def run(
             if not keep:
                 out = []
         rows.append((mid, ";".join(out) if out else LAST_RESORT))
+        if gl_cfg and out:
+            seen = set(out)
+            seen_ik = {k for smi, _, k in info.get("top", []) if smi in seen}
+            gl_extra[mid] = [smi for smi, _, k in info.get("top", [])
+                             if smi not in seen and k not in seen_ik]  # fmt: skip
         if ice_cfg and out:
             pairs = zip(info.get("top", []), info.get("top_formula", []), strict=False)
             top = {smi: (sc, f) for (smi, sc, _), f in pairs}
@@ -818,6 +938,8 @@ def run(
         print(f"WARNING: {short:.1%} of molecules have fewer than 25 guesses", flush=True)
     if ice_cfg and ice_lists:
         rows = iceberg_rerank(rows, ice_lists, test, ice_cfg, time.time() - t0)
+    if gl_cfg:
+        rows = glacier_rerank(rows, test, gl_cfg, time.time() - t0, gl_extra)
     sub = pd.DataFrame(rows, columns=["molecule_id", "smiles"])
     sub.to_csv(out_path, index=False)
     diag_path = Path(out_path).with_name("diagnostics.csv")

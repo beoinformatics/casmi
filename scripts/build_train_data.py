@@ -32,6 +32,9 @@ def main() -> None:
     ap.add_argument("--out", default="artifacts/train")
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--all-adducts", action="store_true", help="not only the 10 test adducts")
+    ap.add_argument(
+        "--include-val", action="store_true", help="final models (2026-11-30): validation too"
+    )
     args = ap.parse_args()
     t0 = time.time()
 
@@ -40,7 +43,8 @@ def main() -> None:
     extra = pq.read_table(
         args.train, columns=["inchikey14", "collision_energy_ev", "instrument_type"]
     ).to_pandas()
-    use = (assign.split.to_numpy() == 0) & ~assign.junk.to_numpy() & (meta.n.to_numpy() > 0)
+    in_split = np.ones(len(assign), bool) if args.include_val else assign.split.to_numpy() == 0
+    use = in_split & ~assign.junk.to_numpy() & (meta.n.to_numpy() > 0)
     use &= ~library_junk(meta)
     if not args.all_adducts:
         use &= meta.adduct.isin(chem.TEST_ADDUCTS).to_numpy()

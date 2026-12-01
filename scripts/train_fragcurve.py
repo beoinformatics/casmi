@@ -81,6 +81,9 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=128, help="hidden width d of trunk and heads")
     ap.add_argument("--layers", type=int, default=4, help="message-passing layers")
     ap.add_argument(
+        "--global-layers", type=int, default=0, help="Graphormer-style atom attention layers"
+    )
+    ap.add_argument(
         "--eval-train",
         type=int,
         default=3000,
@@ -219,6 +222,8 @@ def main() -> None:
     )
     use_comb = a.comb_weight > 0
     arch = {"d": a.width, "layers": a.layers}
+    if a.global_layers:
+        arch["global_layers"] = a.global_layers
     if a.adducts:
         arch = {**arch, "carrier_hidden": a.carrier_hidden, "carrier_dropout": a.carrier_dropout}
         if a.comb_v2:

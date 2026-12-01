@@ -81,6 +81,11 @@ class LearnedConfig:
     xpol_weight: float = 0.0
     xpol_center: float = 0.076
     xpol_scale: float = 0.186
+    # learned library-trust ranker (29 Nov; casmi/candidates/trust.py): the final order of the
+    # window comes from a LightGBM ranker over model scores + library evidence; library hits stay
+    # in the window instead of taking the first slots. Hits outside the window (the ranker cannot
+    # score them, e.g. structures outside the NP pool) keep 026r's rule: first slots, by score
+    trust_hits_outside_at: int = 1
     # analog-derived candidates (casmi.candidates.generate, EXPERIMENTS 2026-11-26): products of
     # the query's library analogs under a known modification matching the mass difference join
     # the window (index < 0, fingerprint on the fly, no documentation); needs LearnedRanker.analog
@@ -266,6 +271,8 @@ class LearnedRanker:
         self.subform = None  # SubformScorer, used when cfg.subform_weight > 0
         self.diag = False  # True: rank() keeps the scored window in self.diag_win
         self.cache_mode = False  # True: score cache (all library cosines, hits kept in window)
+        self.trust = None  # TrustRanker (cfg trust_ranker, set by the pipeline)
+        self.arank = None  # AnalogRanker (cfg analog_ranker; needs self.analog), no hits rule
         self.spectrum_each = False  # True: also score each query spectrum alone (diag windows)
         self.cache_lib = None
         self.diag_win = None
@@ -478,11 +485,54 @@ class LearnedRanker:
             sim = np.asarray(sim, float) + cfg.xpol_weight * sd * u
         return sim, x
 
+    def trust_order(self, win, spectra, modes, adducts, hits, smiles):
+        """Window order by the trust ranker; library hits outside the window are inserted from
+        slot cfg.trust_hits_outside_at on (by library score)."""
+        from casmi.candidates.library import entropy_similarity
+        from casmi.candidates.trust import features, library_aggregates
+
+        lib = self.base.lib
+        inwin = set(win.ik14)
+        rows = [(k, j, r, c) for k, j, r, c in (self.cache_lib or []) if k in inwin]
+        pairs = pd.DataFrame(rows, columns=["ik14", "spec", "lib_row", "cos"])
+        if len(pairs):
+            pairs["ent"] = [entropy_similarity(*spectra[int(j)], *lib.spectrum(int(r)))
+                            for j, r in zip(pairs.spec, pairs.lib_row, strict=True)]  # fmt: skip
+            pairs["ref_adduct"] = lib.meta.adduct.to_numpy()[pairs.lib_row.to_numpy(int)]
+        agg = library_aggregates(pairs, [str(a) for a in adducts])
+        w = pd.DataFrame({"ik14": win.ik14.to_numpy(), "sim1": win._s1.to_numpy(float),
+                          "sim2": win._s2.to_numpy(float), "final": win.score.to_numpy(float),
+                          "phys": win._ph.to_numpy(float),
+                          "fw": win._fw.to_numpy(float)})  # fmt: skip
+        ts = self.trust.score(features(w, agg, [str(m) for m in modes]))
+        order = np.argsort(-ts, kind="stable")
+        out = list(win.smiles.to_numpy()[order])
+        outside = [k for k in hits.index if k not in inwin and k in self.base.smiles_of]
+        pos = max(self.cfg.trust_hits_outside_at - 1, 0)
+        for i, k in enumerate(outside):
+            out.insert(min(pos + i, len(out)), self.base.smiles_of[k])
+        return np.array(out, dtype=object)
+
+    def analog_order(self, win, an, asmi, modes):
+        """Window order by the analog ranker (casmi/candidates/analog_rank.py); no hits rule."""
+        from casmi.candidates.analog_rank import features, fingerprints, tanimoto_matrix
+
+        if an is None:
+            raise RuntimeError("analog ranker needs the analog index (cfg analog_vote)")
+        T = tanimoto_matrix(fingerprints(win.smiles.tolist()), fingerprints(asmi))
+        w = pd.DataFrame({"ik14": win.ik14.to_numpy(), "final": win.score.to_numpy(float),
+                          "sim1": win._s1.to_numpy(float), "sim2": win._s2.to_numpy(float),
+                          "phys": win._ph.to_numpy(float),
+                          "fw": win._fw.to_numpy(float)})  # fmt: skip
+        ts = self.arank.score(features(w, an.index.to_numpy(), an.to_numpy(float), T,
+                                       [str(m) for m in modes]))  # fmt: skip
+        return win.smiles.to_numpy()[np.argsort(-ts, kind="stable")]
+
     @torch.no_grad()
     def rank(self, precursor_mz, adducts, spectra, modes, ces, instruments):
         cfg, base = self.cfg, self.base
         m = query_mass(precursor_mz, adducts)
-        self.cache_lib = [] if self.cache_mode else None
+        self.cache_lib = [] if (self.cache_mode or self.trust is not None) else None
         scores = base.lib.score_structures(
             spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol, collect=self.cache_lib,
             sim=cfg.lib_sim, agg=cfg.lib_agg,
@@ -524,7 +574,7 @@ class LearnedRanker:
                       for k in hits.index]  # fmt: skip
                 hits = pd.Series(hits.to_numpy(float) + 0.25 * cfg.pmid_weight * np.array(zh),
                                  index=hits.index).sort_values(ascending=False)  # fmt: skip
-        for k in hits.index:
+        for k in hits.index if (self.trust is None and self.arank is None) else []:
             if len(out) >= cfg.n_out:
                 break
             add(base.smiles_of[k])
@@ -532,7 +582,8 @@ class LearnedRanker:
         if len(out) < cfg.n_out:
             win = base.db.query(m, ppm=cfg.ppm)
             # score cache: library-hit structures stay in the window (merge studied offline)
-            drop = base.exclude_std if self.cache_mode else used_std | base.exclude_std
+            keep_hits = self.cache_mode or self.trust is not None or self.arank is not None
+            drop = base.exclude_std if keep_hits else used_std | base.exclude_std
             win = win[~win.ik14.isin(drop)]
             if base.mask_spectral_std and SPECTRAL_FLAGS[0] in win:
                 # validation c2/c3: the held-out structure has "no public spectra" by construction
@@ -549,7 +600,8 @@ class LearnedRanker:
                         }
                     )
             an = asmi = None
-            if self.analog is not None and (cfg.generate or cfg.vote_weight > 0):
+            if self.analog is not None and (cfg.generate or cfg.vote_weight > 0
+                                            or self.arank is not None):  # fmt: skip
                 an, asmi = self.query_analogs(spectra, precursor_mz, modes, m)
             if cfg.generate and an is not None:
                 win = self.generated(win, an, asmi, m, seen_ik)
@@ -702,6 +754,11 @@ class LearnedRanker:
                     zp = np.array([pm.get(k, pm0) for k in win.ik14])
                     sim = sim + cfg.pmid_weight * float(np.std(sim)) * zp
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
+                if self.trust is not None or self.arank is not None:  # ranker features
+                    nan = np.full(len(win), np.nan)
+                    s2a = nan if sim2 is None else np.asarray(sim2, float)
+                    fwa = nan if fw is None else np.asarray(fw, float)
+                    win = win.assign(_s1=sim1, _s2=s2a, _ph=phys, _fw=fwa)
                 win = self.rerank(win, spectra, precursor_mz, adducts, ces)
                 win = win.sort_values("score", ascending=False, kind="stable")
                 sc = win.score.to_numpy()
@@ -713,6 +770,10 @@ class LearnedRanker:
                 info["top_score"] = float(sc[0])
                 info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
                 smiles = win.smiles.to_numpy()
+                if self.trust is not None and len(win) > 1:
+                    smiles = self.trust_order(win, spectra, modes, adducts, hits, smiles)
+                if self.arank is not None and len(win) > 1:
+                    smiles = self.analog_order(win, an, asmi, modes)
                 if self.dump_top:
                     top = win.head(self.dump_top)
                     info["top"] = list(

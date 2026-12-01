@@ -179,6 +179,9 @@ def main() -> None:
     ap.add_argument("--fp", default="artifacts/db/fp_morgan2_2048.npy")
     ap.add_argument("--db", default="artifacts/db/candidates.parquet")
     ap.add_argument("--index", default="artifacts/train/index.npz")
+    ap.add_argument(
+        "--exclude-val-sim", type=float, default=None, help="override the init's (0 = keep all)"
+    )
     ap.add_argument("--struct-meta", default="artifacts/train/struct_meta_pool.parquet")
     ap.add_argument("--init", required=True, help="merged model directory (config.json, model.pt)")
     ap.add_argument("--out", required=True)
@@ -295,7 +298,7 @@ def main() -> None:
         seed=args.seed,
         mode_only=args.mode_only,
         struct_meta=args.struct_meta,
-        exclude_val_sim=ia["exclude_val_sim"],
+        exclude_val_sim=ia["exclude_val_sim"] if args.exclude_val_sim is None else args.exclude_val_sim,  # noqa: E501
         holdout_by_family=ia["holdout_by_family"],
         max_peaks=ia["max_peaks"],
         set_k=ia["set_k"],

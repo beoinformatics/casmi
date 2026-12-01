@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evaluate import Baseline, build_context, build_queries  # noqa: E402
 
 from casmi import splits  # noqa: E402
-from casmi.candidates.analog import AnalogConfig, AnalogIndex, vote  # noqa: E402
+from casmi.candidates.analog import AnalogConfig, AnalogIndex, vote_features  # noqa: E402
 from casmi.candidates.baseline import query_mass  # noqa: E402
 
 
@@ -44,6 +44,8 @@ def main() -> None:
     ap.add_argument("--cross", action="store_true", help="cross-polarity analogs (28 Nov)")
     ap.add_argument("--cross-weight", type=float, default=1.0)
     ap.add_argument("--neg-only", action="store_true", help="queries with a negative spectrum")
+    ap.add_argument("--dump-analogs", default="",
+                    help="also write each query's analogs (qid, ik14, sim, smiles) to this parquet")
     a = ap.parse_args()
     t0 = time.time()
     w = pd.read_parquet(a.windows)
@@ -76,7 +78,7 @@ def main() -> None:
     if a.neg_only:
         queries = [q for q in queries if (lib.mode[q.rows] == "negative").any()]
         print(f"{len(queries)} queries with a negative spectrum", flush=True)
-    parts, t1 = [], time.time()
+    parts, dumps, t1 = [], [], time.time()
     for i, q in enumerate(queries):
         g = w[w.qid == q.qid].copy()
         spectra = [lib.spectrum(r) for r in q.rows]
@@ -88,14 +90,20 @@ def main() -> None:
         asmi = [base.smiles_of.get(k) for k in an.index]
         ok = [j for j, s in enumerate(asmi) if s]
         an, asmi = an.iloc[ok], [asmi[j] for j in ok]
-        g["vote"] = vote([smi.get(k) for k in g.ik14], an, asmi, a.power) if len(an) else 0.0
+        v = vote_features([smi.get(k) for k in g.ik14], an, asmi, a.power)
+        g["vote"], g["an_top1"], g["an_tmax"] = v  # zeros when there are no analogs
         g["an_max_sim"] = float(an.iloc[0]) if len(an) else 0.0
         g["an_n"] = len(an)
         parts.append(g)
+        if a.dump_analogs:
+            dumps.append(pd.DataFrame({"qid": q.qid, "ik14": an.index, "sim": an.to_numpy(),
+                                       "smiles": asmi}))  # fmt: skip
         if (i + 1) % 50 == 0:
             print(f"  {i + 1}/{len(queries)} {time.time() - t1:.0f}s", flush=True)
             pd.concat(parts).to_parquet(a.out + ".partial.parquet", index=False)
     pd.concat(parts).to_parquet(a.out, index=False)
+    if a.dump_analogs:
+        pd.concat(dumps, ignore_index=True).to_parquet(a.dump_analogs, index=False)
     print(f"-> {a.out} ({(time.time() - t1) / len(queries):.2f} s/query)", flush=True)
 
 

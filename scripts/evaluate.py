@@ -304,7 +304,8 @@ class Learned(Baseline):
         phys = {
             k: cfg.pop(k)
             for k in ("learned_physics", "formula_word", "barriers", "bond_table", "variants",
-                      "lp_max_heavy")  # fmt: skip
+                      "lp_max_heavy", "learned_physics_adduct", "trust_ranker",
+                      "analog_ranker")  # fmt: skip
             if k in cfg
         }
         if "rerank_adducts" in cfg:

@@ -2914,3 +2914,421 @@ Gap to the public reference (about 0.13): about 0.09 in negative-mode molecules,
   all 0.607 / 0.740 -> 0.632 / 0.762; all-negative (50) 0.540 / 0.680 -> 0.600 / 0.738 (+3,
   without the term +2); mixed unchanged. v2 thresholded on top: +2 (above). Candidate 028i =
   028h + FW off for negative spectra (+ v2 thresholded), after 028d's LB score.
+
+**Unified library term (28 Nov evening, scripts/unified_lib_eval.py).** Library score L (mean over
+query spectra of the best same-mode cosine) below the 0.7 hit threshold as a window term, leak-free
+form u = (L - 0.090) / 0.161 (median / sd of wrong window candidates with refs), score = final +
+w x std(final) x u; final list rebuilt from the c1 026r caches (hits >= 0.7 first, reproduces
+today's rank for 95.7 % of 304 queries). c2-sim = answer's library scores removed (no public
+spectra). Answer's final rank, MRR@25 (higher better):
+
+| variant | c1 np | c1 nplib | c2-sim np | c2-sim nplib |
+|---|---|---|---|---|
+| today (026r) | 0.797 | 0.841 | 0.519 | 0.543 |
+| xpol (028d) | 0.825 | 0.839 | 0.478 | 0.527 |
+| lib w 0.5 | 0.881 | 0.852 | 0.449 | 0.489 |
+| lib w 1 | 0.892 | 0.849 | 0.398 | 0.460 |
+| lib floor 0.5, w 1 (u = max(L - 0.5, 0) / 0.161) | 0.852 | 0.850 | 0.491 | 0.521 |
+| lib floor 0.6, w 2 | 0.829 | 0.852 | 0.507 | 0.535 |
+| has-ref control w 0.5 | 0.846 | 0.839 | 0.468 | 0.498 |
+
+- c1 queries whose best match is below 0.7 (73): top-1 0.329 -> 0.548 (lib w 1), control 0.411:
+  a real near-miss signal beyond the leak.
+- But when the answer has no spectra, wrong neighbours with moderate L (best wrong L median 0.39,
+  p75 0.57) get pulled ahead: every variant costs on c2-sim, and the cost scales with the gain.
+  Break-even class-1 share ~45 % (floor 0.5) to ~60 % (no floor); the LB has ~10-15 % molecules
+  with a library hit (probe A, 16 Nov). Not shipped; no 028i from it.
+- Same reading applies to the cross-polarity term: c2-sim -0.041 np / -0.016 nplib, c1 +0.028 /
+  -0.002, break-even ~70 % class 1. The earlier "answer without refs unchanged" (34 negative
+  queries) did not cover answers whose window neighbours are well documented. 028d's LB score
+  (29 Nov) is the direct test; c2-sim may be pessimistic (validation answers are library compounds,
+  so their analog series are more often in the library than the hidden test's).
+
+**Calibrated library likelihood ratio (28 Nov, user principle "spectra or no spectra should not
+change ranking; spectra only narrow the distribution"; scripts/lib_lr_eval.py).** Library score as
+log LR = log p(s | answer) / p(s | wrong candidate), binned densities cross-fitted between np and
+nplib, 0 without references (a poor match now counts against). Mix weight from the principle: the
+answer has references as often as a window candidate (29 %). MRR@25 (higher better):
+
+| variant | c1 np | c1 nplib | c2-sim np | c2-sim nplib | mix 0.29 np | mix 0.29 nplib |
+|---|---|---|---|---|---|---|
+| today | 0.797 | 0.841 | 0.519 | 0.543 | 0.599 | 0.630 |
+| LR lib w 0.25 | 0.827 | 0.855 | 0.515 | 0.542 | 0.605 | 0.633 |
+| LR xpol w 0.25 | 0.817 | 0.841 | 0.506 | 0.542 | 0.596 | 0.628 |
+| LR lib + xpol w 0.1 | 0.815 | 0.852 | 0.512 | 0.548 | 0.600 | 0.636 |
+
+Calibration removes the c2-sim cost of the library term (-0.004 / -0.001 vs -0.07 / -0.05 for
+the linear term) but leaves only +0.03 / +0.014 on c1: net +0.003-0.006 at the 29 % mix. The
+cross-polarity term stays slightly negative on np c2-sim even calibrated. Next: the full form,
+reference spectra blended into Learned Physics' predicted spectrum (scripts/lp_refmix_eval.py).
+
+**Interleaving library and model lists (28 Nov, user idea; scripts/interleave_eval.py,
+scripts/hit_hedge_eval.py).** MRR@25 (higher better), mix = p x c1 + (1 - p) x c2-sim.
+- Sub-threshold library list (B, by L < 0.7) interleaved into the model list (A): every layout
+  loses on the mixes (best "B1 at slot 2, never #1": mix 0.29 np 0.599 -> 0.595, nplib 0.619 ->
+  0.603). B's top pick below 0.7 is rarely the answer unless the answer is in the library, and
+  every inserted wrong pick pushes the model's rank-2+ answers down.
+- Reverse direction, hits >= 0.7 interleaved with the window (hit1, A1, hit2, A2, ...): c1 np
+  0.797 -> 0.790, nplib 0.835 unchanged; c2-sim np 0.519 -> 0.528, nplib 0.531 -> 0.544; mix 0.15
+  np 0.560 -> 0.568, nplib 0.577 -> 0.588. Today a wrong hit's relatives (further hits) take #2,
+  #3 ... ahead of the model's pick in 27 % of c2-sim queries. Small (+0.01, below LB noise) but
+  costless on c1. "Window #1 when the top hit < 0.9" gains on nplib (+0.03) but np c1 0.797 ->
+  0.575 (np class 1 lives on 0.7-0.9 hits): rejected.
+
+**Reference-sharpened Learned Physics (28 Nov, scripts/lp_refmix_eval.py; 270 queries, 4,542
+rescored candidates with references).** Predicted spectrum = (1 - lam) x LP synthetic + lam x mean
+of up to 8 same-mode references (same adduct, closest CE); lam 0 without references; LP z-term
+recomputed, ranking rebuilt (lam 0 reproduces cached LP for 100 % of candidates). MRR@25 (higher
+better):
+
+| lam | c1 np | c1 nplib | c2-sim np | c2-sim nplib | mix 0.29 np / nplib | mix 0.15 np / nplib |
+|---|---|---|---|---|---|---|
+| 0 (today) | 0.808 | 0.877 | 0.515 | 0.546 | 0.600 / 0.642 | 0.559 / 0.595 |
+| 0.25 | 0.843 | 0.887 | 0.499 | 0.512 | 0.599 / 0.621 | 0.550 / 0.568 |
+| 0.5 | 0.840 | 0.890 | 0.496 | 0.507 | 0.596 / 0.618 | 0.548 / 0.564 |
+| 0.9 | 0.835 | 0.886 | 0.498 | 0.501 | 0.596 / 0.613 | 0.549 / 0.559 |
+
+Same pattern as the linear term, smaller: a related structure's measured spectrum explains the
+query better than LP's synthetic spectrum of the true structure, so in common units relatives with
+references still overtake the answer when it has none. Not shipped. Running: the user's
+equal-average rule (synthetic = 1 of n + 1 members, lam = n / (n + 1)), --avg.
+- Equal average (user rule: synthetic spectrum = 1 of n + 1 members, lam = n / (n + 1); --avg,
+  270 queries), MRR@25: c1 np 0.808 -> 0.835, nplib 0.877 -> 0.887; c2-sim np 0.515 -> 0.498,
+  nplib 0.546 -> 0.502; mix 0.15 np 0.559 -> 0.548, nplib 0.595 -> 0.560. Like lam 0.9.
+- Why (lp_refmix cache): blending references changes wrong candidates' log-likelihood by 0.00 on
+  average (sd 0.47) and the answer's by +1.55 (the principle holds in the mean). The spread still
+  costs a well-ranked answer without references (more wrong candidates below it than above, so
+  zero-mean noise moves more of them past it). Down-weighting the reference gain (tau 0.1-0.5,
+  scripts/refmix_tau_eval.py) stays neutral to negative on the LB mixes. Conclusion: sub-threshold
+  library evidence tops out near zero at the LB's 10-15 % class-1 share; line closed except the
+  hit / window alternation (+0.01). Reference choice (currently same adduct, closest CE, first 8;
+  no instrument or resolution preference) noted as a refinement, not run.
+
+## 2026-11-28 — np-h: an evaluation set calibrated to the hidden test (user: "h for hidden")
+
+Decision in meta/decisions.md. `scripts/build_np_h.py` -> artifacts/np_h: the parity queries
+(np_holdout 125 + nplib_holdout 300) in test.parquet format, spectra per molecule subsampled to a
+test-like count (958 spectra, 2.3 per molecule; the test has ~3, nplib structures often have only
+1-2). Conditions as pipeline cfg keys:
+- c1: `holdout_rows` (new pipeline option) = the query spectra **and every library copy of them**
+  (rows of the answer structure with cosine >= 0.99 to a query spectrum: 988 rows).
+- c2: `holdout_ik14` = all 2,250 validation structures (= parity).
+- c2-far: c2 + 9,384 library relatives (Morgan-2 Tanimoto >= 0.7 to an answer); relatives stay
+  candidates, they only lose their spectra.
+
+**Leak found in our c1:** 89 % of nplib c1 queries have a near-exact copy (cosine >= 0.99) of
+their own spectrum in the external libraries, 20 % in train under another library (np: 0 %; its
+timsTOF spectra are not public). The c1 caches used today (c1_026r_lib / windows, answer median
+library score 0.914, nplib hits at 1.000) and every earlier nplib c1 number are inflated; the
+hidden test's class 1 looks like np c1 (other instruments' spectra of the compound). The pipeline
+also now masks the learned ranker's analog index under holdout (026w-style vote was unmasked in
+parity runs).
+
+Runs: `scripts/np_h_kernels.py` builds one private Kaggle CPU kernel per version (template
+028h's notebook and datasets + bindewald/casmi26-np-h, no competition data), each running c2-far,
+c2, c1. Versions (LB): 022 0.256, 026b 0.280, 023 0.315, 026a 0.328, 025 0.330, 026p 0.346,
+026c 0.351, 026w 0.360, 026k 0.361, 026r 0.368. Then: fit condition / split weights to the LB,
+leave-one-version-out check. `build/nph_launch.sh` (28 Nov ~21:40 CET).
+
+**Greedy LB subset from local 026r results (28 Nov, user idea; scripts/greedy_lb_subset.py).**
+Cells = cached 026r validation queries as c1 and c2-sim (608); equations = 026r's probe split of
+its LB 0.368: any negative spectrum 0.224 (026z1), positive with best library cosine < 0.825 0.127
+(026y), positive with cosine >= 0.825 0.016 (026z2). Removing the most error-reducing cell each
+step: error (sum of squared z, sigma 0.035) 35.4 -> 3.0 after 238 of 608 cells; c1 share 0.50 ->
+0.38; strong-hit share 0.22 -> 0.08 (103 removed cells are c1 strong hits). Robust: 026z2 = 0.016
+caps positive strong-hit molecules at ~2 % of the hidden test (validation 22 %, MRR 0.94-0.99:
+worth ~0.2 of validation optimism; nplib's are mostly copies of the query spectrum, see the np-h
+leak). Undetermined with 3 equations: negative vs weak-positive shares and their c1 / c2 mix. The
+stand-in test has 31 % molecules with a negative spectrum, but then the public notebook's
+negative-only probe (0.311) would need MRR 1.0: the hidden test's negative share is likely ~0.5+.
+The np-h kernel runs (18 versions) supply the missing equations.
+
+**np-h proxy table (28 Nov late; scripts/np_h_proxy_table.py).** Today's approaches on the 370
+cells greedy_lb_subset.py kept (fitted to 026r's probes only; still ~0.10 above the LB, c1 share
+0.38, no c2-far). MRR@25, higher better (all cells / c1 / c2-sim / proxy / proxy vs today):
+today 0.678 / 0.823 / 0.533 / 0.471 / 0; xpol (028d) 0.670 / 0.833 / 0.507 / 0.465 / -0.006;
+linear library term w 0.5 0.668 / 0.864 / 0.473 / 0.481 / +0.009; floor 0.5 0.679 / 0.851 / 0.508 /
+0.485 / +0.014; calibrated ratio w 0.25 0.687 / 0.844 / 0.531 / 0.494 / +0.022; calibrated lib +
+xpol w 0.1 0.685 / 0.837 / 0.533 / 0.489 / +0.018; LP blend lam 0.25 0.676 / 0.841 / 0.510 / 0.481
+/ +0.010; equal average 0.671 / 0.838 / 0.505 / 0.482 / +0.011; hit / window alternation 0.682 /
+0.821 / 0.543 / 0.477 / +0.006. All within +-0.02 (below LB resolution); the proxy's c1 share
+flatters library terms. Consistent across scorings: calibrated ratio best of the library ideas,
+alternation small and safe, xpol slightly negative outside c1.
+
+**Stored per-query results re-weighted to np-h (28 Nov late; scripts/np_h_model_table.py).**
+c2 window rank by the model score alone (artifacts/cmp, 424 np-h queries) and within-formula rank
+(gate files, 355 queries); np-h weighting = negative / positive-only x np / nplib equal (by query
+features, not outcomes). MRR@25, higher better, np-h weighted: Dcut 0.598, Dcut-d2_np8 0.596,
+Dcut_np8 0.595, Dcut-d2att_np8 0.594, Dcut-d2 0.594, Dcut-d2att 0.590, E 0.574, D 0.574, Dphys
+0.567, v2 0.555, C 0.539, gpu3 0.498, merged/fusion 0.40-0.44, DreaMS 0.38. Within formula: LP
+hybrid 0.552, v4s 0.538, w256 0.532, other LP 0.49-0.52, FW v1 0.484 (negative 0.447), FW v2
+0.41-0.48. Models submitted alone order like the LB (gpu3 0.247 < C 0.283 ~ v2 0.282 < D 0.288 ~
+E 0.290): LB ~ 0.57 x np-h model MRR - 0.04. Every model scores higher on negative than on
+positive-only c2 queries: the LB's negative-mode gap is not model quality (library coverage /
+class mix). Leads: FW weakest on negative spectra; LP v4s second to the hybrid.
+
+**LB-fitted query weights (28 Nov late, user: "change the weights to resemble the LB";
+scripts/lb_query_weights.py, scripts/lb_weighted_models.py).** 5 models submitted alone (gpu3
+0.247, C 0.283, v2 0.282, D 0.288, E 0.290) x 424 np-h queries (c2 window rr); max-entropy
+weights (KL to uniform, sigma 0.035): fitted within 0.003 of all five, 266 effective queries;
+leave-one-method-out C 0.272 / v2 0.292 / D 0.299 / E 0.295 (|err| ~0.01), gpu3 0.311 (+0.06,
+the outlier). A zero-score "unfindable" cell gets ~0 weight: the level is explained by hard
+queries (weighted window 90 vs 71 candidates, isomers 84 vs 56, mass 456 vs 488, negative share
+0.34 vs 0.39). LB-weighted MRR@25 (higher better): Dcut-d2_np8 0.341, Dcut-d2 0.334, Dcut-d2att_np8
+0.331, Dcut-d2att 0.329, Dcut_np8 0.328, Dcut 0.324 (026r stack LB 0.368), Dphys 0.296, merged
+0.22, DreaMS 0.20; within formula LP hybrid 0.425, v4s 0.406, w256 0.398, FW v1 0.324, FW v2
+0.27-0.32. Leads: Dcut-d2_np8 (+0.017 vs Dcut, never submitted), hybrid LP (+0.027, 028g tonight).
+
+**Library similarity measures, LB-weighted (28 Nov late; scripts/lb_weighted_similarity.py
+--no-learned).** Cached c1 pairs, copies of the query spectra dropped (374 pairs); answer's rank
+among library structures, 225 queries; MRR@25 / top-1, higher better, LB-weighted (query weights
+from lb_query_weights.py): entropy max 0.872 / 0.801, entropy mean 0.867 / 0.795, cosine max 0.864 /
+0.791, cosine mean (today) 0.857 / 0.782 (uniform: 0.885 / 0.889 / 0.867 / 0.873). Entropy + max =
+held 028c; ~+0.015 on c1 matching, diluted to ~+0.002-0.005 on the LB (10-15 % library molecules):
+bundle, no own slot. Learned matchers (crosspol v1/v2 on same-mode pairs) not run: the embedding
+step OOMs with ~5.4 GB free (twice killed).
+- 29 Nov 00:50 CET: LP top3att gate (build/gate_top3att.parquet): within-formula MRR uniform 0.510, LB-weighted 0.364 (w256 0.398, top3 ep3 0.361, hybrid 0.425): the top-peak term + attention does not help ranking; not a candidate.
+- 29 Nov 01:02 CET: 028d (ref 59074993), 028g (59074999), 028h (59075003) submitted by build/submit_queue_29nov.sh; two slots left today.
+- 29 Nov 01:30 CET: LP adduct4c gate on all spectra: within-formula uniform 0.533, LB-weighted 0.407 (adduct4 0.406, w256 0.398, hybrid w256 + adduct4 0.425): retrained carrier head = adduct4 in ranking; the hybrid stays best.
+- 29 Nov 01:43 CET: Dcut-d2att_np8b gate died again right after loading (no traceback: OOM with ~5 GB free; second time). Deferred to a pod or a quieter moment.
+- 29 Nov 02:40 CET: first np-h kernel done, 023 (LB 0.315), MRR@25 np / nplib: c1 0.877 / 0.599
+  (copies removed; earlier nplib c1 ~0.85-0.99), c2 0.662 / 0.494, c2-far 0.695 / 0.514. c2-far
+  > c2: relatives with spectra in the library produce false hits >= 0.7 that take the top slots;
+  without them (hidden-test-like) the answer ranks higher. Masking counts as planned (c2-far
+  11,426 structures, c2 2,250, c1 1,854 spectra). ~80-90 min per condition on Kaggle CPU.
+
+**29 Nov LB scores (public; higher better), vs 026r 0.368:** 028g hybrid LP **0.372** (+0.004,
+noise; ties best), 028d cross-polarity term **0.334** (-0.034; negative-mode stratum 0.224 ->
+~0.190), 028h both **0.344** (-0.024; ~additive). Cross-polarity term dropped. Lesson: the
+28 Nov window evaluation (+0.16 top-1) only scored queries whose answer had references; the
+no-spectra (c2-sim) check of 28 Nov evening predicted the loss. Validation that ignores the
+hidden test's class mix is not a valid judge for library-side terms.
+- 29 Nov 04:45 CET: np-h 026k (LB 0.361) vs 023 (LB 0.315), MRR@25 np / nplib: c1 0.816 / 0.597
+  vs 0.877 / 0.599; c2 0.513 / 0.482 vs 0.662 / 0.494; c2-far 0.520 / 0.503 vs 0.695 / 0.514.
+  **Order inverted vs the LB.** Prime suspect: the documentation prior (023 prior 0.1, 026k 0):
+  validation answers are well-documented library compounds, np-h masks depositor flags but not
+  literature counts, and on the LB the prior was neutral (026a 0.328 vs 025 0.330). A per-version
+  bias query weights cannot absorb. Plan: fit on prior-off versions only (026a onward); 025 vs
+  026a (prior only) and 026c vs 026k (pool only) will size the two candidate causes.
+- 029a (028g + Dcut-d2_np8) kernel pushed 04:40 CET (np-h queues paused for the slot; queue3
+  resumes the remaining 12 np-h versions).
+- 29 Nov ~05:30 CET: first np-h LB fit (scripts/np_h_lb_fit.py; 4 versions 023 / 025 / 026c / 026k
+  x 1,275 cells): weights reproduce all four LB scores (even the inverted order; 714 effective
+  cells), but leave-one-version-out errors +0.035 / +0.067 / +0.017 / -0.035 (mean |err| 0.04 =
+  the LB range): no predictive power yet. Two of four versions carry the prior bias. Refit as the
+  prior-off versions land; trust only with LOO error clearly below 0.035. Until then the
+  model-alone fit (LOO ~0.01) ranks models; it does not cover pipeline settings.
+
+**LB predictor refit with the 29 Nov scores (scripts/lb_stack_fit.py).** 608 cells (026r cached
+queries as c1 / c2-sim) x 7 LB equations: 026r 0.368, 028g 0.372, 028d 0.334, 028h 0.344 (all
+rebuilt per cell from caches: hybrid LP via gate curve_ll deltas, xpol via x_cos) and 026r's three
+probes. Max-entropy weights, 331 effective cells; leave-one-out errors 026r -0.003, 028g +0.005,
+028d +0.008 (predicts the drop: 0.342 vs 0.334; uniform validation said ~even), 028h -0.004,
+probes |err| <= 0.003. Mean |LOO error| on the submissions 0.005. Implied mix: c1 cells 31 %,
+negative 48 %, weak positive 48 %, strong positive 3 %.
+Predicted LB (scripts/np_h_proxy_table.py, scripts/lb_stack_combos.py): on 026r alternation
++0.009, calibrated library ratio w 0.25 +0.009, floor 0.5 +0.003, LP blends -0.003, linear term
+-0.004, xpol -0.030; on 028g (0.374 predicted): + alternation 0.384, + calibrated ratio 0.385,
++ both **0.394** (+0.021). Candidate 029b = 028g + both (needs pipeline code).
+
+**Public 0.488 engine vs ours, library side (29 Nov; ideas only; data/external/v4b_code engine.py /
+library.py / ranker.py).** Strata (public LB contributions): weak positive public 0.127 = ours
+0.127; negative-mode 0.311 vs 0.224; strong positive ~0.062 vs 0.016: the whole gap is in molecules
+with library evidence. Differences: (1) library scores are features (lib_max / mean / top3 / cos /
+gap / rank / same-adduct) of a LightGBM lambdarank reranker trained over simulated class 1/2/3
+regimes, not a hard >= 0.7 slot rule; (2) entropy-weighted similarity on 256 peaks (floor 0.002) vs
+our cosine on 64 sqrt peaks; (3) analog propagation: mass-shifted search of representative spectra
++-200 Da, candidate feature = Tanimoto to top-100 analogs x sim^4 (NP libraries separate), for every
+candidate; (4) per-molecule context features (n_pos / n_neg / n_cand / gaps) let the ranker learn
+polarity-dependent trust; (5) library window by the reference structure's neutral mass. Proposal to
+the user: a learned library-trust ranker on our features, regimes weighted by the LB-fitted cells
+(conflicts with the 23 Nov "model over ranker" decision: asked).
+
+**Learned library-trust ranker, prototype (29 Nov; scripts/ranker_proto.py; diagnostic).**
+LightGBM lambdarank on cached per-candidate features of the 026r c1 windows (319 holdout queries x
+c1 / c2-sim cells; model scores raw / z / rank, LP w256 + hybrid delta, FW, library cosine and
+entropy aggregates, cross-polarity match, context; no prior), 5 folds grouped by query. MRR@25
+(higher better), predicted LB with the lb_stack_fit weights: 026r rebuilt 0.361 (c1 0.751, c2-sim
+0.533); ranker 0.457 (+0.097; c1 0.741, c2-sim 0.618); without ref-count / has-ref 0.451 (+0.090);
+without any library feature 0.397 (+0.036, better fusion of the model scores alone); hits >= 0.7
+first + ranker 0.416 (+0.055); LB-weighted training ~same. Top features: 026r rank, combined model
+z, max entropy similarity, hybrid LP z. Caveat: predictor validated on library-term variants, not on
+a learned ranker. Shipping needs a training set: asked the user (np_tune only vs holdouts + np_tune).
+
+**Trust ranker v1 trained (29 Nov; scripts/train_trust_ranker.py -> artifacts/models/trust_v1).**
+Features from build/run_rk_eval.sh (026r stack, NP pool, top 64; np_tune + np_holdout +
+nplib_holdout, 509 queries with the answer in the window; c1 + c2-sim cells; copies of the query
+spectra dropped). 5-fold CV by query, MRR@25 (higher better), 026r (hits first) -> trust ranker:
+np c1 0.801 -> 0.762, np c2 0.529 -> 0.544; tune c1 0.833 -> 0.839, c2 0.559 -> 0.570; nplib c1
+0.701 -> 0.719, c2 0.564 -> 0.634. Hits first + trust: c1 0.812 / 0.882 / 0.722, c2 0.514 / 0.532
+/ 0.599. Predicted LB: 026r 0.362, window only (no hit rule) 0.383, trust 0.428, hits first + trust
+0.389. Caveat: "window only" +0.02 conflicts with 026p (threshold 0.85, LB -0.015): the
+predictor's c1 weight may be low. Pipeline smoke test (6 np-h c2 molecules) passed, 14 s/molecule.
+029b kernel building (np-h queue paused for the slot; queue4 resumes 7 versions).
+- 29 Nov ~10:30 CET: np-h 026p (= 026k with hit threshold 0.85; LB 0.346 vs 0.361), MRR@25 np / nplib:
+  c1 0.675 / 0.575 (026k 0.816 / 0.597), c2 0.553 / 0.509 (0.513 / 0.482), c2-far 0.561 / 0.517
+  (0.520 / 0.503). The LB loss (-0.015) implies a class-1 share of ~40 % (c1 delta ~-0.08, c2 ~+0.03),
+  vs 31 % in the lb_stack_fit weights: the predictor overrates giving up library slots. Rough
+  re-estimate for 029b (trust ranker) at 40 % c1: +0.02 to +0.04 vs 026r (was +0.066).
+- 29 Nov ~11:00 CET: np-h 026a (= 025 with prior 0; LB 0.328 vs 0.330), MRR@25 np / nplib: c2 0.520 /
+  0.548 (025 0.648 / 0.545), c2-far 0.524 / 0.578 (0.679 / 0.574). The prior is worth +0.13 on np c2
+  and 0 on nplib, 0 on the LB: np_holdout answers are well documented (bias confirmed, np only).
+  026a -> 026c (+ formula-word; LB +0.023): np c2 +0.002, nplib c2 -0.031, c2-far -0.006 / -0.036:
+  np-h, like the old gate, under-rates formula-word. Fit on prior-off versions; treat FW-related
+  np-h differences with caution.
+
+**029b scored LB 0.349 (29 Nov ~15:00 CET): -0.019 vs 026r, -0.023 vs 028g.** Trust ranker v1 fails
+on the LB despite CV gains in 5 of 6 cells and a predicted 0.428 (shrunk 0.39-0.40). Likely causes:
+(1) the one CV loss is np_holdout c1 (-0.04), the cell most like the hidden test's class 1 (timsTOF
+spectra, references from other instruments); at the ~40 % class-1 share implied by 026p that alone
+is ~-0.016; (2) the c2-sim cells (answer never has references, wrong candidates with references are
+demoted) teach a rule whose payoff depends on validation-specific neighbourhoods; (3) validation
+under-rates formula-word (np-h: FW -0.03, LB +0.023), so a ranker trained on validation down-weights
+our best LB-proven term. The LB-fitted predictor (LOO 0.005 on 7 equations) failed out of sample on
+this new kind of change: trusted for model-score changes only. 029c prep stopped.
+- 29 Nov ~17:10 CET: np-h 026w / 026d / 026m scored. 026w (analog vote; LB 0.360 vs 026r 0.368):
+  c1 +0.036 / +0.039, c2 +0.048 / +0.035, c2-far +0.016 / -0.007 (np / nplib): only c2-far matches
+  the LB's direction (relatives removed, the vote's validation gain disappears). Correlation with the
+  LB over 10 prior-off versions: c2 np Pearson 0.88 / Spearman 0.39, c2-far np 0.89 / 0.38, c1 np
+  0.16 / 0.77, nplib 0.61-0.73 / 0.15-0.30: np-h separates gross differences (022 / 026b vs the
+  rest) but cannot order the 0.33-0.37 cluster, whose LB differences are inside the LB noise.
+
+**Public-stack diagnostic on np-h c1 (29 Nov, user: "the only one that interests me").** 012 (the
+unchanged public 0.488 notebook) run on np-h c1 as a diagnostic, never a final. Kernel A
+casmi26-nph-train (CPU) writes train.parquet without np-h's c1 rows (query spectra + library
+copies), np-h test.parquet and sample_submission.csv as its output; kernel B casmi26-ref488-nph
+(GPU T4) attaches it. Only the outer cells that locate data are patched (cell 2 COMP via a marker
+file + CASMI_TEST_PATH; cells 20 / 21 test path); the hash-pinned base notebook finds the
+shortest test.parquet path under /kaggle/input (= A's output) and its engines rebuild their
+library from A's train.parquet, so all channels see the same mask. The np-h test signature differs
+from the stand-in's, so it runs in full. Caveat: its pretrained models were trained on all of
+train (including our holdout structures), so only library-driven differences are interpretable.
+build/ref_nph_chain.sh chains A -> B -> output.
+- 29 Nov ~18:20 CET: user frustrated by the full queue; np-h kernels 026t and 026x2 deleted (rebuildable from build/kaggle_nph_*) to free slots for the public-stack diagnostic.
+- 29 Nov 18:16 CET: B v1 ERROR after 2 min: the base notebook's E004 preflight (cell 28, hash-pinned) asserts COMP is the competition path. Fix in the outer notebook's runner.py (its MODULE_SHA256 entry updated; the base stays byte-identical): COMP = competition path only while the guard cell runs, then back to np-h, and E004_PREFLIGHT input_ids / runtime_input_path set to np-h's 425 molecules for the postflight audits (cells 50, 54). B v2 pushed ~18:25 CET.
+
+### 2026-11-29 — Public stack (012) vs ours (026r) on np-h c1 (diagnostic)
+Kernel bindewald/casmi26-ref488-nph v2 (012 patched to np-h; train without the query spectra and copies).
+Ran ~3.1 h on GPU and ended in ERROR at pipeline cell 48 ("Engine 2 did not cover all active molecules"),
+after ICEBERG. submission.csv = baseline_submission.csv (pre-final-pass list, all 425 molecules), so the
+comparison is the public stack without its final pass. `scripts/ref_vs_ours.py` -> build/ref_vs_ours_np_h_c1.csv.
+MRR@25 (higher better): all public 0.732 / ours 0.669; negative (164) 0.805 / 0.722; strong positive
+(84, best lib cos >= 0.825) 0.822 / 0.813; weak positive (177) 0.622 / 0.553. np_holdout gaps larger
+(negative +0.120, weak +0.207; leakage suspect: public models trained on all train) than nplib (+0.061, +0.041).
+Public #1 & ours not: 58 (43 with our answer at rank 2-6, 13 at 7-25, 2 outside). Ours #1 & public not: 35.
+Upper bound: taking #1 on those 43 -> 0.735 (level with public). The gap is top-of-list ordering, not recall.
+Follow-up (same day): per-term view of the 32 of those 43 cases that the 026r diagnostic cache reproduces
+(`scripts/top6_terms.py` -> build/top6_terms.csv). 27/32: our #1 is an isomer of the answer (same formula). No
+single term is at fault: each term alone puts the answer above our #1 in 0.34-0.44 of cases (formula-word 0.23,
+prior 0.31 in negative mode); the 5 terms split 0-4 for the answer. Cache library cosines are not np-h-faithful
+(np-h removes near-copies by row). Public lists (build/top6_public_ranks.csv): the public engine list alone has the
+answer at #1 in 16/32 and at 2-5 in 10; our #1 isomer sits at public final rank 2-3 in only 8/32, 4-25 in 14, and
+is absent in 10. PubChem promotion changed none of the 32. The public stack demotes our isomer hard: not a near-tie.
+Follow-up 2: analog evidence for those cases (`scripts/top6_analogs.py` -> build/top6_analogs.csv; analog_ext,
+exact modified cosine 300, np-h c1 mask; answer and our #1 excluded from the analogs; 26 of 32, 6 skipped: no SMILES
+for our #1). Morgan-2 Tanimoto to the query's analogs, answer vs our #1. Where the public stack dropped our #1 from
+its list (7): weighted vote higher for the answer in 6/7 (median 0.27 vs 0.14), best analog closer to the answer in
+6/7 (e.g. 0.98 vs 0.81, 0.97 vs 0.07); neither has own references -> pure analog evidence. Where it kept our #1
+(19): 12/19, medians equal (0.19). Per-query oracle over single terms (026r cache, 509 queries): 0.851 vs combined
+0.600; noise control (best of 5 noisy copies of the combined score) 0.724.
+Follow-up 3: router check (`scripts/router_cv.py`; 026r cache 509 queries x {c1, c2-sim}; analog features from
+build/vote_rk_026r.parquet, every validation structure's spectra silenced; LightGBM lambdarank, 5-fold CV by query).
+MRR@25 (higher better), nplib_holdout c2 / np_holdout c2: 026r 0.564 / 0.529; window only 0.614 / 0.572.
+With prior features the terms router jumps on np (0.863) = the np documentation-prior inflation (026a: prior LB-neutral);
+discarded. Without prior: terms router window only 0.616 / 0.551 (no gain: routing among model terms adds nothing);
++analog window only 0.722 / 0.698, +analog hits first 0.657 / 0.615. The analog features carry the gain. Not yet
+tested on c2-far (analog relatives with Tanimoto >= 0.7 to the answer removed), where 026w's vote gain reversed.
+Follow-up 4 (`scripts/hits_analog_eval.py` -> build/hits_analog_eval_cells.csv; 509 queries x {c1, c2, c2-far};
+c2-far = pairs and analogs of structures with Morgan-2 Tanimoto >= 0.7 to the answer removed). MRR@25 (higher better),
+nplib c2-far / np c2-far / holdouts mix 15 % class 1 (0.15 c1 + 0.85 c2-far):
+- hits rules on 026r: R0 (026r) 0.589 / 0.548 / 0.600; window only 0.614 / 0.572 / 0.601; R3 (slot 1 only for hits
+  with model rank <= 3, cosine >= 0.8, > 10 refs; other hits from slot 2) 0.626 / 0.578 / 0.618 (c1 cost -0.05 to -0.13).
+- simple analog gate (tuned on np_tune): best wmax6 w 0.25 tau 0.6 0.637 / 0.594 / 0.630; NOT better than the fixed
+  026w-like vote (mean, w 0.5) 0.654 / 0.603 / 0.643. Max and threshold gating add nothing on their own.
+- learned (5-fold CV): terms only 0.602 / 0.551 / 0.585 (nothing); terms + analog features 0.699 / 0.653 / 0.688
+  (+0.045 over the 026w-like vote at mix 15 %); with R3 0.696 / 0.640 / 0.686.
+Caveat: 026w's vote also showed validation gains here and was flat on the LB (0.360 vs 0.368).
+
+### 2026-11-30 — np-h c1x: cross-instrument class 1 (scripts/build_np_h_c1x.py)
+
+c1x = np-h c1 plus, per query, every library row of the answer that shares an ingest_lib or an
+instrument family (timstof / orbitrap / qtof / qq / trap / other) with any query spectrum
+(+8,049 rows -> artifacts/np_h/query_rows_c1x.txt; decoys keep their references). Answer evidence
+left (share of queries; best = max cosine query vs answer reference, 0-1, higher = easier):
+
+| split | polarity | n | has refs c1 / c1x | hit >= 0.7 c1 / c1x | mean best c1 / c1x |
+|---|---|---:|---|---|---|
+| np_holdout | positive-only | 65 | 1.00 / 1.00 | 0.89 / 0.88 | 0.84 / 0.83 |
+| np_holdout | negative | 60 | 1.00 / 1.00 | 0.92 / 0.87 | 0.88 / 0.85 |
+| nplib_holdout | positive-only | 196 | 0.51 / 0.20 | 0.42 / 0.14 | 0.41 / 0.15 |
+| nplib_holdout | negative | 104 | 0.51 / 0.23 | 0.44 / 0.14 | 0.44 / 0.15 |
+
+- np queries are already cross-instrument: c1x removes almost nothing (median 305 answer
+  references before and after; all from non-timsTOF libraries). np c1 is easy because the np
+  compounds are very well documented (~300 references each), not because of same-lab siblings.
+- nplib c1 was half c2 already (51 % keep any answer reference after near-copy removal); c1x
+  leaves 20-23 %, with a hit in 14 %.
+- Neither split shows a polarity difference in answer evidence, so the LB's negative-mode gap is
+  not explained by reference availability on validation.
+
+### 2026-11-30 — LB plan started; final-model retrain with validation data
+
+- Decision (meta/decisions.md): the LB judges the remaining stacks (meta/lb_plan.md); bug check
+  = scripts/smoke.py (20 np-h molecules under c2, ~10 min, reference 028g).
+- Submitted 09:44 CET (built kernels, single changes): 028c entropy similarity (vs 026r), 028a hit
+  threshold 0.9 (vs 026r), 029a Dcut-d2_np8 main model (vs 028g), 027a PMID prior 0.15 (vs 026r).
+- Training so far excluded the 2,250 validation structures **and 13,607 training structures with
+  Morgan-2 Tanimoto >= 0.7 to them** (exclude_val_sim 0.7 inherited from mergedz_judge; 266,394
+  structures used). New: `build_train_data.py --include-val` -> artifacts/train_all/index.npz,
+  `train_peakatom.py --exclude-val-sim 0`. Run Dcut-d2_np8_all: fine-tune of d2_np8 on all
+  structures, d2_np8's recipe (8k steps), build/run_peakatom_Dcut_d2_np8_all.sh. Its holdout
+  cross-entropy is not comparable with earlier runs (different structure set).
+
+### 2026-11-30 — What the public stack's +0.097 "forward pass" is (frozen cells 41/45 of 012)
+
+- Ablation 014 (18 Nov) starved ICEBERG, GLACIER and N1 (1 s budgets): 0.485 -> 0.388. Never followed up.
+- Read today (frozen pipeline decoded from 012's FROZEN_B64, cells 41 and 45). The final pass is
+  **GLACIER** (ms-pred `glacier.JointModel`, MassSpecGym checkpoint, MIT; dataset
+  ahmedberatozer/casmi26-glacier): predicted MS/MS for every candidate at the query's adduct / CE
+  bucket, score = mean entropy similarity over the molecule's **[M+H]+ spectra only** (their v29:
+  +0.006 vs all adducts). Fusion: after the two-engine RRF list, within same-formula groups of the top
+  40, order by z(list score) + 1.0 * z(GLACIER), slot-preserving. ICEBERG's column is explicitly
+  **off** in that step: their notes say ICE + GLACIER 0.402 vs GLACIER alone 0.417. N1 extends
+  GLACIER to molecules without an [M+H]+ spectrum, via [M+NH4]+ / [M-H2O+H]+ proxies.
+- We only ever tried ICEBERG (026o +0.011, 026u +0.003). GLACIER has never been in our stack.
+- Both checkpoints are MassSpecGym-trained, i.e. on public library spectra; the hidden test's class-1
+  molecules are exactly those with public spectra. ICEBERG on 23 Nov was much stronger on molecules
+  from its training set than on unseen ones (0.664 vs ours 0.629 on n = 21 unseen).
+
+### 2026-11-30 — Learned Physics + global atom attention (G1) vs control (G0): launched
+
+Plan `meta/plan_graphormer_lp.md`. `casmi/models/fragapp.py`: `GlobalAtomBlock` (Graphormer-style:
+all-atom self-attention per molecule, per-head bias by shortest-path distance clipped at 12,
+other molecules masked, pre-LN, zero-initialised output and FFN) and `shortest_paths` (sparse BFS);
+`CurveCombAppearance(global_layers=k)` applies k blocks after the local message passing, inside
+`atom_states`, so training, inference and gates all use it. Checks: warm start from w256 is exact
+(max |diff| 0.0), distances correct, gradients reach the blocks, 64 molecules / 1,408 atoms 0.6 s
+on CPU; 3 blocks add 1.58 M parameters (3.18 M -> 4.76 M).
+Runs (`build/launch_lp_g0.sh`, `build/launch_lp_g1.sh`; RTX PRO 4500, $0.72/h each): w256 epoch 9
+fine-tuned 3 epochs, lr 3e-4, same data and seed; G1 adds `--global-layers 3`. G0 is needed: w256
+was still improving at epoch 9 (held-out curve cross-entropy -0.017 per epoch). Decision: G1 vs G0
+held-out curve / comb cross-entropy (lower better), by polarity and size; kill if G1 is not below G0.
+
+### 2026-11-30 — G1 vs G0 result: global atom attention ties the control
+
+Held-out (3,721 molecules), lower is better:
+
+| epoch | curve cross-entropy G0 | G1 | comb cross-entropy G0 | G1 |
+|---|---|---|---|---|
+| 1 | 2.7180 | 2.7266 | 0.7737 | 0.7774 |
+| 2 | 2.7071 | 2.7099 | 0.7707 | 0.7719 |
+| 3 | 2.6866 | 2.6858 | 0.7680 | 0.7666 |
+
+Epoch 3 by adduct (curve cross-entropy, G0 / G1): [M+H]+ 3.099 / 3.096, [M-H]- 3.315 / 3.314,
+[M+Na]+ 3.165 / 3.162, [M+CH2O2-H]- 2.631 / 2.631, [M+Cl]- 2.812 / 2.814. Cost: 22 vs 23 min per
+epoch. G1 started behind (zero-initialised blocks) and crossed G0 at epoch 3 by -0.0008 (curve)
+and -0.0014 (comb), far below the per-adduct spread; no polarity in which it helps. Reading: the
+4-layer local encoder is not LP's bottleneck; long-range atom context adds nothing visible within
+3 epochs. Kill criterion formally not met (G1 below G0), but the margin is noise. Remaining
+suspects for GLACIER's lead: the fragment decoder (atom-removal slots) and MAGMa-supervised
+fragment targets. Spend: 2 pods x ~70 min x $0.72/h ≈ $1.8.

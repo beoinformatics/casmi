@@ -8,6 +8,22 @@ LB calibration (`meta/plan_lb_calibration.md`); without them each version has to
 page *before* submitting, and fill in the leaderboard result once it's scored. Use the
 validation numbers for decisions; the public LB is a small, noisy subset of the test set.
 
+## Prediction track record (LB, higher better; predictions written before submitting)
+
+From 29 Nov every page carries a shrunk prediction (LB gains have run at ~1/3-1/2 of validation
+gains); fill the actual here when scored.
+
+| # | Prediction | Actual | Error |
+|---|---|---|---|
+| 026b | 0.25 (gate) | 0.280 | +0.03 (pessimistic) |
+| 026c | below 026a (gate: FW -0.02) | 0.351 (+0.023) | pessimistic |
+| 028d | flat to slightly below 0.368 | 0.334 | -0.03 (optimistic) |
+| 028g | 0.373-0.378 | 0.372 | ~0 |
+| 028h | 0.45-0.47 ("bull case") / base 0.39-0.40 | 0.344 | -0.05 to -0.12 (optimistic) |
+| 029b | 0.39-0.40 (shrunk; raw predictor 0.428) | 0.349 | -0.04 to -0.08 (optimistic) |
+| 029c | 0.37-0.39 (shrunk) | 0.324 | -0.05 to -0.07 (optimistic) |
+
+
 | # | Date | Page | Val blend (np_holdout) | Public LB | Rank | Status |
 |---|---|---|---:|---:|---:|---|
 | 001 | 2026-11-14 | [001-baseline](001-baseline.md) | 0.530 | 0.175 | ~4274 / 5272 | scored |
@@ -58,7 +74,7 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 026x | 2026-11-26 | [026x-analog-generation](026x-analog-generation.md) | np_holdout c3 MRR 0.235 (75 q) vs ~0 | – | | 026w + analog generation | shipped |
 | 026y | 2026-11-26 | [026y-weak-stratum-diagnostic](026y-weak-stratum-diagnostic.md) | diagnostic (weak-stratum share of 026r) | 0.127 | | 026r, weak stratum only | shipped |
 | 026x2 | 2026-11-26 | [026x-analog-generation](026x-analog-generation.md) | block from rank 3: c2 nplib −0.02, c3 +0.06/+0.10 | 0.358 | | 026w + generation as a rank-3 block | shipped |
-| 027a | 2026-11-28 | [027a-pmid-prior](027a-pmid-prior.md) | cache: np c1 +0.064 / c2 +0.153 top-1 (documented-answer bias) | – | | 026r + literature prior 0.15 | held (5th slot, by hand) |
+| 027a | 2026-11-28 | [027a-pmid-prior](027a-pmid-prior.md) | cache: np c1 +0.064 / c2 +0.153 top-1 (documented-answer bias) | 0.378 | | 026r + literature prior 0.15 | scored (+0.010 vs 026r; best own, noise) |
 | 027b | 2026-11-29 | [027b-lp-max-heavy-80](027b-lp-max-heavy-80.md) | LP silent on 4 % of np answers | – | | 026r + LP max_heavy 80 | moved to 29 Nov |
 | 027c | 2026-11-29 | [027c-fw-0.5](027c-fw-0.5.md) | z-sum rebuild np +0.008 / nplib +0.022 | – | | 026r with FW 0.5 | moved to 29 Nov |
 | 026z1 | 2026-11-28 | [026y-weak-stratum-diagnostic](026y-weak-stratum-diagnostic.md) | diagnostic (negative-mode molecules only) | 0.224 | | 026r, neg-mode only | scored |
@@ -67,11 +83,16 @@ validation numbers for decisions; the public LB is a small, noisy subset of the 
 | 027d | 2026-11-28 | [027d-out-of-pool](027d-out-of-pool.md) | diagnostic: only candidates outside the 638k pool (2.30M rows), no hits, no fill | 0.007 | | 026r stack, out-of-pool only | scored |
 | 027e | 2026-11-28 | [027e-dcut-ensemble](027e-dcut-ensemble.md) | model alone within-formula np 0.566 -> 0.622, rank 1 +8 of 125 | 0.372 | | 026r with a 6-model Dcut ensemble | scored (+0.004 vs 026r, noise; 48 s/molecule) |
 | 027f | 2026-11-29 | [027f-ensemble-pmid](027f-ensemble-pmid.md) | none (combination of 027a + 027e) | – | | 027e + pmid prior 0.15 | |
-| 028a | 2026-11-29 | [028a-hit-threshold-09](028a-hit-threshold-09.md) | none (LB probe) | – | | 026r, hit threshold 0.7 -> 0.9 | |
+| 028a | 2026-11-29 | [028a-hit-threshold-09](028a-hit-threshold-09.md) | none (LB probe) | 0.353 | | 026r, hit threshold 0.7 -> 0.9 | scored (−0.015 vs 026r) |
 | 028b | 2026-11-29 | [028b-hit-threshold-09-neg](028b-hit-threshold-09-neg.md) | diagnostic, vs 026z1 0.224 | – | | 028a, neg-mode only | |
-| 028c | 2026-11-29 | [028c-entropy-similarity](028c-entropy-similarity.md) | c1 AUC true vs false hit 0.864 -> 0.895 | – | | 026r, entropy similarity, max | |
-| 028d | 2026-11-29 | [028d-cross-polarity-neg](028d-cross-polarity-neg.md) | vs 026r 0.368; window top-1 0.444 -> 0.607 (neg queries, answer neg refs removed) | – | | 026r + cross-polarity term | |
+| 028c | 2026-11-29 | [028c-entropy-similarity](028c-entropy-similarity.md) | c1 AUC true vs false hit 0.864 -> 0.895 | 0.370 | | 026r, entropy similarity, max | scored (+0.002 vs 026r; tie) |
+| 028d | 2026-11-29 | [028d-cross-polarity-neg](028d-cross-polarity-neg.md) | vs 026r 0.368; window top-1 0.444 -> 0.607 (neg queries, answer neg refs removed) | 0.334 | | 026r + cross-polarity term | scored (−0.034 vs 026r: term hurts; dropped) |
 | 028e | 2026-11-29 | [028e-lp-adduct-aware](028e-lp-adduct-aware.md) | curve gate np +0.021 / nplib -0.017 within-formula MRR; Na/K/Cl queries np +0.016, nplib +0.046 | – | | 026r with adduct-aware Learned Physics | |
 | 028f | 2026-11-29 | [028f-lp-adduct-xpol](028f-lp-adduct-xpol.md) | none (028d + 028e) | – | | 026r + adduct-aware LP + cross-polarity term | |
-| 028g | 2026-11-29 | [028g-lp-hybrid](028g-lp-hybrid.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | – | | 026r + hybrid Learned Physics (adduct4c for Na/K/Cl spectra) | |
-| 028h | 2026-11-29 | [028h-lp-hybrid-xpol](028h-lp-hybrid-xpol.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | – | | 028g + cross-polarity term | |
+| 028g | 2026-11-29 | [028g-lp-hybrid](028g-lp-hybrid.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | 0.372 | | 026r + hybrid Learned Physics (adduct4c for Na/K/Cl spectra) | scored (+0.004 vs 026r, noise; ties best) |
+| 028h | 2026-11-29 | [028h-lp-hybrid-xpol](028h-lp-hybrid-xpol.md) | curve gate hybrid np 0.554 -> 0.570, nplib 0.675 -> 0.699 | 0.344 | | 028g + cross-polarity term | scored (−0.024 vs 026r; xpol cost) |
+| 029a | 2026-11-29 | [029a-dcut-d2-np8-hybrid](029a-dcut-d2-np8-hybrid.md) | LB-weighted model MRR 0.341 vs Dcut 0.324 | 0.375 | | 028g with Dcut-d2_np8 as main model | scored (+0.003 vs 028g; tie) |
+| 029b | 2026-11-29 | [029b-trust-ranker](029b-trust-ranker.md) | CV: 5 of 6 cells up; predicted LB 0.362 -> 0.428 | 0.349 | | 026r + learned library-trust ranker | scored (−0.019 vs 026r) |
+| 029c | 2026-11-29 | [029c-analog-ranker](029c-analog-ranker.md) | CV c2-far: nplib 0.614 -> 0.719, np 0.572 -> 0.694 (window order) | 0.324 | | 026r + learned analog ranker, no hits rule | scored (−0.044 vs 026r) |
+| 029d | 2026-11-30 | (no page yet) | all-data fine-tune of d2_np8 | | | 029a with Dcut-d2_np8_all | kernel running; not queued |
+| 029e | 2026-11-30 | [029e-glacier](029e-glacier.md) | 014 ablation: public forward pass +0.097 | 0.379 | | 029a + GLACIER final pass | +0.004 vs 029a (noise); predicted +0.02 to +0.06 |

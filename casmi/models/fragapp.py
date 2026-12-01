@@ -297,13 +297,84 @@ def readout_curve_dense(net: CurveAppearance, hp, valid, adj, frag, ctx, logx, k
     return net.curve(net.head(feats), logx, known)
 
 
+SPD_MAX = 12  # shortest-path distances >= this share one bias; SPD_MAX + 1 = other molecule
+
+
+def shortest_paths(edges: torch.Tensor, n: int) -> torch.Tensor:
+    """Bond distances (n, n) long for a concatenated batch of molecules (edges (e, 2), both
+    directions), clipped at SPD_MAX; atoms that cannot reach each other (different molecules, or
+    disconnected parts of one) get SPD_MAX + 1. Sparse BFS: one sparse matmul per hop."""
+    dev = edges.device
+    dist = torch.full((n, n), SPD_MAX + 1, dtype=torch.long, device=dev)
+    if n == 0:
+        return dist
+    reach = torch.eye(n, device=dev)
+    dist.fill_diagonal_(0)
+    if len(edges):
+        a = torch.sparse_coo_tensor(edges.t(), torch.ones(len(edges), device=dev), (n, n))
+        for hop in range(1, n):
+            new = ((torch.sparse.mm(a, reach) > 0) & (reach == 0))
+            if not new.any():
+                break
+            dist[new] = min(hop, SPD_MAX)
+            reach = reach + new.float()
+    return dist
+
+
+class GlobalAtomBlock(nn.Module):
+    """Graphormer-style layer (plan_graphormer_lp.md): every atom attends to every atom of its
+    molecule; scores get a learned per-head bias for the shortest-path distance; other molecules
+    of the batch are masked. Pre-LayerNorm; the attention output and the FFN's last layer are
+    zero-initialised, so a new block is the identity (a warm start reproduces the old network)."""
+
+    def __init__(self, d: int, heads: int = 8, dropout: float = 0.1):
+        super().__init__()
+        self.h, self.dh = heads, d // heads
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.qkv = nn.Linear(d, 3 * d)
+        self.out = nn.Linear(d, d)
+        self.dist_bias = nn.Embedding(SPD_MAX + 1, heads)
+        nn.init.zeros_(self.dist_bias.weight)
+        self.ffn = nn.Sequential(nn.Linear(d, 2 * d), nn.GELU(), nn.Dropout(dropout),
+                                 nn.Linear(2 * d, d))  # fmt: skip
+        self.drop = nn.Dropout(dropout)
+        for lin in (self.out, self.ffn[-1]):
+            nn.init.zeros_(lin.weight)
+            nn.init.zeros_(lin.bias)
+
+    def forward(self, h: torch.Tensor, dist: torch.Tensor) -> torch.Tensor:
+        n = h.shape[0]
+        q, k, v = self.qkv(self.ln1(h)).view(n, 3, self.h, self.dh).unbind(1)  # (n, H, dh)
+        s = torch.einsum("ihc,jhc->hij", q, k) / self.dh**0.5
+        other = dist > SPD_MAX
+        s = s + self.dist_bias(dist.clamp(max=SPD_MAX)).permute(2, 0, 1)
+        s = s.masked_fill(other[None], float("-inf"))
+        att = self.drop(torch.softmax(s, -1))
+        h = h + self.out(torch.einsum("hij,jhc->ihc", att, v).reshape(n, -1))
+        return h + self.ffn(self.ln2(h))
+
+
 class CurveCombAppearance(CurveAppearance):
     """One trunk, two heads (user, 2026-11-21): the breakdown curve (as CurveAppearance; energy
     only through the curve) and a comb head giving the shares of the fragment's ion at H shifts
-    -3..3 (7 logits; this head does see the energy, since combs change with it)."""
+    -3..3 (7 logits; this head does see the energy, since combs change with it).
+    ``global_layers`` > 0 (30 Nov, plan_graphormer_lp.md): Graphormer-style atom-atom attention
+    after the local message passing, before any fragment pooling."""
 
-    def __init__(self, d: int = 128, layers: int = 4, dropout: float = 0.1, int_att: bool = False):
+    def __init__(
+        self,
+        d: int = 128,
+        layers: int = 4,
+        dropout: float = 0.1,
+        int_att: bool = False,
+        global_layers: int = 0,
+        global_heads: int = 8,
+    ):
         super().__init__(d, layers, dropout)
+        self.global_layers = global_layers
+        self.glob = nn.ModuleList(
+            GlobalAtomBlock(d, global_heads, dropout) for _ in range(global_layers)
+        )
         # int_att (user, 2026-11-24): attention over the fragment's cut atoms and the atoms across
         # the cut, queried by the fragment summary, added to the INTENSITY head's input through a
         # zero-initialised projection (at init the model is exactly the plain one)
@@ -321,6 +392,14 @@ class CurveCombAppearance(CurveAppearance):
             nn.GELU(),
             nn.Linear(d, 7),
         )
+
+    def atom_states(self, atoms, edges, bonds) -> torch.Tensor:
+        h = super().atom_states(atoms, edges, bonds)
+        if self.global_layers:
+            dist = shortest_paths(edges, h.shape[0])
+            for blk in self.glob:
+                h = blk(h, dist)
+        return h
 
 
 def readout_curve_comb_dense(net, hp, valid, adj, frag, ctx, logx, known):

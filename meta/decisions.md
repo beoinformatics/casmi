@@ -3,6 +3,71 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-11-30 — The LB judges the remaining stacks; validation becomes a bug check
+
+**Evidence:** the last three optimistic misses (028h, 029b, 029c: -0.04 to -0.12 vs prediction)
+were all changes to how library evidence is used, judged on validation queries whose libraries are
+unrealistic. nplib c1 queries had near-copies of their own spectra (89 %); np compounds carry ~300
+cross-instrument references each; neither split shows the LB's negative-mode gap (np-h c1x,
+EXPERIMENTS 30 Nov). The public stack cannot be compared cleanly on validation (trained on all of
+train). Model swaps that use train-only models were predicted well (028g ~0 error).
+**Decision (user, 30 Nov):** no more validation gating. The remaining <= 20 stacks are fixed in
+`meta/lb_plan.md`, each a single change against 026r / 028g, and judged on the public LB. Bug check
+= `scripts/smoke.py` (20 np-h molecules, ~10 min), not a full validation run. Holdout structures may
+enter training (trust layer, final fine-tunes). Ties within 0.02 go to the simpler stack. Replaces
+the "two decision splits" rule (AGENTS.md status note 15 Nov) for the rest of the competition.
+**Would change it:** LB results that contradict each other on repeated comparisons (noise larger
+than assumed), or a test-like validation set that orders past LB results correctly.
+
+## 2026-11-29 — Trust ranker v1 not kept (LB 0.349)
+
+**Evidence:** 029b (026r + learned library-trust ranker) LB 0.349 vs 026r 0.368; CV and the
+LB-fitted predictor (+0.066) were wrong in sign. **Decision:** 028g (0.372) stays the base; no
+029c; the LB-fitted predictor is used for model-score changes only, not for changes that reorder
+library hits or are trained on validation regimes. **Would change it:** a ranker variant that keeps
+the hit rule (hits first + ranker on the rest) and is judged on np-h c2-far before a slot.
+
+## 2026-11-29 — Learned library-trust ranker; holdout queries become its training data
+
+**Evidence:** the public 0.488 engine learns library trust in a LightGBM ranker; our strata are
+level with it where the library cannot help (0.127) and behind where it can. Prototype
+(scripts/ranker_proto.py, 5-fold by query on the 319 cached holdout queries): predicted LB 0.457
+vs 0.361 for rebuilt 026r (+0.04 from fusing the model scores alone, +0.05 from library evidence).
+**Decision (user, 29 Nov: option 2):** train the shipped ranker on np_holdout + nplib_holdout (all
+cached queries, c1 + c2-sim cells) plus np_tune. From now on np_holdout / nplib_holdout are not
+clean for judging this ranker; judges are the cross-validated estimate above, the LB-fitted
+predictor, np-h c2-far, and the LB. Reverses the 23 Nov "model over ranker" line for this one
+ranker (base models stay in-house; ranker features are ours).
+**Would change it:** the first ranker submission scoring at or below 026r.
+
+## 2026-11-29 — Cross-polarity term dropped; hybrid Learned Physics kept
+
+**Evidence:** LB 028d (cross-polarity term) 0.334, -0.034 vs 026r; 028h (with the hybrid) 0.344;
+028g (hybrid alone) 0.372 (+0.004). The c2-sim test of 28 Nov evening had predicted the loss
+(wrong candidates with positive references overtake answers without spectra).
+**Decision:** drop the cross-polarity term and every library-evidence term below the hit
+threshold; keep the hybrid Learned Physics in the stack; judge library-side changes only under
+the hidden-test class mix (np-h c2 / c2-far, LB-fitted weights).
+**Would change it:** a library term that is neutral on np-h c2-far and gains on c1.
+
+## 2026-11-28 — New evaluation set np-h ("h" for hidden), calibrated to the LB
+
+**Evidence:** every library-evidence idea tested on 28 Nov gained in c1 and lost in c2-sim, and the
+verdict hinged on the class mix, which our blends weigh about 50/50 while the LB has ~10-15 %
+library hits (probe A). Validation answers are library compounds, so their relatives are in the
+library more often than the hidden test's. The 20 Nov calibration plan (plan_lb_calibration.md)
+stalled because the per-version reruns never finished.
+
+**Decision (user OK, 28 Nov):** build a separate evaluation set **np-h** (existing splits
+untouched): the parity queries (np_holdout 125 + nplib_holdout 300, test.parquet format, run
+through the Kaggle pipeline) under three conditions: c1 (only the query rows leave the library),
+c2 (answers leave the library) and the new **c2-far** (also every library structure within Tanimoto
+>= 0.7 of an answer, simulating "no relatives with spectra"). Rerun ~8 submitted versions spanning
+LB 0.25-0.37 on it and fit the condition / split weights to their LB scores; np-h becomes the judge
+only if it orders the versions like the LB (leave-one-out).
+
+**Would change it:** np-h not tracking the LB better than the current blends.
+
 ## 2026-11-28 — Structural fixes first; knob-turning and external tools only after the LB median
 
 **Evidence:** the LB gap to the public reference sits in negative-mode molecules (026z1 0.224 vs
