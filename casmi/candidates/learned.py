@@ -18,6 +18,8 @@ import pandas as pd
 import torch
 from rdkit import Chem
 
+from functools import lru_cache
+
 from casmi import chem
 from casmi.candidates.baseline import BaselineRanker, query_mass
 from casmi.candidates.library import cosine_greedy
@@ -32,10 +34,14 @@ class LearnedConfig:
     hit_threshold: float = 0.7
     lib_sim: str = "cosine"  # library similarity: cosine | entropy (28 Nov, entropy_eval.py)
     lib_agg: str = "mean"  # over query spectra: mean of best | max
+    lib_shift: bool = False  # 7 Dec: adduct-shifted matching for other-adduct references
     prior_weight: float = 0.0
     # literature prior (27 Nov): + pmid_weight x z(log1p n_pmid) over the mass window, in units of
     # the window score's std; also reorders library hits (cosine + 0.25 x pmid_weight x z)
     pmid_weight: float = 0.0
+    # popularity term (tier-2 channel, 4 Dec): + pop_weight x (log1p n_sid + log1p n_pmid) in units
+    # of the window score's std, i.e. the order of z(score) + pop_weight x pop
+    pop_weight: float = 0.0
     w_coconut: float = 1.0
     w_pmid: float = 0.2
     w_spectral: float = 0.0
@@ -70,6 +76,14 @@ class LearnedConfig:
     # second rescore term (e.g. the formula-word model next to Learned Physics), same top set
     # (chosen before either rescore), same z-sum rule; attached as LearnedRanker.physics2
     physics2_weight: float = 0.0
+    # SheetNet (casmi.models.sheet_scorer) as a third rescore term, same top set and rule
+    sheet_weight: float = 0.0
+    # source-organism prior (10 Dec, scripts/build_organism_flags.py: COCONUT organisms mapped to
+    # NCBI Taxonomy): within each formula group of the rescored top set, score += std(group) *
+    # (org_plant_weight * plant + org_other_weight * other source), centred on the group mean so
+    # the order between formulas is unchanged. 0 = off.
+    org_plant_weight: float = 0.0
+    org_other_weight: float = 0.0
     # analog vote (second engine, EXPERIMENTS 2026-11-26): score += vote_weight * std(score) *
     # z(vote) over the whole window, vote = sim^4-weighted mean Tanimoto of each candidate to the
     # query's library analogs (casmi.candidates.analog); attached as LearnedRanker.analog
@@ -86,6 +100,13 @@ class LearnedConfig:
     # in the window instead of taking the first slots. Hits outside the window (the ranker cannot
     # score them, e.g. structures outside the NP pool) keep 026r's rule: first slots, by score
     trust_hits_outside_at: int = 1
+    # 7 Dec: when slot 1 is a library hit, the window's own leader takes slot 2 (hedge against
+    # false hits: 27 % of np-h c2 molecules carry one, and the model had the answer first in a
+    # third of them). Costs nothing when the hit is right.
+    alternate: bool = False
+    # 7 Dec: keep the hits-first rule under the analog ranker (029c dropped it; this isolates
+    # the ranker's window order as the one change)
+    arank_hits: bool = False
     # analog-derived candidates (casmi.candidates.generate, EXPERIMENTS 2026-11-26): products of
     # the query's library analogs under a known modification matching the mass difference join
     # the window (index < 0, fingerprint on the fly, no documentation); needs LearnedRanker.analog
@@ -101,9 +122,35 @@ class LearnedConfig:
     # validation compound (np splits: ~220 public spectra each) looks like an average candidate
     # (user, 2026-11-24: the prior otherwise decides np-split validation, 0.81 vs LB ~0.10)
     doc_neutral: bool = False
+    # two-level ranking (1 Dec, meta/plan_two_tier.md): each channel ranks its own candidates
+    # (lib = library structures by similarity >= lib_floor, reordered within formula by
+    # z(similarity) + lib_model_lam z(window score); db = DB candidates in the mass window by
+    # the full score; dcut / lp / fw / vote = the same DB candidates by one ranker alone), the top k
+    # of every channel are pooled and ordered by
+    # sum_c weight_c / (rrf_k + rank_c). Replaces the library-hit rule. None = off.
+    # {"weights": {"lib": 1.0, "db": 1.0}, "k": 40, "rrf_k": 3.0, "lib_floor": 0.5,
+    #  "lib_model_lam": 1.0}
+    channels: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def _z(vals) -> list[float]:
+    """z within a group over the finite members; missing / std 0 / < 2 values -> 0."""
+    x = np.array([np.nan if v is None else float(v) for v in vals], float)
+    ok = np.isfinite(x)
+    if ok.sum() < 2 or not np.std(x[ok]) > 0:
+        return [0.0] * len(x)
+    z = (x - x[ok].mean()) / x[ok].std(ddof=1)
+    return np.where(ok, z, 0.0).tolist()
+
+
+def _formula(smi: str) -> str:
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    m = Chem.MolFromSmiles(smi)
+    return CalcMolFormula(m) if m is not None else f"_bad:{smi}"
 
 
 def combine_scores(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -259,6 +306,7 @@ class LearnedRanker:
         self.fwd, self.frag = fwd, frag
         self.physics = None  # casmi.physics.PhysicsScorer (attach_physics)
         self.physics2 = None  # second rescore scorer (cfg physics2_weight)
+        self.sheet = None  # SheetNet rescore scorer (cfg sheet_weight)
         self.analog = None  # AnalogIndex over this ranker's library layout (cfg vote_weight)
         # second scoring model (pipeline cfg "model2"): its window score is combined with the
         # first's by an equal-weight z-sum, rescaled to the first model's mean / std (so the
@@ -276,6 +324,7 @@ class LearnedRanker:
         self.spectrum_each = False  # True: also score each query spectrum alone (diag windows)
         self.cache_lib = None
         self.diag_win = None
+        self.export_top = False  # rank(): info db_top_z / db_top_pop / db_top_ik14 (tier 2)
         self.dump_top = 0  # > 0: rank() puts the top rows (smiles, score, ik14) into info['top']
 
     def rerank(self, win: pd.DataFrame, spectra, precursor_mz, adducts, ces) -> pd.DataFrame:
@@ -353,6 +402,41 @@ class LearnedRanker:
             sim = model.cross_rerank(sim, win.smiles.to_numpy())
         return sim, sim_tt
 
+    def organism_rescore(self, sim, smiles, top):
+        """Within-formula source-organism bonus on the rescored top set (see LearnedConfig)."""
+        from collections import defaultdict
+
+        sim = np.asarray(sim, dtype=float).copy()
+        groups = defaultdict(list)
+        for i in top:
+            groups[_formula(str(smiles[i]))].append(int(i))
+        n_flag = 0
+        for idx in groups.values():
+            if len(idx) < 2:
+                continue
+            b = np.array([self.organism_bonus(str(smiles[i])) for i in idx])
+            if not b.any():
+                continue
+            n_flag += int((b > 0).sum())
+            s = sim[idx]
+            sd = s.std() or 1.0
+            sim[idx] = s + sd * (b - b.mean())
+        self.last_org_flagged = n_flag
+        return sim
+
+    def organism_bonus(self, smiles: str) -> float:
+        key = self._std_ik14(smiles)
+        f = self.organism.get(key) if key else None
+        if f is None:
+            return 0.0
+        return self.cfg.org_plant_weight if f == "plant" else self.cfg.org_other_weight
+
+    @staticmethod
+    @lru_cache(maxsize=500_000)
+    def _std_ik14(smiles: str):
+        m = Chem.MolFromSmiles(smiles)
+        return Chem.MolToInchiKey(m)[:14] if m is not None else None
+
     def physics_rescore(
         self, sim, smiles, spectra, precursor_mz, adducts, ces, scorer=None, weight=None, top=None
     ):
@@ -374,10 +458,14 @@ class LearnedRanker:
         if getattr(scorer, "wants_adducts", False):  # adduct-aware Learned Physics (carrier head)
             scorer.adducts = [str(a) for a in adducts]
         ph, each = [], []
-        for smi in smiles[top]:
-            ph.append(scorer.score(smi, specs))
-            each.append(getattr(scorer, "last_each", np.full(len(specs), np.nan)))
-        ph = np.array(ph)
+        if hasattr(scorer, "score_many"):  # group scorers (SheetNet): all top candidates at once
+            ph = np.asarray(scorer.score_many(list(smiles[top]), specs), float)
+            each = [np.full(len(specs), np.nan)] * len(ph)
+        else:
+            for smi in smiles[top]:
+                ph.append(scorer.score(smi, specs))
+                each.append(getattr(scorer, "last_each", np.full(len(specs), np.nan)))
+            ph = np.array(ph)
         if self.diag:  # per-spectrum scores of the rescored rows (per-molecule combiner study)
             full = [None] * len(sim)
             for i, e in zip(top, each, strict=True):
@@ -535,7 +623,8 @@ class LearnedRanker:
         self.cache_lib = [] if (self.cache_mode or self.trust is not None) else None
         scores = base.lib.score_structures(
             spectra, modes, m, ppm=cfg.ppm, tol=cfg.tol, collect=self.cache_lib,
-            sim=cfg.lib_sim, agg=cfg.lib_agg,
+            sim=cfg.lib_sim, agg=cfg.lib_agg, query_adducts=[str(a) for a in adducts],
+            query_prec=np.asarray(precursor_mz, float), shift=cfg.lib_shift,
         )
         hits = scores[scores >= cfg.hit_threshold]
         out, seen_ik, used_std = [], set(), set()
@@ -574,7 +663,9 @@ class LearnedRanker:
                       for k in hits.index]  # fmt: skip
                 hits = pd.Series(hits.to_numpy(float) + 0.25 * cfg.pmid_weight * np.array(zh),
                                  index=hits.index).sort_values(ascending=False)  # fmt: skip
-        for k in hits.index if (self.trust is None and self.arank is None) else []:
+        two = cfg.channels
+        no_rule = self.trust is not None or (self.arank is not None and not cfg.arank_hits)
+        for k in hits.index if (not no_rule and not two) else []:
             if len(out) >= cfg.n_out:
                 break
             add(base.smiles_of[k])
@@ -582,7 +673,8 @@ class LearnedRanker:
         if len(out) < cfg.n_out:
             win = base.db.query(m, ppm=cfg.ppm)
             # score cache: library-hit structures stay in the window (merge studied offline)
-            keep_hits = self.cache_mode or self.trust is not None or self.arank is not None
+            keep_hits = (self.cache_mode or no_rule
+                         or bool(two))  # fmt: skip
             drop = base.exclude_std if keep_hits else used_std | base.exclude_std
             win = win[~win.ik14.isin(drop)]
             if base.mask_spectral_std and SPECTRAL_FLAGS[0] in win:
@@ -621,6 +713,8 @@ class LearnedRanker:
                     sim = s0.mean() + s0.std() * (zm - zm.mean()) / (zm.std() + 1e-12)
                 sim2 = None
                 sim1 = np.asarray(sim, float)  # first model alone (rank-fusion diagnostics)
+                # raw first-model score: comparable across windows (tier-2 margin rule, 6 Dec)
+                info["win_max_raw"] = float(sim1.max())
                 if self.second is not None:
                     sim2, _ = self.model_scores(self.second, *args)
                     sim = combine_scores(sim, sim2)
@@ -655,6 +749,16 @@ class LearnedRanker:
                     )
                     fw_each = getattr(self, "last_each", None)
                     sim = np.asarray(sim, float) + (s2 - sim0)
+                sheet_v = None
+                if self.sheet is not None and cfg.sheet_weight > 0 and len(sim) > 1:
+                    s3, sheet_v = self.physics_rescore(
+                        sim0, *pargs, scorer=self.sheet, weight=cfg.sheet_weight, top=top
+                    )
+                    sim = np.asarray(sim, float) + (s3 - sim0)
+                if getattr(self, "organism", None) is not None and len(sim) > 1 and (
+                    cfg.org_plant_weight > 0 or cfg.org_other_weight > 0
+                ):
+                    sim = self.organism_rescore(sim, win.smiles.to_numpy(), top)
                 vote_v = None
                 if self.analog is not None and cfg.vote_weight > 0 and len(sim) > 1:
                     sim, vote_v = self.vote_rescore(
@@ -682,6 +786,8 @@ class LearnedRanker:
                         self.diag_win["sim2"] = sim2  # second model's score alone
                     if fw is not None:
                         self.diag_win["fw"] = fw  # second rescore term alone (NaN outside top)
+                    if sheet_v is not None:
+                        self.diag_win["sheet"] = sheet_v  # SheetNet term alone (NaN outside top)
                     # per-spectrum scores (lists, query spectrum order; None outside the top)
                     if phys_each is not None:
                         self.diag_win["phys_each"] = phys_each
@@ -753,7 +859,32 @@ class LearnedRanker:
                 if cfg.pmid_weight > 0 and pm and len(sim) > 1:
                     zp = np.array([pm.get(k, pm0) for k in win.ik14])
                     sim = sim + cfg.pmid_weight * float(np.std(sim)) * zp
+                pop = None
+                if cfg.pop_weight > 0 or self.export_top:
+                    nsid = win["n_sid"].to_numpy(float) if "n_sid" in win else np.zeros(len(win))
+                    npm = win["n_pmid"].to_numpy(float) if "n_pmid" in win else np.zeros(len(win))
+                    pop = np.log1p(np.nan_to_num(nsid)) + np.log1p(np.nan_to_num(npm))
+                    if cfg.pop_weight > 0 and len(sim) > 1:
+                        sim = sim + cfg.pop_weight * float(np.std(sim)) * pop
                 win = win.assign(score=sim + cfg.prior_weight * doc_prior(win, cfg))
+                if self.export_top and len(win):  # tier-2 promotion evidence
+                    sc0 = win.score.to_numpy(float)
+                    j = int(np.argmax(sc0))
+                    sd = float(np.std(sc0)) if len(sc0) > 1 else 0.0
+                    info["db_top_ik14"] = win.ik14.iloc[j]
+                    info["db_top_z"] = float((sc0[j] - sc0.mean()) / sd) if sd > 0 else 0.0
+                    info["db_top_pop"] = float(pop[j])
+                    o10 = np.argsort(-sc0, kind="stable")[:10]
+                    info["raw_of"] = {win.ik14.iloc[i]: float(sim1[i]) for i in o10}
+                    info["smi_std"] = {win.smiles.iloc[i]: win.ik14.iloc[i] for i in o10}
+                if two:  # single-ranker channels (NaN = not scored by that ranker)
+                    nan = np.full(len(win), np.nan)
+                    win = win.assign(
+                        _c_dcut=sim1,
+                        _c_lp=phys,
+                        _c_fw=nan if fw is None else np.asarray(fw, float),
+                        _c_vote=nan if vote_v is None else np.asarray(vote_v, float),
+                    )
                 if self.trust is not None or self.arank is not None:  # ranker features
                     nan = np.full(len(win), np.nan)
                     s2a = nan if sim2 is None else np.asarray(sim2, float)
@@ -769,12 +900,16 @@ class LearnedRanker:
                 info["n_window"] = len(win)
                 info["top_score"] = float(sc[0])
                 info["score_gap"] = float(sc[0] - sc[1]) if len(sc) > 1 else float("nan")
+                sd_sc = float(sc.std()) if len(sc) > 1 else 0.0
+                info["score_gap_z"] = float((sc[0] - sc[1]) / sd_sc) if sd_sc > 0 else float("nan")
                 smiles = win.smiles.to_numpy()
+                if two:
+                    smiles = self.channel_fuse(win, scores, two, info)
                 if self.trust is not None and len(win) > 1:
                     smiles = self.trust_order(win, spectra, modes, adducts, hits, smiles)
                 if self.arank is not None and len(win) > 1:
                     smiles = self.analog_order(win, an, asmi, modes)
-                if self.dump_top:
+                if self.dump_top and not two:
                     top = win.head(self.dump_top)
                     info["top"] = list(
                         zip(top.smiles, top.score.astype(float), top.ik14, strict=True)
@@ -790,11 +925,95 @@ class LearnedRanker:
                     pos = max(cfg.gen_block_start - 1 - len(out), 0)
                     keep, gen = smiles[~isg], smiles[isg][: cfg.gen_block_n]
                     smiles = np.concatenate([keep[:pos], gen, keep[pos:]])
+                if cfg.alternate and out and len(smiles) and len(out) < cfg.n_out:
+                    # slot 1 is a library hit: the window leader takes slot 2 (cfg.alternate)
+                    lead = next((s for s in smiles if chem.inchikey14(s) not in seen_ik), None)
+                    if lead is not None:
+                        seen_ik.add(chem.inchikey14(lead))
+                        out.insert(1, lead)
+                        info["alternate"] = 1
                 for smi in smiles:
                     if len(out) >= cfg.n_out:
                         break
                     add(smi)
+        if two and not out:  # empty window: the library channel alone
+            for smi in self.channel_fuse(None, scores, two, info):
+                if len(out) >= cfg.n_out:
+                    break
+                add(smi)
         return out, info
+
+    def channel_fuse(self, win, lib_scores, two: dict, info: dict) -> np.ndarray:
+        """Two-level ranking: per-channel top-k lists, pooled by weighted reciprocal-rank fusion.
+        Window rows are keyed by their DB (standard) IK14; a library structure joins the window
+        row of one of its standard IK14s, else stands alone. Returns SMILES in fused order;
+        info["top"] / ["top_formula"] = the fused top (forward-model rerank input)."""
+        base = self.base
+        w = two.get("weights", {"lib": 1.0, "db": 1.0})
+        kch, rk = int(two.get("k", 40)), float(two.get("rrf_k", 3.0))
+        smi, form, wsc = {}, {}, {}
+        ranks: dict[str, dict] = {}
+        if win is not None and len(win):
+            keys = win.ik14.to_numpy()
+            smi.update(zip(keys, win.smiles, strict=True))
+            form.update(zip(keys, win.formula, strict=True))
+            wsc.update(zip(keys, win.score.astype(float), strict=True))
+            for ch in w:
+                if ch == "lib":
+                    continue
+                col = "score" if ch == "db" else f"_c_{ch}"
+                if col not in win:
+                    continue
+                v = win[col].to_numpy(float)
+                ok = np.flatnonzero(np.isfinite(v))
+                o = ok[np.argsort(-v[ok], kind="stable")][:kch]
+                ranks[ch] = {keys[i]: r for r, i in enumerate(o, 1)}
+        if "lib" in w and lib_scores is not None and len(lib_scores):
+            ls = lib_scores[lib_scores >= float(two.get("lib_floor", 0.5))].head(kch)
+            lk, lsim = [], []
+            for k, v in ls.items():
+                key = next((x for x in base.std_of.get(k, [k]) if x in smi), None)
+                if key is None:
+                    s_ = base.smiles_of.get(k)
+                    if s_ is None:
+                        continue
+                    key = f"lib:{k}"
+                    smi[key] = s_
+                    form[key] = _formula(s_)
+                if key not in lk:
+                    lk.append(key)
+                    lsim.append(float(v))
+            # the window's ranker applied inside the channel: same-formula groups reordered by
+            # z(similarity) + lam z(window score), slot-preserving (public forward-rerank rule)
+            lam = float(two.get("lib_model_lam", 1.0))
+            order = list(range(len(lk)))
+            if lam > 0:
+                groups: dict[str, list] = {}
+                for i, k in enumerate(lk):
+                    groups.setdefault(form[k], []).append(i)
+                for idx in groups.values():
+                    if len(idx) < 2:
+                        continue
+                    f = _z([lsim[i] for i in idx])
+                    m = _z([wsc.get(lk[i]) for i in idx])
+                    fused = [a + lam * b for a, b in zip(f, m, strict=True)]
+                    new = [idx[j] for j in sorted(range(len(idx)), key=lambda j: (-fused[j], j))]
+                    for slot, src in zip(idx, new, strict=True):
+                        order[slot] = src
+            ranks["lib"] = {lk[i]: r for r, i in enumerate(order, 1)}
+        fused: dict[str, float] = {}
+        for ch, rr in ranks.items():
+            for k, r in rr.items():
+                fused[k] = fused.get(k, 0.0) + float(w[ch]) / (rk + r)
+        keys = sorted(fused, key=lambda k: -fused[k])
+        if keys:
+            info["fuse_top_channels"] = ",".join(ch for ch in ranks if keys[0] in ranks[ch])
+            info["fuse_top_score"] = fused[keys[0]]
+        if self.dump_top:
+            top = keys[: self.dump_top]
+            info["top"] = [(smi[k], fused[k], k) for k in top]
+            info["top_formula"] = [form[k] for k in top]
+        return np.array([smi[k] for k in keys], dtype=object)
 
 
 def ce_instrument_columns(

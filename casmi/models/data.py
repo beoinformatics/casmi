@@ -79,7 +79,10 @@ class ContrastiveSampler:
         if cfg.mode_only:  # train on one polarity only (negative-mode fine-tune, 27 Nov)
             m = lib.meta.ionization_mode.to_numpy()[self.rows] == cfg.mode_only
             self.rows, self.struct, self.ce, self.inst = (
-                self.rows[m], self.struct[m], self.ce[m], self.inst[m]
+                self.rows[m],
+                self.struct[m],
+                self.ce[m],
+                self.inst[m],
             )
             is_e180 = is_e180[m]  # win_lo / win_hi are per DB row: unchanged
             print(f"mode_only {cfg.mode_only}: {int(m.sum()):,} of {len(m):,} spectra", flush=True)
@@ -110,6 +113,7 @@ class ContrastiveSampler:
         self.n_excluded = int((~keep).sum())
         self.train_s, self.hold_s = np.flatnonzero(~hold & keep), np.flatnonzero(hold & keep)
         self.p_train = w[self.train_s] / w[self.train_s].sum()
+        self.w_u = w  # per-structure sampling weight (subclasses re-normalise after filtering)
         self.rng = rng
         meta = lib.meta
         self.adduct_idx = (

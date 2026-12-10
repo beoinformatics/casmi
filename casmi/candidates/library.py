@@ -178,7 +178,10 @@ class SpectralLibrary:
         metas, mzs, its, offset = [], [], [], 0
         for i, x in enumerate((path, *extra)):
             p = Path(x)
-            peaks = np.load(p / "peaks.npz")
+            if (p / "mz.npy").exists():  # extracted copies of the npz members: memory-mapped
+                peaks = {k: np.load(p / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity")}
+            else:
+                peaks = np.load(p / "peaks.npz")
             meta = pd.read_parquet(p / "meta.parquet")[META_COLS]
             meta["start"] = meta.start.to_numpy() + offset
             meta["extra"] = i > 0
@@ -188,13 +191,18 @@ class SpectralLibrary:
             its.append(peaks["intensity"])
             if i == 0:
                 self.n_main = len(meta)
-        self.mz, self.it = np.concatenate(mzs), np.concatenate(its)
+        if len(mzs) == 1:  # keep a memory map as is (concatenate would copy it into RAM)
+            self.mz, self.it = mzs[0], its[0]
+        else:
+            self.mz, self.it = np.concatenate(mzs), np.concatenate(its)
         self.meta = pd.concat(metas, ignore_index=True)
         self.start = self.meta.start.to_numpy()
         self.n = self.meta.n.to_numpy()
         self.mode = self.meta.ionization_mode.to_numpy()
         self.ik14_arr = self.meta.ik14.to_numpy(dtype=object)
         self.mass_arr = self.meta.mass.to_numpy()
+        self.adduct_arr = self.meta.adduct.to_numpy(dtype=object)
+        self.prec_arr = self.meta.precursor_mz.to_numpy(float)
         self.src = self.meta.ingest_lib.to_numpy(dtype=object)
         self.is_extra = self.meta.extra.to_numpy()
         self.set_mask(np.ones(len(self.meta), bool))
@@ -236,9 +244,15 @@ class SpectralLibrary:
         collect: list | None = None,
         sim: str = "cosine",
         agg: str = "mean",
+        query_adducts=None,
+        query_prec=None,
+        shift: bool = False,
     ) -> pd.Series:
         """Per candidate structure (ik14) in the window: mean over query spectra of the best
-        cosine against that structure's library spectra of the same ionisation mode."""
+        cosine against that structure's library spectra of the same ionisation mode.
+        ``shift`` (7 Dec, needs ``query_adducts`` / ``query_prec``): a reference measured as
+        another adduct is also matched with fragment m/z shifted by the carrier difference
+        (multi_shift_cosine over {0} + carrier_shifts), and the better of the two counts."""
         rows = self.window_rows(mass, ppm)
         if len(rows) == 0:
             return pd.Series(dtype=float)
@@ -254,6 +268,14 @@ class SpectralLibrary:
                     rr = rng.choice(rr, size=max_per_struct, replace=False)
                 f = entropy_similarity if sim == "entropy" else cosine_greedy
                 cs = [f(qmz, qit, *self.spectrum(x), tol) for x in rr]
+                if shift and query_adducts is not None and sim != "entropy":
+                    aq, pq_ = str(query_adducts[j]), float(query_prec[j])
+                    for t, x in enumerate(rr):
+                        ar = self.adduct_arr[x]
+                        if ar != aq:
+                            sh = [0.0, *carrier_shifts(aq, ar, pq_, float(self.prec_arr[x]))]
+                            ref = self.spectrum(x)
+                            cs[t] = max(cs[t], multi_shift_cosine(qmz, qit, *ref, sh, tol))
                 if collect is not None:  # score cache: every (query spectrum, library row) cosine
                     collect.extend((k, j, int(x), c) for x, c in zip(rr, cs, strict=True))
                 per_q.append(max(cs, default=np.nan))

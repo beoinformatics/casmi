@@ -36,9 +36,16 @@ META_COLS = ["n_sid", "n_syn", "dep_spectral", "dep_np", "dep_mona", "dep_massba
 
 
 class CandidateDB:
-    def __init__(self, path: str, columns: list[str] | None = None, meta: str | None = ""):
+    def __init__(
+        self,
+        path: str,
+        columns: list[str] | None = None,
+        meta: str | None = "",
+        meta_cols: list[str] | None = None,
+    ):
         """``meta``: row-aligned metadata parquet (scripts/build_cid_meta.py). The default ""
-        attaches ``cid_meta.parquet`` next to ``path`` if it exists; None disables."""
+        attaches ``cid_meta.parquet`` next to ``path`` if it exists; None disables. ``meta_cols``
+        restricts the metadata columns loaded (default META_COLS)."""
         self.path = path
         self.pf = pq.ParquetFile(path)
         self.columns = columns or [c for c in DEFAULT_COLS if c in self.pf.schema_arrow.names]
@@ -55,7 +62,8 @@ class CandidateDB:
             meta = str(cand) if cand.exists() else None
         if meta:
             mf = pq.ParquetFile(meta)
-            cols = [c for c in META_COLS if c in mf.schema_arrow.names]
+            want = META_COLS if meta_cols is None else meta_cols  # 90M DB: only the counts
+            cols = [c for c in want if c in mf.schema_arrow.names]
             t = mf.read(columns=cols)
             if t.num_rows != len(self.mass):
                 raise ValueError(f"{meta} has {t.num_rows} rows, DB has {len(self.mass)}")

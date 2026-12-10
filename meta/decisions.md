@@ -3,6 +3,40 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-12-04 — Reopen the 90M PubChem tier for our own final, as a gated, promotable channel
+
+**Evidence:** removal probes on the 0.514 fork (032, public MRR@25, higher is better): no
+PubChem channel 0.444 (−0.070), no overlays 0.473 (−0.041), no generation 0.483 (−0.031); R2/R4
+pending. The fork's PubChem channel searches ~105M structures outside its main pool, adds a
+popularity term z(fit) + 0.15·(log1p SIDs + log1p PMIDs), interleaves gated slots and promotes a
+confident, documented leader to rank 1 (its notes: promotion alone ≥ +0.024). Our 011 (two-tier,
+slots 2/4/6, old contrastive model, no popularity term, no promotion, base 0.247) scored −0.009.
+
+**Decision (user, 4 Dec):** lift the 14 Nov deferral for the own final. Re-run the tier-2 channel
+on the 029a base (LB 0.375) with the main model (peakatom Dcut-d2_np8; graph rerank of the top
+64 tier-2 rows), the popularity term and a promotion rule, rebuilt from primary PubChem files
+(MIT-clean). Kaggle datasets casmi26-db-full / casmi26-fp-full / casmi26-tier are reused.
+Validation caveat: n_sid counts spectral depositors, so np-h numbers for the popularity term
+and promotion are optimistic (leak rule, 15 Nov); the LB judges.
+
+**What would change it:** tier 2 + promotion within noise of 029a on the LB, or R2/R4 showing a
+larger single part.
+
+---
+
+## 2026-12-01 — Fork the public 0.488 stack as the LB base; graft our models into it
+
+**Evidence:** two weeks of single changes on our own stack sit at 0.35–0.38 (026k–030b), within
+LB noise of each other; reranking variants (029b, 029c, 030a/b two-level) were flat or negative.
+Our stack is ~0.11 below the public stack (012 reproduction: 0.485). **Decision (user, 1 Dec):**
+reverses the 17 Nov "no fork" rule. The private 012 copy of `zz3t3rn41/casmi26-peaks-to-structures-v2`
+becomes the base for LB work; our components (Learned Physics, Dcut ensemble, FW) go in as
+overlay cells late in its chain, one per probe. Two finals: one fork-based (rank), one fully our
+own (029e or better; MIT-clean, prize-eligible, the portfolio piece). Replacing the fork's
+CC BY-NC-SA / unknown-licence parts with ours is a later, optional step. **Would change it:** if
+no graft moves the fork after ~3 probes, stop grafting and spend the remaining time on the
+write-up.
+
 ## 2026-11-30 — The LB judges the remaining stacks; validation becomes a bug check
 
 **Evidence:** the last three optimistic misses (028h, 029b, 029c: -0.04 to -0.12 vs prediction)

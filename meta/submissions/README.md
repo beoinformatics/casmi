@@ -94,5 +94,37 @@ gains); fill the actual here when scored.
 | 029a | 2026-11-29 | [029a-dcut-d2-np8-hybrid](029a-dcut-d2-np8-hybrid.md) | LB-weighted model MRR 0.341 vs Dcut 0.324 | 0.375 | | 028g with Dcut-d2_np8 as main model | scored (+0.003 vs 028g; tie) |
 | 029b | 2026-11-29 | [029b-trust-ranker](029b-trust-ranker.md) | CV: 5 of 6 cells up; predicted LB 0.362 -> 0.428 | 0.349 | | 026r + learned library-trust ranker | scored (−0.019 vs 026r) |
 | 029c | 2026-11-29 | [029c-analog-ranker](029c-analog-ranker.md) | CV c2-far: nplib 0.614 -> 0.719, np 0.572 -> 0.694 (window order) | 0.324 | | 026r + learned analog ranker, no hits rule | scored (−0.044 vs 026r) |
-| 029d | 2026-11-30 | (no page yet) | all-data fine-tune of d2_np8 | | | 029a with Dcut-d2_np8_all | kernel running; not queued |
+| 029d | 2026-12-06 | [029d-dcut-all-structures](029d-dcut-all-structures.md) | – (validation structures in training) | 0.371 | | 029a with Dcut-d2_np8_all | scored 0.371 (−0.004 vs 029a) |
 | 029e | 2026-11-30 | [029e-glacier](029e-glacier.md) | 014 ablation: public forward pass +0.097 | 0.379 | | 029a + GLACIER final pass | +0.004 vs 029a (noise); predicted +0.02 to +0.06 |
+| 030a | 2026-12-01 | [030a-two-level](030a-two-level.md) | smoke only | | | 029a + two-level ranking, channels lib + db | scored 0.346 (−0.029 vs 029a) |
+| 030b | 2026-12-01 | [030b-two-level](030b-two-level.md) | smoke only | | | 029a + two-level ranking, channels lib + dcut + lp + fw | scored 0.357 (−0.018 vs 029a) |
+| 031a | 2026-12-01 | [031a-fork514-lp](031a-fork514-lp.md) | LP vs ICEBERG on ICEBERG-unseen: fused 0.730 vs 0.664 (n 21) | 0.511 | −0.003 vs 031c | public 0.514 stack (exp355) + our Learned Physics λ 0.5 in the same-formula fusion | scored (−0.003 vs 031c; LP adds nothing) |
+| 031c | 2026-12-01 | [031c-fork514-base](031c-fork514-base.md) | control for 031a | **0.514** | control | public 0.514 stack unchanged + ICEBERG wheel fix | scored (reproduces 0.514; fork base confirmed) |
+| 031b | 2026-12-02 | [031b-fork514-dcut](031b-fork514-dcut.md) | stand-in: no rank-1 harm (80 molecules) | 0.455 | −0.059 vs 031c | 031c + Dcut ensemble rank fusion λ 1.0 on the final top 25 | scored (clear loss) |
+| 031d | 2026-12-02 | [031d-fork514-dch](031d-fork514-dch.md) | stand-in smoke | 0.509 | | 031c + Dcut candidate channel (DB isomers) before ICEBERG + GLACIER | scored: −0.005 vs control |
+| 031e | 2026-12-02 | [031e-fork514-dchl](031e-fork514-dchl.md) | local: no push-down cost (10 molecules) | 0.514 | | 031c + Dcut candidate channel, inserted after the group's last member | scored: = control 031c |
+| 031f | 2026-12-02 | [031f-fork514-glneg](031f-fork514-glneg.md) | stock GLACIER [M-H]- MRR 0.58 (chance 0.29) | 0.515 | | 031c + GLACIER on [M-H]- for negative-only molecules | scored: +0.001 (noise) |
+| 031g | 2026-12-02 | [031g-fork514-dchl-glneg](031g-fork514-dchl-glneg.md) | parts checked as 031e / 031f | 0.515 | | 031e + 031f combined | scored: +0.001 (noise) |
+| 031h | 2026-12-03 | [031h-fork514-dcfuse](031h-fork514-dcfuse.md) | Dcut vs GLACIER same candidates: +0.107 on unseen nplib | 0.509 | | 031c + Dcut as third scorer in the same-formula fusion (lam 0.5) | scored: −0.005 vs control |
+| 032r1 | 2026-12-04 | [032r1-fork514-ablr1](032r1-fork514-ablr1.md) | removal probe | 0.444 | | 031c minus PubChem channel | scored: −0.070 vs control (largest so far) |
+| 032r2 | 2026-12-04 | [032r2-fork514-ablr2](032r2-fork514-ablr2.md) | removal probe | 0.423 | | 031c minus Engine 2 | scored: −0.091 vs control (largest) |
+| 032r3 | 2026-12-04 | [032r3-fork514-ablr3](032r3-fork514-ablr3.md) | removal probe | 0.483 | | 031c minus generation | scored: −0.031 vs control (load-bearing) |
+| 032r4 | 2026-12-04 | [032r4-fork514-ablr4](032r4-fork514-ablr4.md) | removal probe | 0.508 | | 031c minus external ref. spectra | scored: −0.006 (noise) |
+| 032r5 | 2026-12-04 | [032r5-fork514-ablr5](032r5-fork514-ablr5.md) | removal probe | 0.473 | | 031c minus all overlays | scored: −0.041 vs control (load-bearing) |
+| 033a | 2026-12-05 | [033a-tier2-pubchem](033a-tier2-pubchem.md) | smoke: −0.006 cost (gentle slots) | 0.382 | | 029a + 90M PubChem tier 2 (gentle slots, popularity, promotion) | scored 0.382 |
+| 034g1 | 2026-12-05 | [034g1-fork514-graft-own](034g1-fork514-graft-own.md) | – (LB probe) | 0.438 | | 031c stack with our 029a lists in place of Engine 1's | scored 0.438 |
+| 034g1r1 | 2026-12-05 | [034g1r1-graft-minus-r1](034g1r1-graft-minus-r1.md) | – (LB probe) | 0.410 | | 034g1 minus the PubChem channel | scored 0.410 |
+| 034g1r2 | 2026-12-05 | [034g1r2-graft-minus-r2](034g1r2-graft-minus-r2.md) | – (LB probe) | 0.409 | | 034g1 minus Engine 2 | scored 0.409 |
+| 033b | 2026-12-06 | [033b-tier2-margin-promotion](033b-tier2-margin-promotion.md) | np-h c2 0.494→0.490, c2-out 0.153→0.213 | 0.370 | | 033a + tier-2 margin promotion (rel > 0.2) | scored 0.370 |
+| 033c | 2026-12-06 | [033c-main-pmid-prior](033c-main-pmid-prior.md) | – (LB probe; 027a +0.010) | 0.378 | | 033b + paper-count prior 0.15 on the main list | scored 0.378 |
+| 035a | 2026-12-07 | [035a](035a.md) | c1 cache replay +0.004 | | | 033a + hit/window alternation (window leader at slot 2 under a library hit) | LB 0.380 |
+| 035b | 2026-12-07 | [035b](035b.md) | – (coverage probe) | | | 029a engine on the 90M PubChem DB as the single main window (rerank depth 96) | LB 0.238 |
+| 035c | 2026-12-07 | [035c](035c.md) | diag replay c2 −0.002 / c2-out +0.029 | | | 033a + tier-2 leader at rank 2 when confident (z ≥ 6), no hit | LB 0.383 |
+| 035d | 2026-12-07 | [035d](035d.md) | sum of 035a + 035c | | | 033a + alternation + rank-2 rule | LB 0.381 |
+| 036a | 2026-12-07 | [036a](036a.md) | – | | | 033a + analog ranker (window order, hits kept) + adduct-shifted matching | LB 0.338 |
+| 037e | 2026-12-09 | [037e](037e.md) | gate Dcut + Tally +0.028 [−0.003..+0.060] (nplib +0.044) | | | 033a + Tally (SheetNet r3b) window rescore beside Dcut, z weight 1 | LB 0.371 |
+| 037f | 2026-12-09 | [037f](037f.md) | gate Dcut + Tally-L +0.035 [+0.007..+0.063] (nplib +0.045) | | | 033a + Tally-L (12.4 M, step 8,000) window rescore beside Dcut, z weight 1 | LB 0.384 |
+| 037g | 2026-12-09 | [037g](037g.md) | gate Dcut + 0.6 × Tally-L2 +0.052 [+0.028..+0.077] (np_holdout +0.038) | | | 033a + Tally-L2 best (mined negatives + EMA) window rescore beside Dcut, z weight 0.6 | LB 0.391 |
+| 038a | 2026-12-10 | [038a-fork514-tally](038a-fork514-tally.md) | precedents 031a 0.511 / 031h 0.509 in the same slot | | | 031c + Tally-L2 best as third scorer in the same-formula fusion (λ 0.6) | submitted 07:25 CET, scoring |
+| 038b | 2026-12-10 | [038b-organism-prior](038b-organism-prior.md) | gate np_holdout +0.145 vs prod +0.043 (doc-poor +0.179 vs +0.033) | | | 037g + within-formula source-organism prior (plant 1.0, other 0.25) | submitted 07:55 CET, scoring |
+| 038c | 2026-12-10 | [038c-fork514-tally-org](038c-fork514-tally-org.md) | local fusion check (coumaroyltyramine pair) | | | 038a + source-organism prior as a 4th fusion score (λ 1.0) | commit run, not submitted |

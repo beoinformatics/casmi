@@ -313,7 +313,7 @@ def shortest_paths(edges: torch.Tensor, n: int) -> torch.Tensor:
     if len(edges):
         a = torch.sparse_coo_tensor(edges.t(), torch.ones(len(edges), device=dev), (n, n))
         for hop in range(1, n):
-            new = ((torch.sparse.mm(a, reach) > 0) & (reach == 0))
+            new = (torch.sparse.mm(a, reach) > 0) & (reach == 0)
             if not new.any():
                 break
             dist[new] = min(hop, SPD_MAX)

@@ -52,3 +52,21 @@ def test_matches_bruteforce_random():
                 s += v
         want = s / (np.linalg.norm(i1) * np.linalg.norm(i2))
         assert cosine_greedy(m1, i1, m2, i2) == pytest.approx(want)
+
+
+def test_adduct_shift_aligns_sodiated_fragments():
+    """[M+Na]+ query vs [M+H]+ reference of the same structure: fragments that keep Na+ sit
+    Na - H higher; the shifted cosine finds them, the plain cosine does not (7 Dec)."""
+    import numpy as np
+
+    from casmi.candidates.library import carrier_shifts, cosine_greedy, multi_shift_cosine
+
+    ref_mz = np.array([100.0, 150.0, 200.0])
+    it = np.array([1.0, 0.8, 0.6])
+    na_h = 22.989769 - 0.000548580 - 1.007276
+    q_mz = ref_mz + na_h
+    shifts = [0.0, *carrier_shifts("[M+Na]+", "[M+H]+", 323.0, 301.0)]
+    assert cosine_greedy(q_mz, it, ref_mz, it, 0.01) < 0.01
+    assert multi_shift_cosine(q_mz, it, ref_mz, it, shifts, 0.01) > 0.99
+    # same adduct: only the zero shift, nothing changes
+    assert carrier_shifts("[M+H]+", "[M+H]+", 301.0, 301.0) == [0.0]

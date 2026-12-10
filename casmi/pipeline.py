@@ -37,6 +37,21 @@ from casmi.candidates.library import SpectralLibrary, load_structures
 
 FALLBACK_PPM = (10.0, 30.0, 100.0)
 PROGRESS_EVERY = 20
+# time guard (10 Dec): when the projected end of the ranking loop passes TIME_SAFE_S after the
+# start of run(), the expensive rescorers are switched off for the remaining molecules (Dcut-family
+# ranking only), so a slow hidden test still yields a full submission inside Kaggle's 9 h
+TIME_SAFE_S = 7.5 * 3600
+GUARDED_WEIGHTS = ("physics_weight", "physics2_weight", "sheet_weight", "org_plant_weight",
+                   "org_other_weight", "vote_weight", "xpol_weight")  # fmt: skip
+
+
+def time_guard(base_cfg, elapsed_s: float, rate_s: float, left: int, safe_s: float = TIME_SAFE_S):
+    """A cheaper copy of ``base_cfg`` (rescorer weights 0) if elapsed + left * rate passes safe_s,
+    else None."""
+    if elapsed_s + rate_s * left <= safe_s:
+        return None
+    off = {f: 0.0 for f in GUARDED_WEIGHTS if hasattr(base_cfg, f) and getattr(base_cfg, f)}
+    return replace(base_cfg, **off) if off else None
 # never crash on one molecule: slots still empty after the window passes are filled with the
 # nearest-mass structures of the full DB (any distance); a list that is still empty gets caffeine
 LAST_RESORT = "Cn1c(=O)c2c(ncn2C)n(C)c1=O"  # caffeine
@@ -257,8 +272,8 @@ def attach_rescorers(learned, art: Path, phys: dict) -> None:
         from casmi.candidates.analog_rank import AnalogRanker
 
         learned.arank = AnalogRanker(str(art / phys["analog_ranker"]))
-        print(f"analog ranker: {phys['analog_ranker']} (window order, no hits rule; library hits "
-              "stay in the window)", flush=True)  # fmt: skip
+        print(f"analog ranker: {phys['analog_ranker']} (window order; hits rule per cfg arank_hits)"
+              , flush=True)  # fmt: skip
     if lcfg.physics2_weight > 0 and phys.get("formula_word"):
         # formula-word model (casmi.formula_word_scorer) as a second rescore term on the same
         # top candidates; with physics_weight 0 it is the only rescore ("FW alone")
@@ -270,6 +285,38 @@ def attach_rescorers(learned, art: Path, phys: dict) -> None:
             f"{lcfg.physics2_weight}, top {lcfg.physics_top}",
             flush=True,
         )
+    if (lcfg.org_plant_weight > 0 or lcfg.org_other_weight > 0) and phys.get("organism_flags"):
+        # source-organism prior (scripts/build_organism_flags.py): std IK14 -> "plant" / "other"
+        import pandas as _pd
+
+        fp = art / phys["organism_flags"]
+        if not fp.exists():
+            import glob
+
+            hits = sorted(glob.glob(f"/kaggle/input/**/{fp.name}", recursive=True))
+            fp = Path(hits[0]) if hits else fp
+        of = _pd.read_parquet(fp)
+        learned.organism = dict(zip(of.ik14_std, np.where(of.has_plant, "plant", "other")))
+        print(f"organism prior: {fp}, {len(learned.organism):,} structures, plant weight "
+              f"{lcfg.org_plant_weight}, other {lcfg.org_other_weight}", flush=True)
+    if lcfg.sheet_weight > 0 and phys.get("sheet_model"):
+        # SheetNet (casmi.models.sheet_scorer): the top candidates scored as one group by the
+        # answer-sheet log-likelihood ratio; sheets table under artifacts/<sheets>
+        from casmi.models.sheet_scorer import SheetScorer
+
+        sm = art / phys["sheet_model"]
+        if not sm.exists():  # extra Kaggle datasets mount at varying depths: search by the last two parts
+            import glob
+
+            hits = glob.glob(f"/kaggle/input/**/{sm.parent.name}/{sm.name}", recursive=True)
+            print(f"sheet model {sm} not found; search -> {hits[:3]}", flush=True)
+            if hits:
+                sm = Path(hits[0])
+        learned.sheet = SheetScorer(str(sm),
+                                    str(art / phys.get("sheets", "sheets")),
+                                    barriers=str(art / phys.get("barriers", "models/physics_v1/bond_barriers")))  # fmt: skip
+        print(f"sheet rescore: {phys['sheet_model']}, weight {lcfg.sheet_weight}, top "
+              f"{lcfg.physics_top}, sheets {len(learned.sheet.store):,}", flush=True)  # fmt: skip
 
 
 def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
@@ -291,6 +338,7 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     cleave_model = cfg.pop("cleave_model", "")  # with proton_model: factorised forward (ffm_*)
     fwd_weight, frag_weight = cfg.pop("fwd_weight", 0.0), cfg.pop("frag_weight", 0.0)
     rerank_top_k = cfg.pop("rerank_top_k", 30)
+    model_rerank_top = cfg.pop("model_rerank_top", None)  # 7 Dec: main-window graph-rerank depth
     rerank_max_heavy = cfg.pop("rerank_max_heavy", 0)
     rerank_adducts = tuple(cfg.pop("rerank_adducts", ()))
     # documentation-prior weights and the per-spectrum aggregation rule (LearnedConfig fields)
@@ -306,6 +354,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         "physics_weight",
         "physics_top",
         "physics2_weight",
+        "sheet_weight",
+        "org_plant_weight",
+        "org_other_weight",
         "vote_weight",
         "gen_max_total",
         "gen_block_start",
@@ -316,6 +367,10 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
         "xpol_weight",
         "xpol_center",
         "xpol_scale",
+        "channels",
+        "alternate",
+        "lib_shift",
+        "arank_hits",
     )
     lextra = {k: cfg.pop(k) for k in lkeys if k in cfg}
     if kind == "learned" and generate:  # analog-derived candidates in the learned window
@@ -326,6 +381,21 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     tier2_db = cfg.pop("tier2_db", "")
     tier2_slots = tuple(cfg.pop("tier2_slots", (2, 4, 6)))
     tier2_gate = cfg.pop("tier2_gate", 0.9)
+    # tier-2 scoring/promotion (4 Dec): popularity weight, graph-rerank depth of the tier-2 window
+    # (peakatom models; the main model's own depth is 1024), promotion threshold (0 = off)
+    tier2_opts = {
+        "pop_weight": cfg.pop("tier2_pop", 0.0),
+        "rerank_top": cfg.pop("tier2_rerank_top", 64),
+        "promote_s": cfg.pop("tier2_promote_s", 0.0),
+        "promote_pop": cfg.pop("tier2_promote_pop", 5.0),
+        # margin rules (6 Dec; TierConfig.rel_promote / rel_aggressive / slots_aggressive)
+        "rel_promote": cfg.pop("tier2_rel_promote", None),
+        "rel_aggressive": cfg.pop("tier2_rel_aggressive", None),
+        "slots_aggressive": tuple(cfg.pop("tier2_slots_aggressive", (2, 4, 6, 8, 10))),
+        # rank-2 rule (7 Dec; TierConfig.rank2_weak / rank2_t2z)
+        "rank2_weak": cfg.pop("tier2_rank2_weak", None),
+        "rank2_t2z": float(cfg.pop("tier2_rank2_t2z", 0.0)),
+    }
     # physics-only ranker (casmi.candidates.physrank): counted bond table / fitted barriers under
     # artifacts/, optional proton_model for charge retention, competing-channel survival gamma
     phys = {
@@ -348,6 +418,9 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             "lp_max_heavy",
             "trust_ranker",
             "analog_ranker",
+            "sheet_model",
+            "sheets",
+            "organism_flags",
         )
         if k in cfg
     }
@@ -382,6 +455,10 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     if len(fp) != len(db):
         raise ValueError(f"fingerprints ({len(fp):,}) don't match the DB ({len(db):,})")
     net, mcfg = load_model(str(art / model))
+    mrt = model_rerank_top
+    if mrt is not None and hasattr(net, "cross_rerank") and hasattr(net, "cfg"):
+        net.cfg = replace(net.cfg, rerank_top=int(mrt))
+        print(f"main model rerank_top {int(mrt)}", flush=True)
     lcfg = LearnedConfig(
         ppm=bcfg.ppm,
         tol=bcfg.tol,
@@ -458,6 +535,11 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
             print(f"analog generation: on (max {lcfg.gen_max_total} per query, block from rank "
                   f"{lcfg.gen_block_start or 'mixed'})", flush=True)  # fmt: skip
     if kind == "learned":
+        if tier2_db:
+            learned = with_tier2(
+                learned, art, lib, st, bcfg, lcfg, net, tier2_db, tier2_slots, tier2_gate,
+                **tier2_opts,
+            )  # fmt: skip
         return learned
     from casmi.fusion import FusionConfig, FusionFeaturizer, FusionRanker
 
@@ -492,25 +574,77 @@ def build_ranker(art: Path, lib, db, st, cfg: dict, db_dir: str = "db"):
     print(f"fusion ranker: {fusion}, {len(ranker.features)} features, {fcfg}", flush=True)
     if tier2_db:
         ranker = with_tier2(
-            ranker, art, lib, st, bcfg, lcfg, net, tier2_db, tier2_slots, tier2_gate
-        )
+            ranker, art, lib, st, bcfg, lcfg, net, tier2_db, tier2_slots, tier2_gate,
+            **tier2_opts,
+        )  # fmt: skip
     return ranker
 
 
-def with_tier2(main, art: Path, lib, st, bcfg, lcfg, net, tier2_db, slots, gate):
-    """Wrap ``main`` in a TieredRanker whose big tier is the contrastive model + prior (no
-    forward/fragment rerank: tier 2 only fills a few gated slots) on ``artifacts/<tier2_db>``."""
+def perturb_test(test: pd.DataFrame, kind: str) -> pd.DataFrame:
+    """Input controls (see run(): cfg "perturb")."""
+    test = test.copy()
+    if kind == "no_ce":
+        test["collision_energy_ev"] = [[] for _ in range(len(test))]
+    elif kind == "one_spectrum":
+        test = test.groupby("molecule_id", sort=False).head(1)
+    elif kind == "scramble":
+        rng = np.random.default_rng(0)
+        mid = test.molecule_id.to_numpy()
+        perm = rng.permutation(len(test))
+        for _ in range(20):  # re-draw the fixed points (a spectrum kept by its own molecule)
+            same = np.flatnonzero(mid[perm] == mid)
+            if not len(same):
+                break
+            perm[same] = perm[rng.permutation(same)]
+        kept = float((mid[perm] == mid).mean())
+        for c in ("ms2_mzs", "ms2_normalized_intensities"):
+            test[c] = test[c].to_numpy()[perm]
+        print(f"PERTURB scramble: peak lists permuted across spectra ({kept:.3f} own)", flush=True)
+    else:
+        raise ValueError(f"unknown perturb {kind!r}")
+    n_mol = test.molecule_id.nunique()
+    print(f"PERTURB {kind}: {len(test)} spectra, {n_mol} molecules", flush=True)
+    return test
+
+
+def with_tier2(
+    main, art: Path, lib, st, bcfg, lcfg, net, tier2_db, slots, gate,
+    pop_weight=0.0, rerank_top=64, promote_s=0.0, promote_pop=5.0,
+    rel_promote=None, rel_aggressive=None, slots_aggressive=(2, 4, 6, 8, 10),
+    rank2_weak=None, rank2_t2z=0.0,
+):  # fmt: skip
+    """Wrap ``main`` in a TieredRanker whose big tier is the main model + prior (no
+    forward/fragment/physics rescorers: tier 2 only fills a few gated slots) on
+    ``artifacts/<tier2_db>``. A peakatom model graph-reranks only the ``rerank_top`` best rows of
+    the (large) tier-2 window; ``pop_weight`` adds the popularity term (LearnedConfig.pop_weight);
+    ``promote_s`` > 0 lets a confident, documented tier-2 leader take rank 1 (TierConfig)."""
+    import copy
+
     from casmi.candidates.fpstore import fp_path, load_fp
     from casmi.candidates.learned import LearnedRanker
     from casmi.candidates.tiered import TierConfig, TieredRanker
 
-    db2 = CandidateDB(str(art / tier2_db / "candidates.parquet"))
+    meta_cols = ["n_sid"]  # 90M rows: only what the popularity term reads
+    db2 = CandidateDB(str(art / tier2_db / "candidates.parquet"), meta_cols=meta_cols)
     fp2 = load_fp(fp_path(art / tier2_db))
     if len(fp2) != len(db2):
         raise ValueError(f"tier 2: {len(fp2):,} fingerprints vs {len(db2):,} DB rows")
     base2 = BaselineRanker(lib, db2, st, bcfg)
-    t2 = LearnedRanker(base2, fp2, net, replace(lcfg, fwd_weight=0.0, frag_weight=0.0))
-    tcfg = TierConfig(slots=tuple(slots), gate_cos=gate)
+    net2 = net
+    if hasattr(net, "cross_rerank") and hasattr(net, "cfg"):  # peakatom: own rerank depth
+        net2 = copy.copy(net)  # shares the weights; cfg and the query cache are its own
+        net2.cfg = replace(net.cfg, rerank_top=int(rerank_top))
+    lcfg2 = replace(
+        lcfg, fwd_weight=0.0, frag_weight=0.0, physics_weight=0.0, physics2_weight=0.0,
+        pop_weight=float(pop_weight),
+    )  # fmt: skip
+    t2 = LearnedRanker(base2, fp2, net2, lcfg2)
+    tcfg = TierConfig(
+        slots=tuple(slots), gate_cos=gate, promote_s=float(promote_s),
+        promote_pop=float(promote_pop), rel_promote=rel_promote, rel_aggressive=rel_aggressive,
+        slots_aggressive=tuple(slots_aggressive),
+        rank2_weak=rank2_weak, rank2_t2z=float(rank2_t2z),
+    )  # fmt: skip
     print(f"tier 2: {tier2_db} ({len(db2):,} structures), {tcfg}", flush=True)
     return TieredRanker(main, t2, tcfg)
 
@@ -698,6 +832,14 @@ def run(
     # cfg "holdout_rows": file with one library row index per line (np-h c1: only the query
     # spectra themselves leave the library; the structure's other spectra stay)
     holdout_rows = cfg.pop("holdout_rows", "")
+    # cfg "holdout_main_only" (validation c2-out, 6 Dec): these structures also leave the main
+    # candidate pool but stay in tier 2 (= an answer outside the curated pool, as on the LB)
+    holdout_main = cfg.pop("holdout_main_only", "")
+    # cfg "perturb" (input controls, 6 Dec): "no_ce" blanks every collision energy; "one_spectrum"
+    # keeps one spectrum per molecule; "scramble" swaps the peak lists between spectra of
+    # different molecules (precursor, adduct and mode stay): a negative control that must
+    # collapse the score if the lists are driven by the spectra (popped here, before build_ranker)
+    perturb = cfg.pop("perturb", "")
     # cfg "strict" (default on): validate the test file upfront and report empty / short answer
     # lists loudly (warnings since 2026-11-20: the run never crashes on input or one molecule)
     strict = bool(cfg.pop("strict", True))
@@ -756,6 +898,7 @@ def run(
     # fill entries move too; True = our ICEBERG behaviour (they never move). Needs the ICEBERG
     # package too (input builder + wheels). Any failure keeps our order.
     gl_cfg = cfg.pop("glacier", None)
+    safe_s = float(cfg.pop("time_safe_s", TIME_SAFE_S))  # time guard threshold (s after start)
     st = load_structures(str(art / "library"), lib_extra)
     ranker = build_ranker(art, lib, db, st, cfg, db_dir)
     if ice_cfg and hasattr(ranker, "dump_top"):
@@ -791,9 +934,19 @@ def run(
             f" ({int(mask.sum()):,} spectra left), analog index and depositor flags",
             flush=True,
         )
+    if holdout_main:
+        hm = set(Path(holdout_main).read_text().split())
+        fz = getattr(ranker, "fz", None)
+        base = fz.base if fz is not None else getattr(ranker, "base", ranker)
+        ex = {s for k in hm for s in base.std_of.get(k, [k])}
+        base.exclude_std = set(base.exclude_std) | ex
+        print(f"c2-out: {len(hm):,} structures ({len(ex):,} DB keys) left the main pool",
+              flush=True)
     print(f"loaded artifacts in {time.time() - t0:.0f}s (memory {mem_gb()})", flush=True)
 
     test = io.load_test(test_path)
+    if perturb:
+        test = perturb_test(test, perturb)
     if strict:
         try:
             print(f"STRICT: input checks passed {validate_test(test)}", flush=True)
@@ -809,7 +962,15 @@ def run(
     gl_extra = {}  # mid -> window candidates beyond the final 25 (GLACIER re-sorts the top 40)
     n_strong = 0  # probe weak/strong: molecules in the strong stratum
     n_errors = n_filled_nearest = n_last_resort = 0
+    guarded = False
     for i, (mid, g) in enumerate(groups, 1):
+        if not guarded and i > 5:
+            cheap = time_guard(base_cfg, time.time() - t0, (time.time() - t1) / (i - 1),
+                               len(groups) - i + 1, safe_s)  # fmt: skip
+            if cheap is not None:
+                base_cfg, guarded = cheap, True
+                print(f"TIME GUARD at molecule {i}/{len(groups)} ({(time.time() - t0) / 3600:.2f} h): "
+                      "rescorers off for the remaining molecules", flush=True)  # fmt: skip
         if i % PROGRESS_EVERY == 0 or i == 1:
             el = time.time() - t1
             print(

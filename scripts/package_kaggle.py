@@ -67,7 +67,10 @@ if models or dbf or libx or tier:  # separate datasets (models; full DB; librari
                 os.path.join(merged, name)
             ):
                 os.symlink(os.path.join(os.path.dirname(x), name), os.path.join(merged, name))
-    for t in tier:  # two-tier: curated main DB (db_cur/) + the full DB's newer cid_meta
+    # two-tier: curated main DB (db_cur/) + the full DB's newer cid_meta; a dataset without a
+    # db_full/ folder (e.g. casmi26-db-np) supplies db_cur before casmi26-tier's own copy
+    tier.sort(key=lambda t: os.path.isdir(os.path.join(os.path.dirname(t), "db_full")))
+    for t in tier:
         src = os.path.join(os.path.dirname(t), "db_cur")
         if os.path.isdir(src) and not os.path.exists(os.path.join(merged, "db_cur")):
             os.symlink(src, os.path.join(merged, "db_cur"))
@@ -82,6 +85,11 @@ if models or dbf or libx or tier:  # separate datasets (models; full DB; librari
                     os.symlink(os.path.join(ddir, f), os.path.join(dfull, f))
         if fpf and not os.path.exists(os.path.join(dfull, "fp_morgan2_2048_zst")):
             os.symlink(os.path.dirname(fpf[0]), os.path.join(dfull, "fp_morgan2_2048_zst"))
+    # extra artifact folders shipped as their own datasets (e.g. casmi26-sheets -> sheets/)
+    for d in glob.glob("/kaggle/input/*"):
+        for name in ("sheets",):
+            if os.path.isdir(os.path.join(d, name)) and not os.path.exists(os.path.join(merged, name)):
+                os.symlink(os.path.join(d, name), os.path.join(merged, name))
     root = merged
 import json
 from casmi import pipeline

@@ -80,3 +80,42 @@ def test_short_main_list_and_cfg_propagates_ppm():
     r = TieredRanker(main, t2)
     r.cfg = Cfg(ppm=30.0)
     assert main.cfg.ppm == 30.0 and t2.cfg.ppm == 30.0
+
+
+def run_promote(t2_info, promote_s=6.0):
+    main = StubRanker([f"m{i}" for i in range(25)], {}, db_ik14s=["MAINWIN"])
+    t2 = StubRanker(["x1", "x2", "x3"], t2_info)
+    r = TieredRanker(main, t2, TierConfig(promote_s=promote_s, promote_pop=5.0, promote_lam=0.25))
+    assert t2.export_top is True
+    return r.rank([300.0], ["[M+H]+"], [], [], [], [])
+
+
+def test_promotion_needs_outlier_and_documentation():
+    base = {"best_cos": 0.3, "n_hits": 0}
+    out, info = run_promote({**base, "db_top_z": 5.0, "db_top_pop": 6.0})  # S 6.5, pop 6
+    assert out[:4] == ["x1", "m0", "m1", "x2"] and info["t2_promoted"] == 1 and len(out) == 25
+    out, info = run_promote({**base, "db_top_z": 7.0, "db_top_pop": 4.0})  # pop < 5
+    assert out[:2] == ["m0", "x1"] and "t2_promoted" not in info
+    out, info = run_promote({**base, "db_top_z": 4.0, "db_top_pop": 6.0})  # S 5.5 < 6
+    assert out[:2] == ["m0", "x1"] and info["t2_S"] == pytest.approx(5.5)
+
+
+def run_rank2(main_info, t2_info, rank2_t2z=6.0, n_hits=0):
+    main = StubRanker([f"m{i}" for i in range(25)], {"n_hits": n_hits, **main_info},
+                      db_ik14s=["MAINWIN"])  # fmt: skip
+    t2 = StubRanker(["x1", "x2", "x3", "x4", "x5", "x6"], t2_info)
+    r = TieredRanker(main, t2, TierConfig(slots=(4, 8, 12, 16, 20), promote_s=6.0,
+                                          rank2_weak=1000.0, rank2_t2z=rank2_t2z))  # fmt: skip
+    return r.rank([300.0], ["[M+H]+"], [], [], [], [])
+
+
+def test_rank2_rule_puts_confident_tier2_leader_second():
+    t2 = {"best_cos": 0.3, "n_hits": 0, "db_top_z": 6.5, "db_top_pop": 1.0}
+    out, info = run_rank2({"score_gap_z": 0.1}, t2)
+    # leader at slot 2, the rest of tier 2 at the remaining gentle slots 8/12/16/20
+    assert out[:2] == ["m0", "x1"] and info["t2_rank2"] == 1 and info["t2_used"] == 5
+    assert out[7] == "x2" and out[11] == "x3" and len(out) == 25
+    out, info = run_rank2({"score_gap_z": 0.1}, {**t2, "db_top_z": 5.0})  # not confident
+    assert out[:4] == ["m0", "m1", "m2", "x1"] and info["t2_rank2"] == 0
+    out, info = run_rank2({"score_gap_z": 0.1}, t2, n_hits=1)  # a library hit: rule off
+    assert out[:4] == ["m0", "m1", "m2", "x1"] and info["t2_rank2"] == 0

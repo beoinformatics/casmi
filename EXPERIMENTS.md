@@ -3332,3 +3332,577 @@ and -0.0014 (comb), far below the per-adduct spread; no polarity in which it hel
 3 epochs. Kill criterion formally not met (G1 below G0), but the margin is noise. Remaining
 suspects for GLACIER's lead: the fragment decoder (atom-removal slots) and MAGMa-supervised
 fragment targets. Spend: 2 pods x ~70 min x $0.72/h ≈ $1.8.
+
+### 2026-12-01 — Two-level ranking (channels + rank fusion): implemented, smoke OK
+
+Plan `meta/plan_two_tier.md`. `LearnedConfig.channels` / `LearnedRanker.channel_fuse`: per-channel
+top 40 (lib = library structures in the mass window, similarity >= 0.5, same-formula groups
+re-ordered by z(similarity) + z(model score); db = DB candidates by the full ensemble score; dcut / lp /
+fw = Dcut, Learned Physics, formula-word alone), pooled by sum_c w_c / (3 + rank_c); library-hit
+rule off. Absent key = unchanged pipeline. Smoke (20 np-h molecules, c2 holdout, bug check only;
+MRR@25, higher better; reference 028g 0.549): 030a (lib + db) 0.479, 030b (lib + dcut + lp + fw)
+0.557; no errors, no short lists, 20-21 s/molecule. Also 1 Dec: 029g/029h (public train ∪ COCONUT
+pool, with / without GLACIER) smoke 0.557 both (GLACIER not installed locally).
+
+## 2026-12-01 — Fork of the public 0.514 stack (decision 1 Dec); 030a/b scored
+
+- LB 030a (two-level, lib + db) **0.346**, 030b (two-level, lib + dcut + lp + fw) **0.357**, vs 029a
+  0.375 (MRR@25, higher better): two-level ranking closed.
+- New LB base: public 0.514 stack (adityaraj0612 exp355 via alexchilton 78-arms). Probe 031a adds our
+  hybrid Learned Physics as a third scorer (λ 0.5) to its final same-formula ICEBERG + GLACIER fusion
+  (`casmi/fork_overlay.py`, `scripts/build_fork.py`). Local: 2.5 s/molecule, 0 failures.
+- Finding: on our account the stack's ICEBERG + GLACIER step fails (`pip install failed`, cp312 wheel
+  vs newer CPython); the public metadata's pinned image does not apply to our kernels. Fixed with the
+  casmi26-icewheels swap in both 031a and the control 031c.
+
+### 2026-12-02 — 031a / 031c scored
+
+- LB 031c (public 0.514 stack + ICEBERG wheel fix, control) **0.514**: reproduces on our account; the
+  wheel swap works.
+- LB 031a (031c + hybrid Learned Physics λ 0.5 in the same-formula fusion) **0.511**: −0.003 vs
+  control (MRR@25, higher better), noise. Graft 1 of ~3 (decision 1 Dec): no effect.
+
+### 2026-12-02 — GLACIER instrument-gap diagnostic (launched)
+
+- Question: is a timsTOF fine-tune of GLACIER worth it? Stock checkpoint = MassSpecGym, trained on
+  [M+H]+ only, instruments Orbitrap / QTOF; the runner maps timsTOF to the QTOF token. A
+  negative-mode GLACIER was set aside: on the stand-in test, 366 / 400 molecules have an [M+H]+
+  spectrum and 27 are negative-only, so the ceiling is about +0.01 LB.
+- `scripts/glacier_diag.py build`: [M+H]+ spectra (≤ 6 per structure and condition), candidates = truth + ≤ 9
+  same-formula decoys from the candidate DB. Conditions: tims (QTOF token), tims_orb (same spectra,
+  Orbitrap token = zero-training probe), orbi, qtof. Groups: np (all np_tune + np_holdout; 98 % are
+  in MassSpecGym, so their Orbitrap/QTOF spectra may be training data), e180 (150 timsTOF
+  structures, 1 % in MassSpecGym), nplib (300 non-timsTOF NP-like structures, ~35 % in MassSpecGym).
+  No tuning, so holdout structures are fine. 1,587 runner items.
+- Runs as private notebook `bindewald/casmi26-gldiag-run` (T4) on private dataset
+  `bindewald/casmi26-glacier-diag`; `build/glacier_diag/ship.sh` + `wait.sh`. Decision: report truth score
+  (mean entropy similarity) and within-candidate MRR (both higher better) per condition, split by
+  MassSpecGym membership; fine-tune only if timsTOF is clearly worse than Orbitrap/QTOF on unseen structures.
+
+### 2026-12-02 — GLACIER instrument-gap diagnostic: no timsTOF gap, no fine-tune
+
+Notebook `bindewald/casmi26-gldiag-run` (T4): 1,587 items, 14,836 candidates, 501 s (97 predictions/s,
+0.45 GB). Truth score = mean entropy similarity predicted vs observed; MRR = truth's reciprocal
+rank among truth + ≤ 9 same-formula DB decoys; both higher better.
+
+| group | in MassSpecGym | condition | n | truth score | MRR |
+|---|---|---|---:|---:|---:|
+| np | yes | timsTOF | 206 | 0.581 | 0.831 |
+| np | yes | Orbitrap | 226 | 0.475 | 0.818 |
+| np | yes | QTOF | 233 | 0.399 | 0.801 |
+| e180 | no | timsTOF | 149 | 0.535 | 0.978 |
+| nplib | no | Orbitrap | 69 | 0.400 | 0.738 |
+| nplib | no | QTOF | 64 | 0.246 | 0.663 |
+
+Paired on the same np structures (cond − timsTOF): Orbitrap truth score −0.071 ± 0.014, MRR +0.014 ±
+0.018; QTOF −0.153 ± 0.015, MRR +0.005 ± 0.016. Orbitrap token on timsTOF spectra: e180 −0.005 ±
+0.005 / MRR +0.003 ± 0.009; np −0.015 ± 0.004 / +0.008 ± 0.014.
+- GLACIER fits timsTOF spectra **better** than Orbitrap/QTOF spectra of the same structures, and
+  ranks the truth as well (MRR within noise). Part of the higher similarity may be simpler timsTOF
+  spectra, but the ranking metric shows no gap either. Unseen e180 structures rank well too (0.978;
+  drug-like formulas, easier decoys).
+- **Decisions:** no timsTOF fine-tune of GLACIER; no instrument-token probe (no effect). Negative-mode
+  GLACIER stays out (≤ ~8 % of molecules).
+- Side finding: GLACIER is cheap on a T4 (~100 candidates/s), so wider GLACIER coverage (more
+  isomers per group) is affordable inside the 9 h budget.
+
+### 2026-12-02 — 031b scored: Dcut re-ranking the fork's final top 25 is a clear loss
+
+- LB 031b **0.455** vs control 031c 0.514 (MRR@25, higher better): −0.059, about 7 rank-1 hits
+  on the public subset. The stand-in check (rank 1 changed 1 / 80) could not see this. Dcut's
+  order across formulas is worse than the public stack's. Graft 2 of ~3 negative (031a −0.003).
+- 031d (Dcut proposes same-formula DB isomers before ICEBERG + GLACIER) commit run OK on Kaggle.
+
+### 2026-12-02 — Stock GLACIER on negative-mode spectra: real signal on [M-H]-, weak on formate
+
+Notebook `bindewald/casmi26-gldiag-neg` (runner copy patched to accept [M-H]- / [M+CHO2]-; the
+checkpoint's adduct table has those slots, MassSpecGym training was [M+H]+ only). 1,312 items,
+547 s. Within-candidate MRR (truth + ≤ 9 same-formula DB decoys; higher better; chance ≈ 0.29):
+
+| group | in MassSpecGym | [M+H]+ | [M-H]- | formate |
+|---|---|---:|---:|---:|
+| np | yes | 0.802 (235) | 0.576 (202) | 0.416 (71) |
+| nplib | yes | 0.724 (127) | 0.591 (132) | 0.459 (26) |
+| nplib | no | 0.643 (35) | 0.664 (168) | 0.503 (6) |
+| e180 | no | 0.975 (127) | 0.763 (150) | 0.583 (6) |
+
+Paired [M-H]- minus [M+H]+ on the same structures: np −0.212 ± 0.027, nplib (seen) −0.130 ± 0.038,
+nplib (unseen) −0.044 ± 0.075, e180 −0.199 ± 0.030.
+- **Decision:** zero-training probe 031f — the fork's GLACIER also scores [M-H]- spectra, only for
+  molecules without an [M+H]+ / [M+Na]+ spectrum (~30 test molecules); formate left out. A
+  negative-mode fine-tune would aim at closing the ~0.2 gap; decided after 031f.
+
+### 2026-12-02 evening — fork probes 031d/e/f/g submitted (scores pending)
+
+- 031e (Dcut channel, insert after group's last member) 19:58; 031f (GLACIER on [M-H]- for
+  negative-only molecules) 22:48; 031d (Dcut channel, insert after group's first member) 22:49;
+  031g (031e + 031f) 23:04. All kernels checked on the stand-in (no failures). Predictions
+  ~0 ± 0.015 vs 031c 0.514 (MRR@25, higher better). Rule (1 Dec): if none moves the fork, stop
+  grafting; fork final = 031c.
+
+### 2026-12-03 04:30 CET — 031e scored: public LB 0.514 (= control)
+
+- 031e (Dcut candidate channel, isomers inserted after the formula group's last member, before
+  ICEBERG + GLACIER): **0.514** MRR@25 (higher better), identical to 031c 0.514. Inserted isomers
+  either never reach the top ranks or swap places without changing any public hit. Graft 2 of ~3
+  with no move (031a 0.511, 031b 0.455 harmful). 031d/031f/031g still pending.
+
+### 2026-12-03 08:20 CET — 031d/f/g scored; stop grafting the fork
+
+Public LB, MRR@25 (higher better), control 031c = 0.514, one rank-1 hit ≈ 0.008, SE ≈ 0.035:
+
+| Sub | Change | LB | Δ vs 031c |
+|---|---|---|---|
+| 031e | Dcut channel, insert after group's last member | 0.514 | 0.000 |
+| 031d | Dcut channel, insert after group's first member | 0.509 | −0.005 |
+| 031f | GLACIER on [M-H]- for negative-only molecules | 0.515 | +0.001 |
+| 031g | 031e + 031f | 0.515 | +0.001 |
+
+All within one hit. With 031a (0.511) and 031b (0.455) that is six grafts without a move → per
+the 1 Dec rule, stop grafting; fork final = 031c (0.514; 031f/031g equivalent). Negative-mode
+GLACIER: stock model reaches ~8 % negative-only molecules but moves at most a fraction of a hit on
+the public 31 %; a 3–4 day fine-tune is not justified by this signal.
+
+### 2026-12-03 09:55 CET — GLACIER vs our models on identical candidate sets
+
+`scripts/glacier_vs_ours.py` scores the GLACIER diagnostic's items (truth + ≤ 9 same-formula DB
+decoys, [M+H]+, conditions tims/orbi/qtof, real instrument for our models) with the Dcut ensemble
+(6 nets, mean z) and Learned Physics; compared with GLACIER's scores from the 2 Dec Kaggle run
+(`build/glacier_diag/out/gl_out.json`). 1,186 of 1,227 items scored by all three; 0 failures; CPU,
+~3.5 s/item (Dcut) and ~4.2 s/item (LP). All validation structures are excluded from our training
+(exclude_val_sim 0.7); GLACIER was trained on MassSpecGym (in_msg = structure in MassSpecGym).
+
+Paired difference vs GLACIER, MRR (higher better; chance ≈ 0.29), mean ± SE over structures:
+
+| Group | in MassSpecGym | Structures | GLACIER MRR | Dcut − GLACIER | LP − GLACIER | GLACIER+Dcut (mean z) − GLACIER |
+|---|---|---|---|---|---|---|
+| nplib | no | 116 | 0.69 | **+0.107 ± 0.034** | +0.035 ± 0.031 | +0.088 ± 0.024 |
+| nplib | yes | 168 | 0.75 | −0.007 ± 0.026 | −0.073 ± 0.024 | +0.036 ± 0.018 |
+| np | yes | 229 | 0.82 | −0.006 ± 0.015 | −0.041 ± 0.017 | +0.017 ± 0.010 |
+| e180 | no | 147 | 0.98 | +0.011 ± 0.008 | +0.003 ± 0.008 | +0.010 ± 0.006 |
+
+- On structures GLACIER never saw, Dcut beats it by ~0.1 MRR (3 SE); on MassSpecGym structures
+  they tie. GLACIER's edge on the np set is memorisation, not a better model. Learned Physics is
+  weaker than both except on unseen structures (tie).
+- The two are complementary: GLACIER + Dcut beats GLACIER alone in every group.
+- Not yet tested on the LB: Dcut *inside* the fork's same-formula fusion (031d/e added isomers,
+  031b re-ranked across formulas — different things).
+
+### 2026-12-03 16:24 CET — 031h pushed: Dcut as third scorer in the fork's same-formula fusion
+
+031a's cell with Learned Physics swapped for the 6-net Dcut ensemble (`build_fork.py --dcut-fuse`,
+[M+H]+/[M+Na]+ spectra only, lam 0.5). Motivated by the like-for-like comparison above (Dcut +0.107
+± 0.034 MRR over GLACIER on unseen nplib structures; GLACIER + Dcut better than GLACIER in every
+group). Kernel `bindewald/casmi26-fork514-dcfuse` v1; `build/ship_031h.sh` checks the log and
+submits. Prediction (shrunk): +0.00 to +0.02 vs 031c 0.514.
+- 20:32 CET: 031h submitted (ref 59315842). Log download had hit Kaggle 429s for ~4 h: the CLI lists
+  thousands of ice_site output files 20 per request; `--page-size 200` fixed it (use it in all
+  ship scripts). Commit-run log: Dcut 371 molecules, 0 failures, 94 s; wheel fix applied; ICE+GL OK.
+- 2026-12-04 03:20 CET: 031h was submitted twice (59315842 20:32, 59315929 20:35; identical
+  output, one extra slot used). Cause: the first resume script was launched as the tail of an
+  `a && b && nohup X &` chain, so `$!` held the chain's subshell, not the script; `kill` of that pid
+  left the script running, and it submitted after the restarted one. Fix: launch `nohup X &` as its
+  own statement before `echo $! > pid`, and check with `ps` that the target is gone after a kill.
+
+### 2026-12-04 04:50 CET — 031h scored: public LB 0.509 (control 0.514)
+
+Dcut as third scorer in the same-formula fusion: 0.509 MRR@25 (higher better), −0.005 vs 031c,
+under one rank-1 hit. Validation said Dcut beats GLACIER by ~0.1 on unseen structures, but on the
+public 31 % adding it to the same-formula fusion moves nothing (the stand-in commit run's 11/400
+reranked lists are placeholders, so the real number of affected test molecules is unknown).
+Seventh fork graft without a move; fork final stays 031c (0.514).
+
+### 2026-12-04 12:50 CET — removal probes 032r1–r5 on the 0.514 fork (what carries the score)
+
+Context: seven grafts on the fork's same-formula scorer moved nothing; our own pipeline is 0.357 vs
+0.514. alexchilton's 78-arm table (in the pulled notebook) shows the stack grew from 0.403 to 0.514 in
+~40 steps of +0.001–0.006, so single-overlay removals would be noise; these remove whole parts.
+The fork = a frozen 0.465 pipeline (base64 + SHA-256 in fork cell 9, executed cell by cell by
+runner.py) + neural consensus (cell 12) + ~15 overlays (cells 13–29) + ICEBERG/GLACIER fusion (31).
+`scripts/build_fork.py --ablate R1..R5` (control 031c + one removal):
+
+| Probe | Removed |
+|---|---|
+| R1 | PubChem channel (105M-structure tier + promotion gate): frozen cell 34 raises, PC = {} |
+| R2 | Engine 2 (COCONUT/ChEBI/LIPID MAPS/PubChemLite ranker): frozen cell 32 empties its lists |
+| R3 | candidate generation: Engine 1 generate=False, P5 tail (22) and virtual NP tier (29) skipped |
+| R4 | external reference spectra: Engine 1 library = train only; extlib overlay (20) returns early |
+| R5 | all overlays: fork cells 13–29 and 31 skipped |
+
+R1–R4 commit in smoke mode (whole pipeline on the 12 visible molecules) to test the edit; the ship
+script (`build/ship_032.sh`) checks a per-probe log marker, that the frozen pipeline reached its last
+cells and that submission.csv exists, then submits. Kaggle allows 2 GPU sessions at once, so R3–R5
+queue behind R1/R2.
+- 14:30 CET: R1 and R2 smoke commits failed (no slot used) on smoke-only acceptance checks that
+  expect every part to produce output: frozen cell 50 asserts non-empty Engine 2 and PubChem lists;
+  cell 41 re-raises the N1 GLACIER failure in commits. Finding: the frozen stage's ICEBERG/GLACIER
+  score only Engine 2's candidates (BASE_ICE False), so R2 also removes the frozen forward-model
+  re-rank (the fork's final fusion cell still runs). Both checks are off in the scoring rerun; R1/R2
+  rebuilt with them relaxed (`SMOKE_ENG_PC`, `SMOKE_N1`) and relaunched (`build/ship_032b.sh`, longer
+  push retries). R3/R4 smoke runs started 14:24/14:25.
+- 15:03 CET: 032r3 (no generation) smoke commit passed, submitted (ref 59351029). 032r1 v2 pushed 15:03; 032r5 push retries re-armed 15:52.
+- 16:53/16:55 CET: 032r4 (no external reference spectra, ref 59354333) and 032r5 (no overlays, ref 59354403) submitted after their checks passed. R1 queued at Kaggle; R2 waiting to push.
+- 17:48 / 19:32 CET: 032r1 (no PubChem channel, ref 59355924) and 032r2 (no Engine 2, ref 59358723) submitted, kernel v2 each. All five removal probes in; today's slots used.
+- 22:08 CET: scored 032r3 (no generation) **0.483** (−0.031 vs 031c 0.514) and 032r5 (no overlays) **0.473** (−0.041). Both above the 0.02 readability bar: candidate generation (~4 public rank-1 equivalents) and the overlay stack (~5) each carry real weight. R1, R2, R4 pending.
+- 23:52 CET: scored 032r1 (no PubChem channel) **0.444** (−0.070 vs 031c, ~9 public rank-1 equivalents): the largest single part so far. R2, R4 pending.
+- 4 Dec, after R1: read the fork's frozen PubChem channel (cells 34/43). It searches ~105M PubChem structures *outside* its main pool, scores them by fingerprint fit + 0.15·(log1p SIDs + log1p PMIDs), always shortlists the 200 most documented in the mass window, and merges them as a separate channel: fixed interleave slots (main list keeps rank 1) only when no strong library hit; a confident (S > 6) and documented (pop ≥ 5) proposal is promoted to rank 1 (fork notes: promotion alone ≥ +0.024). Our DB (2.84M, literature-filtered) covers 53% of nplib structures; ≥1-synonym tier 76%, full PubChem 80% (BACKLOG, deferred 14 Nov). Candidate coverage is the likely main gap of our own pipeline.
+
+### 2026-12-04 (night) — 033: 90M PubChem tier as a gated, promotable channel on the 029a base
+
+- Decision logged (meta/decisions.md 2026-12-04). Code: `with_tier2` now also wraps the learned
+  ranker (029a path); tier-2 options `tier2_pop` (LearnedConfig.pop_weight: + λ·std·(log1p n_sid
+  + log1p n_pmid)), `tier2_rerank_top` (peakatom graph rerank depth on the tier-2 window, default
+  64, shallow model copy), `tier2_promote_s` / `tier2_promote_pop` (TierConfig: tier-2 leader to
+  rank 1 if z + 0.25·pop > S and pop ≥ 5). CandidateDB `meta_cols` (90M DB loads n_sid only).
+  tests/test_tiered.py + promotion test pass.
+- Kaggle stand-in test is all exact library copies → the gate skips tier 2 there, so the commit
+  run cannot exercise it: local smoke on np-h c2 (build/smoke_033.py) and np-h kernels instead.
+- Local smoke, first 20 np-h molecules, c2 (MRR@25, higher is better): 029a 0.522; + tier 2 slots
+  2/4/6, pop 0.15, promotion S>6 & pop≥5: 0.473; same with the fork's gentle slots 4/8/12/16/20:
+  0.516. No ranker failures; 10–14 s/molecule locally (029a alone 18 s). Promotion never fired:
+  tier-2 leaders have pop ≤ 3.5 (median 1.4; well-documented structures are in the main pool).
+  np-h answers are library structures, nearly all in db_np, so tier 2 can only displace here:
+  this measures the channel's cost (−0.006 with gentle slots), not its gain. The gain (answers
+  outside the 638k main pool) only the LB can show (cf. 007: np-h-like splits penalise coverage).
+  A coverage count of np-h answers in the 90M DB was stopped (container memory).
+- 5 Dec 04:35 CET: removal probes complete (public MRR@25, higher is better; control 031c 0.514):
+  R2 no Engine 2 **0.423 (−0.091)**, R1 no PubChem channel 0.444 (−0.070), R5 no overlays 0.473
+  (−0.041), R3 no generation 0.483 (−0.031), R4 no external reference spectra 0.508 (−0.006,
+  noise). R2 also removes the frozen-stage ICEBERG/GLACIER rerank (it scores only Engine 2 lists;
+  fork notes: ICE +0.013, GL +0.006), so Engine 2 itself ≈ −0.07. Engine 2 = a two-ranker
+  engine: candidates from COCONUT, ChEBI/LIPID MAPS and train; evidence from library matching
+  (incl. adduct-shifted), analog propagation, fingerprint models and fragment matching; two
+  gradient-boosted rankers blended, top-40 fused into the main list by reciprocal-rank fusion.
+- 5 Dec 04:34 CET: 033a kernel (casmi26-inference-t2 v1) COMPLETE, all checks passed: main pool
+  638,266, tier 2 loaded (90,241,210, gentle slots, promotion on), 0 errors, 33.4 s/molecule
+  (029a 25.2; stand-in test gates tier 2 off, the hidden run may be slower; 9 h limit). Not submitted.
+- 5 Dec 05:45 CET: 033a submitted (ref 59375503).
+
+### 2026-12-05 — 034g1: graft probe, the 0.514 stack on our own candidate lists
+
+- Puzzle: parts that carry the fork (R1–R5) did little when added to our stack; seven grafts on
+  the fork's scorer moved nothing. Hypothesis: the fork's assembly (trained source-trust ranker,
+  rank-1 promotion, fusion) is the lever. Probe G1 (user OK 5 Dec): 031c with Engine 1's ranked
+  lists replaced by 029a's (our pipeline runs in the background from a cell before the pinned
+  pipeline; frozen cell 39 waits and swaps; Engine 1 still runs for lib_max / P5 tail). Fails
+  loudly (raise) if our lists are missing. Page meta/submissions/034g1-fork514-graft-own.md.
+- Runtime: fork smoke log (032r2, 12 molecules): Engine 2 670 s, PubChem 107 s, Engine 1 ~170 s
+  incl. setup. The fork's own guards skip steps after 8.2–8.5 h; 029a adds ≈ 2.8 h CPU
+  concurrently. Timeout risk; the commit run measures our part in situ on 12 molecules.
+- 08:53 CET: commit (smoke) run pushed (build/ship_034g1.sh; no submit).
+- 029a profile (cProfile, 8 np-h molecules, 349 s in `rank`, profiler overhead inflates totals):
+  physics rescore 198 s (57 %; fragment enumeration 211 s cumulative incl. shared calls, RDKit
+  bond-cleavage components and physics tables), peakatom cross-rerank 141 s of which molecule
+  featurisation (`mol_tensors`) 120 s; network forward passes ≈ 50 s. → The cost is CPU chemistry,
+  not the network: moving Dcut to the GPU would save < 15 %. Speed-ups, if needed, are a smaller
+  `physics_top` / `rerank_top` or caching fragments across models, not CUDA.
+- 09:50 CET: 034g1 commit (smoke, 12 molecules) COMPLETE, all checks passed: own pipeline 28.3 s/molecule
+  running beside Engine 2 (alone on Kaggle 25.2), done in 402 s, before Engine 1's stage (wait 0 s);
+  12 of 12 Engine 1 lists replaced; frozen pipeline reached its last cells; SUBMISSION READY.
+  Cost to the fork: Engine 2 670 → 732 s (+9 %), whole commit 2,336 → 2,522 s (+8 %). Hidden run:
+  our part ≈ 400 × 28 s ≈ 3.1 h in parallel with Engine 2 + PubChem; Engine 1 waits only for the
+  remainder. The fork's hidden runtime is not visible to us, so the 9 h fit is not certain.
+- 11:06 CET: 034g1 submitted (ref 59385900; user OK).
+- 11:30 CET: **033a scored 0.382** public MRR@25 (higher is better), +0.007 vs 029a 0.375: about one
+  rank-1 hit, inside the ±0.035 noise; prediction was −0.01 to +0.02. The 90M tier 2 (gentle slots,
+  popularity 0.15, promotion that never fires on our leaders) does not hurt and may help slightly;
+  far from the fork's channel (R1: −0.070). Hidden run ≤ 5 h 45 min (scored between 10:30 and 11:30 CET; stand-in test gates tier 2
+  off). Best own score now 033a 0.382; own-final candidate.
+- 20:05 CET: **034g1 scored 0.438** public MRR@25 (higher is better). Same assembly, different base
+  list: Engine 1 (031c) 0.514 vs 029a 0.438 → the fork's base list is worth ≈ +0.076 over ours
+  inside its assembly. Same base list, different assembly: 029a alone 0.375 vs inside the fork 0.438
+  → the fork's assembly is worth ≈ +0.063 on our lists. Both are levers, of similar size (each
+  ≈ 2 standard errors). Neither band of the prediction (≥ 0.48 assembly / ≤ 0.42 base) held: both.
+  Caveats: our lists replace Engine 1's pool-popularity re-rank (POOLPOP_MU 0.15) too, and the
+  fork's late time guards may have skipped overlays (hidden log not visible; run finished ≤ 9 h).
+  Engine 1 (v4n) is itself FPNet fingerprints + library features scored by 4 LightGBM boosters,
+  i.e. a learned ranker over evidence families, so "learned trust over evidence" shows up at both levels.
+
+### 2026-12-05 (night) — 034g1r1 / 034g1r2: which part of the fork's assembly lifts our lists?
+
+- Correction (22:00 CET): the plan "learned fusion ranker + promotion for the own final" repeats
+  tested losses: 029b trust ranker 0.349, 029c analog ranker 0.324, 030a/b channel fusion
+  0.346/0.357 (all below their base). Not rebuilt.
+- Instead (user OK): split 034g1's +0.063 (our 029a lists 0.375 → 0.438 in the fork's assembly) with
+  two combined probes, G1 + R1 (no PubChem channel) and G1 + R2 (no Engine 2; also removes the
+  frozen-stage ICEBERG/GLACIER, as in R2). `scripts/build_fork.py --ablate G1R1|G1R2`
+  (FROZEN_SUBS = G1's + R's edits). Reading (public MRR@25, higher is better; ±0.035): near 0.375
+  → that part carries the gain on our lists; near 0.438 → it does not.
+- 22:18 CET: both commit (smoke) runs pushed (`build/ship_034g1x.sh r1|r2`, submits on pass).
+- 6 Dec 02:22 / 02:24 CET: both commit runs passed (12/12 lists replaced, markers present; ~4 h incl. queue); submitted 034g1r2 (ref 59416635) and 034g1r1 (ref 59416699). They count against 6 Dec's slots (3 left).
+
+### 2026-12-06 (early) — tier-2 margin rule (the fork's second promotion path), c2-out test
+
+- Read the fork's merge cell (frozen 43, consts in frozen 26): the PubChem leader takes rank 1 if
+  (S > 6 and pop ≥ 5) **or rel > 150**, rel = its raw f·z log-likelihood minus the best main-pool
+  f·z; slots 2/4/6/8/10 if rel > 600, else 4/8/12/16/20; channel off at lib_max ≥ 0.9. 033a
+  copied only the S/pop rule (never fired: tier-2 leaders are poorly documented) and the gentle
+  slots. The margin rule fires when the answer is outside the main pool, which np-h (answers ~all
+  in pool) cannot show: explains 033a +0.007 vs the fork's channel −0.070 (R1) only in part, but it
+  is the untested piece.
+- Code: TierConfig rel_promote / rel_aggressive / slots_aggressive (cfg tier2_rel_promote,
+  tier2_rel_aggressive, tier2_slots_aggressive); rel = raw Dcut score of tier 2's leader minus the
+  best raw Dcut score of the main window (LearnedRanker info win_max_raw / raw_of). Diagnostics log
+  t2_rel, t2_extra, main_list. cfg holdout_main_only (validation c2-out: the answer also leaves the
+  main pool but stays in the 90M tier; TieredRanker no longer hides main-excluded keys from tier 2).
+- Test: 033a on the first 200 np-h molecules, c2 and c2-out (build/run_c2out.sh), rules replayed
+  offline (scripts/sim_tier2_rules.py).
+- 04:31–04:34 CET: both local runs (c2, c2-out) OOM-killed after loading: the Docker VM has ~5.6 GB available (≈4 GB anon memory held outside this container's processes; our processes 1.6 GB), the 033a + 90M tier run peaks ~7 GB. Options asked: free VM memory, or Kaggle np-h CPU kernels (needs code + np-h dataset updates).
+- 04:50 CET (user: Kaggle np-h kernels): casmi26-np-h dataset version + answers_ik14.txt, code dataset push, kernels casmi26-nph-t2-c2 / -c2out (033a cfg, first 200 np-h molecules; build/make_nph_t2.py, build/nph_t2.sh). Code changes are inert at defaults (pending LB reruns unaffected).
+- 07:24 CET: np-h kernels done (first 200 molecules; c2 32.7 s/molecule, c2-out 45.0). c2-out removed
+  425 answers (450 DB keys) from the main pool. rel (raw Dcut, tier-2 leader minus main best)
+  percentiles 10/50/90: c2 −0.092 / 0.010 / 0.160, c2-out −0.068 / 0.036 / 0.265 (weak separation).
+  Replay (scripts/sim_tier2_rules.py), MRR@25 (higher is better), c2 / c2-out:
+
+  | rule | c2 | c2-out | break-even share of answers outside the pool |
+  |---|---|---|---|
+  | 033a (gentle slots, no margin rule) | 0.494 | 0.153 | – |
+  | promote rel > 0.25 | 0.493 | 0.202 | ~2 % |
+  | **promote rel > 0.2** | 0.490 | 0.213 | ~6 % |
+  | promote rel > 0.2 + slots 2/4/6/8/10 if rel > 0 | 0.472 | 0.268 | ~16 % |
+  | promote rel > 0.15 | 0.478 | 0.220 | ~19 % |
+  | promote rel > 0 | 0.371 | 0.351 | ~47 % |
+
+  Chosen: promote rel > 0.2, no aggressive slots (033b). Expected LB change at 20–30 % of answers
+  outside the pool: ≈ +0.01 (inside LB noise ±0.035; the probe can show only a large surprise).
+  Promotions: 8 of 200 c2, 30 of 200 c2-out.
+- 07:35 CET: 033b kernel (casmi26-inference-t2b, cfg build/cfg_033b.json) commit run pushed
+  (build/ship_033b.sh; does not submit).
+- 07:50 CET: user OK to submit 033b once its commit run passes (build/submit_033b.sh waits on ship_033b, then submits).
+- 11:08 CET: scored (public MRR@25, higher is better): 034g1r1 (G1 minus PubChem channel) **0.410**,
+  034g1r2 (G1 minus Engine 2, incl. its ICEBERG/GLACIER rerank) **0.409**, vs 034g1 0.438 and 029a
+  0.375. On our lists each part is worth ≈ 0.03 (≈ 1 SE each); together ≈ 0.057 of the 0.063
+  assembly gain, the rest overlays. On Engine 1's lists the same parts were worth 0.070 / 0.091: they
+  add less than half as much on our lists. Engine 2 proper on our lists ≈ 0.01 once ICEBERG/GLACIER
+  (fork notes ≈ 0.02) are taken out → not worth rebuilding. The fork's PubChem channel adds 0.028 on
+  our lists vs our own channel's 0.007 (033a): 033b (margin promotion) targets that gap.
+- 11:13 CET: 033b commit run COMPLETE (rule active, 0 errors, 32.7 s/molecule on the stand-in), submitted (ref 59435791). 2 slots left today.
+- 11:34 CET: 033c = 033b + pmid_weight 0.15 (main-list paper-count prior, Engine 1-like documentation re-rank; 027a gave +0.010 on 026r). Kernel casmi26-inference-t2c pushed, submits on pass (user OK).
+- 13:29 CET: fast commit (user: no new results since yesterday): build/fast_commit.py patches pipeline kernels so the commit run on the stand-in ranks 12 molecules (IS_RERUN = env KAGGLE_IS_COMPETITION_RERUN or test rows != 1,213) and writes a full-format file; the scoring rerun runs all. 033c v1 (full commit, 2 h in) replaced by v2 with fast commit.
+- 13:42 CET: 033c v2 fast commit COMPLETE in ~13 min (12 molecules, 34.5 s/molecule, 0 errors, 400 rows written), submitted (ref 59441410). 1 slot left today.
+- 21:57 CET: scored (public MRR@25, higher is better): 033b **0.370** (−0.012 vs 033a 0.382), 033c **0.378** (+0.008 vs 033b). Both within noise (±0.035); the margin rule's predicted +0.01 is not visible, the paper-count prior repeats 027a's +0.01. Own best stays 033a 0.382.
+- 22:10 CET: 029d submitted (ref 59458945; kernel casmi26-inference-d2np8all v1 from 30 Nov). Today's slots used. Written diagnosis of the anti-synergy pattern given to the user (within-formula saturation, validation-selected components, excluded test-like chemistry, additive dilution, LB noise, half-grafts, unobservable hidden run, 125-molecule tuning).
+
+### 2026-12-06 (night) — Plumbing audit: do the components get their inputs, are their outputs used?
+
+User: the components and rankings may be fine and the way they work together jinxed (inputs not
+reaching a tool, outputs ignored). Checks so far (no slots):
+- Code trace of `LearnedRanker.rank`: every query spectrum reaches the model (mean over spectra),
+  the library search (same-mode references, mean over spectra of the best cosine), Learned
+  Physics and formula-word (all spectra, energies parsed, adduct sign from the name); the
+  physics / formula-word z-sums use the top 64 of Dcut+Dphys; tier 2 sees the main pool's
+  complement. Kaggle 033c log: external libraries (1,005,327 spectra), db_cur 638,266, both models,
+  Learned Physics hybrid, formula-word, tier 2 (90.2M) all load; stand-in input checks pass.
+- Files: np-h c2 (200) and stand-in lists have 0 unparsable SMILES, 0 duplicate IK14 slots, 0 short
+  lists. np-h c2: answer in the top 25 for 173/200; rank 1: 72, ranks 2–5: 58, 6–25: 43.
+- Data inputs: db_np n_pmid is 0 for 76.8 % of rows (≥ 1: 23 %, ≥ 5: 8 %): the PMID prior is close
+  to a binary flag. Precursor peak kept by preprocessing, but on timsTOF (stand-in) it is the max
+  peak in only 7–10 % of spectra (np-h 20–24 %): not a false-hit driver on the test.
+- Library-hit override (np-h c2, 200): 53 molecules (27 %) carry a false hit ≥ 0.7; rank 1 wrong in
+  all 53 (no-hit molecules: 49 % right). Under the false hits, the model's own order had the answer
+  at rank 1 in 18 (34 %), rank 2 in 9. hits_analog_eval (29 Nov) already measured the trade-off
+  (model-confirmed hits: c2 +0.03, c1 −0.05 to −0.13); LB threshold probes (026p/028a) were −0.015.
+- Term controls (026r cache, 540 validation queries, window order, MRR@25 higher is better):
+  stored final 0.566 = offline replay 0.566 (the combination runs as coded); answer in window
+  94 %, in the physics top 64 90 %, formula-word scored 97 %. Dcut alone 0.530, Dphys alone 0.506,
+  Dcut+Dphys 0.528 (Dphys adds nothing on validation; it halves Dcut's share). Negative controls:
+  physics weight 0 → 0.506 (−0.06), formula-word weight 0 → **0.583 (+0.017: FW is negative on
+  validation; LB 026c said +0.023)**. Noise controls: random physics 0.419 (−0.15), random FW 0.498
+  (−0.07): each term has large authority at weight 1. Positive controls: oracle physics 0.863,
+  oracle FW 0.894, both 0.921: outputs are used. Verdict: the plumbing is sound; the terms carry
+  high authority and validation cannot even fix their sign (FW), so a term that does not transfer
+  costs ~0.07–0.15 in the window order.
+- Input controls launched on Kaggle (np-h, 033a cfg, c2, 200 molecules; cfg `perturb`): no_ce
+  (energies blanked), one_spectrum (first spectrum per molecule), scramble (peak lists permuted
+  across molecules; must collapse the score). build/nph_ctl.sh.
+- 7 Dec 05:20 CET: 029d scored **0.371** (−0.004 vs 029a 0.375, noise): fine-tuning on all
+  structures incl. the validation set and its relatives does not move the LB (reason 3 of the
+  anti-synergy list is out). Control kernels (no_ce / one_spectrum / scramble) ERROR 03:24 CET:
+  `perturb` was popped after build_ranker had consumed the cfg (BaselineConfig TypeError); fixed
+  (popped with the other run options), code re-pushed, kernels relaunched 05:25 CET.
+- 7 Dec 07:50 CET, input control **one_spectrum** (np-h c2, 200 molecules, 033a cfg, Kaggle,
+  40.8 s/molecule; MRR@25, higher is better): **0.434 vs baseline 0.494** (−0.060). Split by
+  spectra per molecule: n=1 0.505 → 0.505 (63 molecules, identical: determinism check passes),
+  n=2 0.488 → 0.432, n=3 0.529 → 0.389, n=4+ 0.431 → 0.354. Rank-1 hits 72 → 59; 49 molecules
+  worse, 21 better. Multi-spectrum fusion is wired in and worth ≈ +0.06 on c2; not a plumbing
+  fault. no_ce and scramble still running.
+- 7 Dec 08:15 CET, remaining input controls (same setting; MRR@25, higher is better; baseline
+  0.494, 72 rank-1 of 200): **no_ce 0.488** (71 rank-1; 147 molecules identical, 23 better, 30
+  worse): blanking every collision energy costs 0.006, i.e. the energy input is nearly inert in
+  the stack (Learned Physics curves and the model's energy conditioning included). **scramble
+  0.107** (8 rank-1, 91 in the top 25; 157 worse): peak lists permuted across molecules collapse
+  the score as required; the residual 0.107 is the spectrum-free floor (mass window + priors +
+  slot filling). Negative control passes, inputs reach the tools.
+- 7 Dec 08:10 CET, window-recall check (scratch script; is the answer inside the ±10 ppm
+  candidate window at all?). Physical precursor error on timsTOF train data (neutral mass from
+  precursor_mz + adduct vs the structure's mass): enveda-180 (15,165 spectra of 2,341 structures
+  in db_np) median +1.49 ppm, 1–99 % range −3.1 to +4.2, none beyond 10 ppm for any adduct;
+  enveda-np-examples (1,172 spectra) median +1.55, 99 % at 6.1 ppm, 2 spectra beyond 10 ppm, 0
+  structures beyond 10 ppm by the per-molecule median. Stand-in test: 400 molecules, 27 %
+  multi-adduct, largest within-molecule neutral-mass spread 5.5 ppm; 32 molecules with a unique
+  train match all inside 10 ppm (median +2.4). → On the test instrument the window is not a
+  recall problem and adduct labels are consistent. **np-h queries:** np_holdout 0 of 125 outside
+  10 ppm; **nplib_holdout 36 of 300 (12 %) have the answer outside ±10 ppm** (21 beyond 30 ppm,
+  up to 45,000 ppm; 30 molecules with spectra whose neutral masses disagree by > 10 ppm, i.e.
+  wrong adduct or precursor labels in the public libraries). These queries are unanswerable
+  through the main window; 15 of them (10–30 ppm) are reachable only by the wider-window fill,
+  which fires when the main window is short (small pool), a validation-only artefact. The
+  library index windows references by the structure's mass (build_library meta.mass), so
+  mislabelled references are still retrievable for a correct query (checked, not a bug).
+
+### 2026-12-07 — Solution attempts 035a–d (user: "I am tired of more tests. propose some solution attempts" / "go for it")
+
+Diagnosis written up for the user this morning (not a wiring bug; one retrieval route with
+re-weighting terms vs the fork's several candidate routes with rank-1/rank-2 decisions; the fork's
+single-part removals sum to 0.23 against a 0.14 gap = redundancy we lack; our weak-positive stratum
+ties the public stack exactly, the whole gap is in library-evidence and out-of-pool molecules).
+Five attempts proposed; built today:
+- **035a** hit/window alternation (`LearnedConfig.alternate`): slot 2 = window leader when slot 1
+  is a library hit. Replay on the 026r c1 cache (319 queries): 0.7816 → 0.7854 (+0.004).
+- **035b** the 90M DB as the single main window with the current engine (cfg `db: db_full`,
+  new `model_rerank_top` 96 caps the peakatom graph rerank; 007 did this with gpu3 + prior).
+- **035c** tier-2 leader at rank 2 (`TierConfig.rank2_weak` / `rank2_t2z`; `tier2_rank2_*` cfg):
+  no hit and tier-2 leader z ≥ 6. Replay on the np-h tier-2 diagnostics (scratch rank2_replay):
+  c2 0.4937 → 0.4920 (fires 4 %), c2-out 0.153 → 0.182 (fires 13 %); z ≥ 4 would be −0.010 /
+  +0.062; break-even at ~7–12 % out-of-pool answers, so the conservative threshold ships.
+- **035d** = 035a + 035c.
+- Dropped: confidence-selected rank 1 (the single term with the largest top-1 margin takes slot 1).
+  Replay on the 026r cache: negative at every threshold (c1 −0.001 to −0.002, c2-like −0.005 to
+  −0.021): the z-sum leader beats any single confident term; the oracle gap is not cashable by a
+  margin rule.
+- Deferred: Dcut retrain with 90M-window negatives (needs the 90M DB on a pod; after today's probes).
+- Infra: `build/make_035.py` derives a probe kernel from the packaged template (new CFG, slug,
+  fast-commit patch); `build/ship_035.sh <variant> <slug> <marker> <msg>` pushes, checks, submits.
+- 09:40 CET: first local smoke failed (`alternate` not in the learned-config key list of
+  build_ranker → BaselineConfig TypeError); fixed, smoke relaunched.
+- 09:40 CET: local tier-2 smoke died after model loading (5 GB free in the VM; the 90M tier does
+  not fit beside the models, as on 6 Dec) → the rank-2 rule is covered by a stub unit test
+  (tests/test_tiered.py::test_rank2_rule_puts_confident_tier2_leader_second, 5 pass) and the
+  Kaggle commit run. Alternation smoke without tier 2 (6 np-h c2 molecules, 20 s/molecule, 0
+  errors): fired on the one molecule with a library hit, `score_gap_z` logged.
+- 09:41 CET: build/launch_035.sh started (code push, four kernels 035a–d, fast commits, submit on
+  pass). One slot stays free today.
+- 09:42 CET: code dataset live (stamp-1796632866); make_035 first failed on the CFG line (the
+  notebook keeps a trailing comment after `json.loads(...)`; pattern fixed), four kernels derived
+  (035a alternate; 035b db_full + model_rerank_top 96; 035c rank-2 z ≥ 6; 035d both), all with
+  the fast-commit patch; ship scripts started 09:42 (build/launch_035_ship.sh).
+- 09:58 CET: commit runs 035a / 035c / 035d COMPLETE (12 stand-in molecules, 32–37 s/molecule,
+  0 errors, markers present) and **submitted**: 035a ref 59484990, 035d ref 59485000, 035c ref
+  59485013. **035b ERROR** at 09:52: `model_rerank_top` was popped after `BaselineConfig(**cfg)`
+  (same mistake as `perturb` on 6 Dec; the cfg must be drained of pipeline-level keys before the
+  dataclasses consume it) → popped next to `rerank_top_k`; code re-push and v2 next. 2 slots left
+  today (one for 035b, one free).
+- 10:17 CET: 035b v2 (code stamp-1796634056) commit run COMPLETE: db_full as the main window,
+  rerank depth 96, 48.3 s/molecule on the stand-in (≈ 5.5 h hidden run), 0 errors; **submitted**
+  ref 59485781. Four probes in; 1 slot left today.
+- 10:31 CET: attempt 5 launched as **Dcut-d2_np8_out** (build/run_peakatom_Dcut_d2_np8_out.sh):
+  fine-tune of d2_np8 (8k steps, its recipe) with window negatives *outside* the inference pool
+  drawn 8× as often (`--neg-pool-bias 0.125` on db_np), i.e. trained to reject the pool's
+  complement. Negatives come from the 2.84M DB, not the 90M tier (the sampler needs an
+  uncompressed fingerprint array; 90M would be 23 GB): a first step toward the out-of-pool route.
+  First attempt found no GPU in stock; the script retries every 5 min (12 tries).
+- 10:50 CET: Dcut-d2_np8_out launcher stopped: RunPod credits are empty (user), which likely
+  explains the "no instances available" errors. Script kept (build/run_peakatom_Dcut_d2_np8_out.sh);
+  relaunch once credits are topped up.
+- 10:55 CET: **Dcut-d2_np8_out dropped** (user: "this penalizing out-of-pool thing is a bit like a
+  prior"). Correct, and worse: training positives are library structures, which nearly all sit in
+  the pool, so negatives drawn mostly from outside the pool teach "pool-like = right, other =
+  wrong", a learned prior against exactly the out-of-pool answers the route should find. np8 was
+  the sound direction (negatives that look like positives force spectral discrimination). A model
+  for the out-of-pool route needs out-of-pool-like positives, which the library cannot supply.
+
+### 2026-12-07 — Adduct-shifted library matching (`lib_shift`)
+
+User agreed: lean into recognising compounds from public spectra. Gap found in our matching:
+same-polarity references of another adduct were compared by plain cosine (no carrier shift), so
+fragments that keep Na+/K+/Cl- never line up. New `LearnedConfig.lib_shift` (cfg `lib_shift`):
+`SpectralLibrary.score_structures(..., query_adducts, query_prec, shift=True)` takes the max of
+plain cosine and `multi_shift_cosine` over {0} + `carrier_shifts(query, reference)` for
+other-adduct references. Unit test (sodiated query vs protonated reference: 0 → > 0.99).
+Offline (`scripts/shift_eval.py`, 026r c1 pair cache, 294 queries, query copies and answer
+references with cosine ≥ 0.99 dropped; 66k of 146k pairs have differing adducts). Shares 0-1:
+
+| Queries | Variant | top1 ↑ | MRR ↑ | AUC true vs false ↑ | answer ≥ 0.7 ↑ | wrong ≥ 0.7 ↓ |
+|---|---|---|---|---|---|---|
+| all (294) | cosine | 0.813 | 0.873 | 0.759 | 0.520 | 0.276 |
+| all | shifted | 0.813 | 0.878 | 0.772 | 0.537 | 0.286 |
+| other adduct (147) | cosine | 0.782 | 0.845 | 0.747 | 0.517 | 0.245 |
+| other adduct | shifted | 0.782 | 0.855 | 0.770 | 0.551 | 0.265 |
+| all negative (46) | both | 0.808 | 0.887 | 0.80 | 0.391 | 0.261 |
+
+Reading: a real but small effect on the library side (true hits +0.017 vs false hits +0.010
+overall; AUC +0.013), none in negative mode (negative carriers are all H-, so the shift set is
+{0} except for Cl-). It does not touch the negative-mode gap. Expected LB effect ≤ +0.005:
+not worth a slot alone; bundle it with the best 035 rule.
+- Sub-threshold library evidence (user: "should the best library match not automatically get a
+  slot?"). Code check: in the shipped stack a library score below the 0.7 hit threshold is used
+  for nothing (no window term, no slot); a library structure outside the pool then never reaches
+  the list. Replay "no hit and best library match ≥ floor → it takes slot 2": 026r c1 cache, the
+  97 no-hit queries: 0.450 → 0.483 (floor 0.4–0.5; the best sub-threshold match is the answer in
+  53–66 % of them), i.e. ≈ +0.010 on all c1 queries; np-h c2 (answer has no references, the
+  library leader is always wrong): 0.494 → 0.486–0.488 (fires on 20–29 %). At a 30–40 % class-1
+  share the net is ≈ 0. Not shipped alone; the same trade-off as the hit threshold.
+
+### 2026-12-07 — 036a: analog ranker with the hits rule kept, as a production candidate
+
+The public stack's class-1 edge over ours (np-h c1 0.732 vs 0.669) is isomer ordering by analog
+evidence, not better spectrum matching (29 Nov diagnostic). Our test of that idea, 029c (LB 0.324,
+−0.044 vs 026r), changed two things: the analog ranker AND dropping the hits-first rule (replays:
+the rule is worth 0.05–0.13 on class 1). The analog ranker alone never had a clean LB test.
+New `LearnedConfig.arank_hits` keeps the rule under the ranker. First built on 029c's base (026r);
+stopped at the user's objection ("another diagnostics run instead of a production run") and
+rebuilt on 033a: **036a = 033a + analog ranker (window order, hits kept) + lib_shift**
+(build/cfg_036a.json, build/ship_036a.sh; local smoke, models dataset with analog_rank_v1, commit
+run; submission on the user's OK). Risk: analog_rank_v1 was trained on 026r-era score features
+(Dcut, not Dcut-d2_np8).
+- 12:20 CET: 036a local smoke died after loading (4.4/4.6 GB: analog index + models exceed the container's free RAM); smoke skipped, the Kaggle commit run (12 molecules) is the check.
+- 13:36 CET: 036a commit run COMPLETE (36 s/molecule, 0 errors, arank_hits / lib_shift active, tier 2 loaded); ready to submit, held for the user's OK.
+- 16:16 CET: 036a submitted (ref 59498859, user OK). All 5 of today's slots used.
+
+## 2026-12-07 — 035a–d scored (public LB MRR@25, higher is better; base 033a 0.382, SE ≈ 0.035)
+
+| Probe | Change vs 033a | Shrunk prediction | Public LB | Δ |
+|---|---|---|---|---|
+| 035a | alternation (window leader at slot 2 under a library hit) | 0.38–0.40 | 0.380 | −0.002 |
+| 035b | 029a engine, 90M PubChem as the single window (rerank 96, no tier 2) | 0.34–0.41 | 0.238 | −0.144 |
+| 035c | confident tier-2 leader at slot 2 (z ≥ 6, no hit) | 0.37–0.39 | 0.383 | +0.001 |
+| 035d | 035a + 035c | 0.37–0.41 | 0.381 | −0.001 |
+
+- Slot-allocation rules at slot 2 are LB-neutral: they move single molecules, below one rank-1 hit (0.008).
+- 035b: the full-PubChem window collapses (−0.144). A larger pool drowns the answer; the
+  documented-subset window is load-bearing. Confirms "huge candidate pools hurt" (user).
+- 036a pending.
+
+## 2026-12-07 — 036a scored: 0.338 (public LB MRR@25, higher is better; 033a 0.382)
+
+- 036a = 033a + analog ranker ordering the window (hits rule kept) + adduct-shifted library matching: −0.044.
+- 029c (analog ranker, hits rule dropped) was 0.324. With the hits rule kept it still loses, so
+  the learned analog ranker itself hurts on the hidden test; the confound is ruled out.
+- lib_shift is bundled in; offline it moved only ~0.005 on c1, so it is unlikely to explain −0.044.
+  Drop analog_rank_v1 from both finals.
+
+## 2026-12-08 — Sub-threshold library leader gated by model agreement (scripts/subthr_agree_eval.py)
+
+User: correct library matches are often top-ranked but below 0.7. Replay on rk_026r (026r windows
+top 64, query copies removed; c1 / c2 = answer's spectra removed / c2-far = relatives' too), only
+no-hit queries touched. Holdouts (386 queries), MRR@25 (higher better), Δ vs 026r base:
+
+| Rule | c1 | c2 | c2-far | Δ mix 15 % c1 (c2-far / c2) | Δ mix 40 % c1 |
+|---|---|---|---|---|---|
+| base (hits ≥ 0.7 first) | 0.733 | 0.553 | 0.576 | – | – |
+| leader at slot 2 (L ≥ 0.5) | 0.720 | 0.552 | 0.576 | −0.002 / −0.003 | −0.005 / −0.006 |
+| leader at slot 1 if model rank ≤ 3 (L ≥ 0.5) | 0.743 | 0.542 | 0.566 | −0.007 / −0.008 | −0.002 / −0.002 |
+| same, model rank ≤ 2 (L ≥ 0.6) | 0.736 | 0.552 | 0.575 | −0.001 / −0.001 | +0.001 / +0.001 |
+| + margin to 2nd structure ≥ 0.1 (k 3, L ≥ 0.4) | 0.742 | 0.543 | 0.568 | −0.005 / −0.007 | −0.001 / −0.002 |
+| + ≥ 10 references (k 3, L ≥ 0.4) | 0.745 | 0.545 | 0.570 | −0.004 / −0.005 | +0.001 / 0.000 |
+
+- No variant is positive at a realistic class-1 share; the best are ±0.001. Model agreement does not
+  separate answer from cousin: when the answer has no spectra, the model also ranks the wrong
+  library leader in its top 3 in 5–14 % of queries (it likes the same close relatives).
+- c1 gains are small (+0.01 at most) because in no-hit c1 queries the answer usually already sits at
+  rank 1, or the sub-threshold leader is a relative too. Line closed; no slot.
+
+## 2026-12-08 — SheetNet (answer-sheet model): continued in EXPERIMENTS-g2.md
+
+From 8 Dec the second-generation work (spectrum difference matrix in, molecule answer sheet
+out; casmi/sheets.py, casmi/models/sheetnet*.py) is logged in `EXPERIMENTS-g2.md`.

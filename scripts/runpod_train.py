@@ -89,6 +89,11 @@ class Pod:
         """``volume_id``: RunPod network volume mounted at /workspace (persistent; needs the
         volume's data center and the secure cloud)."""
         pub = (self.key.with_suffix(".pub")).read_text().strip()
+        # pod guard (9 Dec): parallel runs are fine, duplicates of the same run are not
+        name = f"casmi-train-{self.tag}" if getattr(self, "tag", "") else "casmi-train"
+        dup = [p["id"] for p in runpod.get_pods() if p.get("name") == name]
+        if dup:
+            raise RuntimeError(f"pod {name} already exists ({', '.join(dup)}); refusing to create a duplicate")
         extra = {}
         if volume_id:
             extra = {"network_volume_id": volume_id, "volume_mount_path": "/workspace"}
@@ -100,7 +105,7 @@ class Pod:
         for g in cpu.split(",") if cpu else gpus:
             try:
                 pod = runpod.create_pod(
-                    name="casmi-train",
+                    name=name,
                     image_name=image,
                     gpu_type_id=None if cpu else g,
                     **({"instance_id": g, "gpu_count": 0} if cpu else {}),
@@ -176,13 +181,13 @@ class Pod:
             "ServerAliveInterval=30",
         ]
 
-    def ssh(self, cmd: str, check: bool = True, capture: bool = True):
+    def ssh(self, cmd: str, check: bool = True, capture: bool = True, timeout: int = 600):
         return subprocess.run(
             ["ssh", *self._ssh_opts(), "-p", str(self.port), f"root@{self.ip}", cmd],
             check=check,
             capture_output=capture,
             text=True,
-            timeout=600,
+            timeout=timeout,
         )
 
     has_rsync = True
@@ -332,6 +337,7 @@ def main() -> None:
             check=True,
         )
     pod = Pod(key, args.max_hours)
+    pod.tag = Path(args.out).parent.name if Path(args.out).suffix else Path(args.out).name
 
     def on_signal(signum, frame):
         raise KeyboardInterrupt(f"signal {signum}")
@@ -341,7 +347,7 @@ def main() -> None:
 
     if args.terminate_pod:
         info = runpod.get_pod(args.terminate_pod)
-        if not info or info.get("name") != "casmi-train":
+        if not info or not str(info.get("name", "")).startswith("casmi-train"):
             raise SystemExit(f"pod {args.terminate_pod} is not a casmi-train pod")
         pod.id = args.terminate_pod
         pod.terminate()
@@ -352,7 +358,7 @@ def main() -> None:
     try:
         if args.reuse_pod:
             info = runpod.get_pod(args.reuse_pod)
-            if not info or info.get("name") != "casmi-train":
+            if not info or not str(info.get("name", "")).startswith("casmi-train"):
                 raise RuntimeError(f"pod {args.reuse_pod} is not a casmi-train pod")
             pod.id = args.reuse_pod
             log(f"reusing pod {pod.id}")
@@ -432,7 +438,11 @@ def main() -> None:
         # per-pod log/pid names: REMOTE lives on the shared network volume, and two pods using
         # plain train.log/train.pid made one runner see the other's pid, declare its own job
         # STOPPED and terminate a pod mid-training (2026-11-16, cleavage v4)
-        logname, pidname = f"train_{pod.id}.log", f"train_{pod.id}.pid"
+        logname = f"train_{pod.id}.log"
+        # pid file on the pod's local disk: a network-volume read error made `cat` fail and the
+        # poll report STOPPED, so the runner terminated healthy jobs (8 Dec: v2 training and the
+        # v3 table build, both at 15:07 UTC)
+        pidname = f"/root/train_{pod.id}.pid"
         # trainers that take --out as a checkpoint file (model.pt) write next to it
         out_dir = str(Path(args.out).parent) if Path(args.out).suffix else args.out
         cmd = (
@@ -446,7 +456,7 @@ def main() -> None:
         log(f"training started (cap {train_minutes:.0f} min)")
 
         Path(out_dir).mkdir(parents=True, exist_ok=True)
-        seen, failures = 0, 0
+        seen, failures, stops = 0, 0, 0
         while True:
             time.sleep(60)
             pod.check_deadline()
@@ -455,7 +465,8 @@ def main() -> None:
                     f"cd {REMOTE} && grep -v Warning {logname}; "
                     # never `pgrep -f`: it matches the ssh shell that runs this very check
                     # always exit 0: a finished job must not look like a failed poll
-                    f"kill -0 $(cat {pidname}) 2>/dev/null && echo RUNNING || echo STOPPED"
+                    f"kill -0 $(cat {pidname}) 2>/dev/null && echo RUNNING || echo STOPPED",
+                    timeout=90,  # a dead pod costs 90 s per poll, not 10 min (TL3, 9 Dec)
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                 # transient network trouble (ours or theirs) must not kill a finished run
@@ -474,9 +485,17 @@ def main() -> None:
             for ln in new:
                 log("  " + ln[:300])
             seen = len(body)
+            if not running and not any(ln.startswith("done in ") for ln in lines):
+                stops += 1
+                if stops < 2:  # confirm a stop on the next poll (transient read errors)
+                    log("  job looks stopped; confirming on the next poll")
+                    seen = len(lines[:-1]) if lines and lines[-1] in ("RUNNING", "STOPPED") else seen
+                    continue
+            else:
+                stops = 0
             if not running:
                 break
-            if any(ln.lstrip().startswith(('{"step"', "epoch ")) for ln in new):
+            if any(ln.lstrip().startswith(('{"step"', "epoch ", "eval step")) for ln in new):
                 # pull every checkpoint as it appears: a lost pod then costs one eval interval
                 try:
                     pod.rsync([f"{REMOTE}/{out_dir}/"], out_dir + "/", up=False)

@@ -71,3 +71,16 @@ before submitting; each needs the user's OK.
   training 2026-11-25); FW v2 final (026d, submitted 2026-11-25); Dcut in place of D
   (`build/cfg_026f.json` to write: model `models/peakatom_Dcut`, needs it in the models dataset).
 - **Tier 3, weightings:** FW weight 2 (`physics2_weight` 2.0).
+
+## Queued after 031d + GLACIER diagnostic (user, 2026-12-02)
+
+1. ~~**GLACIER fine-tune**~~ **dropped 2 Dec:** diagnostic found no timsTOF gap (EXPERIMENTS 2 Dec). Was: only if the diagnostic (`scripts/glacier_diag.py`, notebook
+   `bindewald/casmi26-gldiag-run`) shows timsTOF clearly worse than Orbitrap/QTOF on unseen
+   structures; zero-training probe if the Orbitrap token scores better on timsTOF.
+2. **Bond-centred encoder (D-MPNN / Chemprop-style) for Learned Physics** (user OK 2026-12-02):
+   directed-bond messages instead of atom messages, since fragmentation is bond breaking. Same
+   protocol as G0/G1 (30 Nov): w256 epoch 9 warm start where shapes allow, same data and seed,
+   3 epochs, RTX PRO 4500 (~$2). Keep only if held-out curve cross-entropy (lower better) beats G0
+   (2.6866) by more than the per-adduct spread; otherwise kill. Reaches the LB through Learned
+   Physics, so mainly for the own-pipeline final. Not tried yet: GINE/PNA (incremental), GraphGPS
+   (= G1, tied), 3D/equivariant (conformers for every candidate: too slow).
