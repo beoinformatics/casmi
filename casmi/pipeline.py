@@ -40,7 +40,9 @@ PROGRESS_EVERY = 20
 # time guard (10 Dec): when the projected end of the ranking loop passes TIME_SAFE_S after the
 # start of run(), the expensive rescorers are switched off for the remaining molecules (Dcut-family
 # ranking only), so a slow hidden test still yields a full submission inside Kaggle's 9 h
-TIME_SAFE_S = 7.5 * 3600
+TIME_SAFE_S = 8.5 * 3600  # 7.5 h until 11 Dec (fired at molecule 6 on 038e/g/h, see the loop)
+GUARD_WARMUP = 5  # molecules excluded from the rate (cold start)
+GUARD_FIRST = 20  # first guard check after this many molecules
 GUARDED_WEIGHTS = ("physics_weight", "physics2_weight", "sheet_weight", "org_plant_weight",
                    "org_other_weight", "vote_weight", "xpol_weight")  # fmt: skip
 
@@ -962,20 +964,33 @@ def run(
     gl_extra = {}  # mid -> window candidates beyond the final 25 (GLACIER re-sorts the top 40)
     n_strong = 0  # probe weak/strong: molecules in the strong stratum
     n_errors = n_filled_nearest = n_last_resort = 0
-    guarded = False
+    guarded, t_warm = False, None  # t_warm: clock after the warm-up molecules (rate excludes them)
     for i, (mid, g) in enumerate(groups, 1):
-        if not guarded and i > 5:
-            cheap = time_guard(base_cfg, time.time() - t0, (time.time() - t1) / (i - 1),
-                               len(groups) - i + 1, safe_s)  # fmt: skip
+        # 11 Dec: 038e/g/h (three different Tally models) all scored exactly 0.303 on the LB while
+        # 038b (same pipeline, no guard) scored 0.396: the guard fired at molecule 6 on the hidden
+        # test, because the rate over the first 5 molecules includes the cold start (tier-2 DB,
+        # first torch calls) and overestimates the run. Now: the rate excludes the first
+        # GUARD_WARMUP molecules, the first check is at GUARD_FIRST and it is repeated at every
+        # progress line; the projection is printed so a commit run shows it.
+        if i == GUARD_WARMUP + 1:
+            t_warm = time.time()
+        if not guarded and i > GUARD_FIRST and (i % PROGRESS_EVERY == 0 or i == GUARD_FIRST + 1):
+            rate = (time.time() - t_warm) / (i - 1 - GUARD_WARMUP)
+            cheap = time_guard(base_cfg, time.time() - t0, rate, len(groups) - i + 1, safe_s)
             if cheap is not None:
                 base_cfg, guarded = cheap, True
-                print(f"TIME GUARD at molecule {i}/{len(groups)} ({(time.time() - t0) / 3600:.2f} h): "
-                      "rescorers off for the remaining molecules", flush=True)  # fmt: skip
-        if i % PROGRESS_EVERY == 0 or i == 1:
+                h = (time.time() - t0) / 3600
+                print(f"TIME GUARD at molecule {i}/{len(groups)} ({h:.2f} h, {rate:.1f}"
+                      " s/molecule): rescorers off for the remaining molecules", flush=True)
+        if i % PROGRESS_EVERY == 0 or i == 1 or i == GUARD_FIRST + 1:
             el = time.time() - t1
+            warm = t_warm is not None and i > GUARD_WARMUP + 1
+            rate = (time.time() - t_warm) / (i - 1 - GUARD_WARMUP) if warm else el / max(i - 1, 1)
+            proj = (time.time() - t0 + rate * (len(groups) - i + 1)) / 3600
             print(
                 f"  {i}/{len(groups)} molecules, {el:.0f}s ({el / max(i - 1, 1):.1f} s/molecule),"
-                f" memory {mem_gb()}, now {mid}",
+                f" projected end {proj:.2f} h (guard {safe_s / 3600:.2f} h), memory {mem_gb()},"
+                f" now {mid}",
                 flush=True,
             )
         out, info, seen, ppm, fill_ppm = [], {}, set(), FALLBACK_PPM[0], None

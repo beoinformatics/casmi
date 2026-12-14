@@ -3,6 +3,57 @@
 Newest entries go at the top. Each one records the evidence, the decision and what would change
 it. Detailed numbers live in `EXPERIMENTS.md` and `meta/submissions/`.
 
+## 2026-12-14 — Finals switched to 031g (fork track) and 038p2 (own track)
+
+**Evidence:** both switches are ties on the public LB (noise ≈ 0.035). Own track: 038p2 0.397 vs
+038b 0.396; the runs share every model and knob except the documentation prior (0.10 vs 0.0).
+Fork track: 031g 0.515 vs control 031c 0.514; 031g = 031c + the Dcut candidate channel (031e,
+flat at 0.514) + GLACIER on [M-H]- spectra for negative-only molecules (031f, 0.515). The additions
+touch ~30 test molecules and left the public score unchanged within one molecule.
+
+**Decision (user, 14 Dec):** finals = **031g** and **038p2**, replacing 031c and 038b. Reason:
+equal scores, and each pick carries more of our own methodology: 038p2 runs the complete own stack
+(organism prior + documentation prior), 031g carries two in-house contributions (Dcut channel,
+negative-mode GLACIER) inside the fork. Selected manually on Kaggle; never 012.
+
+**What would change it:** nothing; the deadline is 14 Dec 23:59 UTC.
+
+## 2026-12-13 — Final selection: 031c (fork track) and 038b (own track); submissions closed
+
+**Evidence:** fork track: 031c 0.514 is the best score; every own term added to its fusion scored
+at or below it (031a LP −0.003, 031h Dcut −0.005, 038a Tally −0.009, 038d organism −0.021). Own
+track: 038b 0.396 is the best own score; the like-for-like Tally swap 038e3 scored 0.395, the
+documentation prior 038p2 0.397 (+0.001, third neutral LB reading of the prior after 026a and
+033c), and six random joint knob wiggles scored 0.364–0.395 (narrow steps, factor ½–2: 0.371–
+0.395; wide steps, factor ¼–4, both directions: 0.364–0.369). 038b therefore sits near a local
+optimum of the fusion surface with a basin of about a factor 2; the best-of-n selection bias
+(≈ +0.008 for 4 draws) covers 038p2's +0.001. Hidden-test runtime of the own stack is 8.3–8.8 h
+incl. queue, so no component can be added (L2+L6b ensemble projected 9.3–9.8 h; L7 ~10.8 h).
+
+**Decision (user, 13 Dec 20:55 CET):** finals = **031c** and **038b**, selected manually on
+Kaggle (never 012). No ablations ("ablationed out"); the 2 remaining slots of 13 Dec go to two more
+narrow wiggles with the prior at 0 (038w7/w8, user 21:00 CET: "zero to lose"); the 5 of 14 Dec stay unused. The own pipeline ends at 0.396–0.397 public LB, just below the user's
+0.4 "minor success" mark; the fork at 0.514.
+
+**What would change it:** nothing before the deadline (14 Dec 23:59 UTC); the private LB (69 %
+of the test) decides the final rank.
+
+## 2026-12-12 — Retrospective: two things to do earlier next time (user)
+
+**Evidence:** the own pipeline plateaued at 0.39-0.40 by 9 Dec; validation stopped ranking
+variants (Tally L/L2/L3/L4/L6b all +0.06-0.07 on the holdouts, 0.384-0.396 on the LB); every own
+term added to the fork's fusion was <= 0 (LP -0.003, Dcut -0.005, Tally -0.009, organism -0.021).
+Daily slots went unused on 10-11 Dec while single-knob probes were weighed one by one.
+
+**Lessons:** (1) the random joint-knob "wiggle" of the final config (038w1-4) should have started
+days earlier: once the LB and validation disagree, free slots are the cheapest experiments left, and
+a seeded random walk uses them without a hypothesis per slot (record seed, knob values and the
+best-of-n selection bias). (2) Joining another team was never evaluated before the 7 Dec merger
+deadline; it should have been a dated item on the plan.
+
+**What would change it:** a competition where validation keeps predicting the LB, or where slots
+are scarcer than ideas.
+
 ## 2026-12-04 — Reopen the 90M PubChem tier for our own final, as a gated, promotable channel
 
 **Evidence:** removal probes on the 0.514 fork (032, public MRR@25, higher is better): no
